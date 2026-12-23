@@ -6,12 +6,12 @@ use crate::{Fault, Issue};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    /// A labelled issue was accepted.
-    Admitted { labels: Vec<String> },
+    /// A labelled issue was accepted. `label` is the act of labelling, so doing it again is seen.
+    Admitted { label: String, labels: Vec<String> },
     /// A labelled issue was refused. It gets a row too, so none is skipped silently.
-    Refused { why: Issue },
+    Refused { label: String, why: Issue },
     /// The label was put on again, whatever happened before.
-    Relabelled { labels: Vec<String> },
+    Relabelled { label: String, labels: Vec<String> },
     /// A writer took the item, or took over from one that could not finish.
     Started { writer: String },
     /// The writer's change was committed.
@@ -86,6 +86,10 @@ pub enum StopReason {
     NoVerdict,
     /// It touches something the user keeps for a person.
     Held,
+    /// Someone else pushed to its pull request, or closed it.
+    TakenOver,
+    /// The issue itself has to change.
+    Issue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

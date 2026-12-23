@@ -2,7 +2,7 @@
 
 Praxis runs any coding agent on your GitHub issues. One agent writes the change, another can review it, and your own checks decide what lands.
 
-**Status: being built. It can't work on issues yet.** What exists is the ledger, the record that every later part writes to.
+**Status: being built. It can't work on issues yet.** What exists is the ledger, the record that every part writes to, and the loop, which so far runs only against a fake GitHub and fake agents.
 
 ## What will make it different
 

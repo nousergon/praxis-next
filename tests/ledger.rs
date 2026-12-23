@@ -20,6 +20,7 @@ fn item(number: u64) -> ItemId {
 
 fn admitted() -> Event {
     Event::Admitted {
+        label: "1".into(),
         labels: vec!["ready".into()],
     }
 }

@@ -1,0 +1,632 @@
+//! The loop: look at an item, do the next thing, record what happened.
+//!
+//! The outside world is behind two traits, so the whole loop runs in a test
+//! with a fake GitHub and fake agents.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use praxis_core::{
+    Action, Cancelled, Draft, Event, Fault, Item, ItemId, MergedBy, Ours, Stage, StopReason, Unreviewed, Work,
+};
+use tracing::{info, warn};
+
+use crate::ledger::{self, Ledger};
+
+/// How long an agent that failed us rests, and how often an unmerged pull request is looked at.
+const REST: Duration = Duration::from_secs(60);
+
+/// Something that went wrong, and what to say about it.
+#[derive(Debug, Clone)]
+pub struct Failure {
+    pub fault: Fault,
+    pub detail: String,
+}
+
+/// Trouble outside the item: GitHub did not answer, or refused our sign-in.
+#[derive(Debug, Clone)]
+pub struct Trouble {
+    pub what: Ours,
+    pub detail: String,
+}
+
+impl From<Trouble> for Failure {
+    fn from(trouble: Trouble) -> Self {
+        Self {
+            fault: Fault::Ours(trouble.what),
+            detail: trouble.detail,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub open: bool,
+    /// The latest act of putting the ready label on. `None` if the label is off.
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pull {
+    pub head: String,
+    pub state: PullState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullState {
+    Open,
+    Closed,
+    Merged { commit: String },
+}
+
+/// GitHub. Every change has a question that tells whether it was already made,
+/// so a crash in the middle never makes it twice.
+pub trait Hub: Sync {
+    /// Every open issue with the ready label.
+    fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble>;
+    fn issue(&self, id: &ItemId) -> Result<Issue, Trouble>;
+
+    fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble>;
+    fn push(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
+
+    fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble>;
+    fn open_pull(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
+
+    fn has_verdict(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
+    fn write_verdict(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
+
+    fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
+    fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
+
+    /// `mark` is hidden in the comment and finds it again.
+    fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble>;
+    fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble>;
+}
+
+/// What an agent session gave back, with what it used even if it failed.
+pub struct Session<T> {
+    pub work: Option<Work>,
+    pub result: Result<T, Failure>,
+}
+
+pub struct Change {
+    pub head: String,
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+}
+
+pub struct Finding {
+    pub file: String,
+    pub line: u32,
+    pub problem: String,
+}
+
+pub enum Review {
+    Pass,
+    Fail(Vec<Finding>),
+}
+
+/// The agents, the sandbox and the local copies of the code.
+pub trait Workshop: Sync {
+    fn write(&self, id: &ItemId, issue: &Issue, writer: &str, findings: Option<&str>) -> Session<Change>;
+    fn check(&self, id: &ItemId, head: &str) -> Result<(), Failure>;
+    fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str) -> Session<Review>;
+}
+
+#[derive(Debug, Clone)]
+pub struct Agent {
+    pub name: String,
+    pub family: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewBy {
+    OtherFamily,
+    Any,
+    Off,
+}
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// Tried in order.
+    pub writers: Vec<Agent>,
+    pub reviewers: Vec<Agent>,
+    pub review_by: ReviewBy,
+    pub unreviewed_labels: Vec<String>,
+    /// Failed drafts before the item stops.
+    pub attempts: u32,
+    /// Ask GitHub to merge. Otherwise a person does.
+    pub land: bool,
+    /// Items worked on at the same time.
+    pub parallel: usize,
+}
+
+/// What to do with an item after a step.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Next {
+    Again,
+    Later,
+    Finished,
+}
+
+enum Interrupted {
+    Failed(Failure, Option<String>),
+    Ledger(ledger::Error),
+}
+
+impl From<ledger::Error> for Interrupted {
+    fn from(error: ledger::Error) -> Self {
+        Self::Ledger(error)
+    }
+}
+
+impl From<Trouble> for Interrupted {
+    fn from(trouble: Trouble) -> Self {
+        Self::Failed(trouble.into(), None)
+    }
+}
+
+pub struct Engine<H, W> {
+    ledger: Mutex<Ledger>,
+    hub: H,
+    workshop: W,
+    settings: Settings,
+    /// Agents that failed us, and when to try them again.
+    resting: Mutex<HashMap<String, Instant>>,
+}
+
+impl<H: Hub, W: Workshop> Engine<H, W> {
+    pub fn new(ledger: Ledger, hub: H, workshop: W, settings: Settings) -> Self {
+        Self {
+            ledger: Mutex::new(ledger),
+            hub,
+            workshop,
+            settings,
+            resting: Mutex::default(),
+        }
+    }
+
+    /// Works until `stop` is set. A ledger that can't be trusted ends it at once.
+    pub fn run(&self, stop: &AtomicBool) -> Result<(), ledger::Error> {
+        let queue = Queue::default();
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..self.settings.parallel.max(1))
+                .map(|_| scope.spawn(|| self.work(&queue, stop)))
+                .collect();
+            let mut result = Ok(());
+            let mut looked: Option<Instant> = None;
+            while !stop.load(Ordering::Relaxed) {
+                if looked.is_none_or(|at| at.elapsed() >= REST) {
+                    looked = Some(Instant::now());
+                    result = self.admit();
+                }
+                // A worker only ends early if the ledger failed or it panicked. Then nothing may go on.
+                if result.is_err() || workers.iter().any(std::thread::ScopedJoinHandle::is_finished) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                queue.wait(stop, Duration::from_secs(1));
+            }
+            queue.wake();
+            for worker in workers {
+                match worker.join() {
+                    Ok(done) => result = result.and(done),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
+            result
+        })
+    }
+
+    fn work(&self, queue: &Queue, stop: &AtomicBool) -> Result<(), ledger::Error> {
+        while !stop.load(Ordering::Relaxed) {
+            let unfinished = self.ledger().unfinished()?;
+            let Some(id) = queue.take(unfinished) else {
+                queue.wait(stop, Duration::from_secs(1));
+                continue;
+            };
+            let next = self.step(&id);
+            queue.give_back(&id, matches!(next, Ok(Next::Later)));
+            next?;
+        }
+        Ok(())
+    }
+
+    /// Takes in every issue that was labelled since the last look.
+    pub fn admit(&self) -> Result<(), ledger::Error> {
+        let ready = match self.hub.ready() {
+            Ok(ready) => ready,
+            Err(trouble) => {
+                warn!(fault = ?trouble.what, "can't list issues");
+                return Ok(());
+            }
+        };
+        for (id, issue) in ready {
+            let Some(label) = issue.label else { continue };
+            let (label, labels) = (label, issue.labels);
+            let event = match self.item(&id)? {
+                None => Event::Admitted { label, labels },
+                Some(item) if !item.stage.unfinished() && item.label != label => Event::Relabelled { label, labels },
+                Some(_) => continue,
+            };
+            self.record(&id, &event)?;
+        }
+        Ok(())
+    }
+
+    /// Does the next thing for one item, and records it.
+    pub fn step(&self, id: &ItemId) -> Result<Next, ledger::Error> {
+        let Some(item) = self.item(id)? else {
+            return Ok(Next::Finished);
+        };
+        if !item.stage.unfinished() {
+            return Ok(Next::Finished);
+        }
+        match self.advance(id, &item) {
+            Ok(next) => Ok(next),
+            Err(Interrupted::Ledger(error)) => Err(error),
+            Err(Interrupted::Failed(failure, agent)) => {
+                let ours = matches!(failure.fault, Fault::Ours(_));
+                if let (Fault::Ours(what), Some(agent)) = (failure.fault, &agent)
+                    && what != Ours::NoVerdict
+                {
+                    lock(&self.resting).insert(agent.clone(), Instant::now() + REST);
+                }
+                // Another agent may be able to do it now. Without one, only time helps.
+                let next = if ours && agent.is_none() {
+                    Next::Later
+                } else {
+                    Next::Again
+                };
+                self.record(
+                    id,
+                    &Event::Failed {
+                        fault: failure.fault,
+                        detail: failure.detail,
+                        agent,
+                    },
+                )?;
+                Ok(next)
+            }
+        }
+    }
+
+    fn advance(&self, id: &ItemId, item: &Item) -> Result<Next, Interrupted> {
+        let issue = self.hub.issue(id)?;
+        let pull = self.hub.pull(id)?;
+        if let Some(Pull {
+            head,
+            state: PullState::Merged { commit },
+        }) = pull
+        {
+            let ours = self.settings.land && item.stage == Stage::Landing && item.head.as_ref() == Some(&head);
+            let by = if ours { MergedBy::Praxis } else { MergedBy::Person };
+            self.record(id, &Event::Merged { head, commit, by })?;
+            return Ok(Next::Finished);
+        }
+        if !issue.open || issue.label.is_none() {
+            let why = if issue.open {
+                Cancelled::Unlabelled
+            } else {
+                Cancelled::Closed
+            };
+            self.record(id, &Event::Withdrawn { why })?;
+            return Ok(Next::Finished);
+        }
+
+        let head = item.head.as_deref().unwrap_or_default();
+        match item.stage {
+            Stage::Ready | Stage::Drafting => self.draft(id, item, &issue),
+            Stage::Checking => {
+                self.workshop
+                    .check(id, head)
+                    .map_err(|failure| Interrupted::Failed(failure, None))?;
+                self.record(id, &Event::CheckPassed { head: head.to_owned() })?;
+                Ok(Next::Again)
+            }
+            Stage::Reviewing => {
+                if pull.is_some_and(|pull| pull.state == PullState::Closed) {
+                    return self.stop(id, item, StopReason::TakenOver);
+                }
+                self.once(
+                    id,
+                    Action::Push,
+                    || Ok(self.hub.pushed(id)?.as_deref() == Some(head)),
+                    || self.hub.push(id, head),
+                )?;
+                self.once(
+                    id,
+                    Action::OpenPullRequest,
+                    || Ok(self.hub.pull(id)?.is_some()),
+                    || self.hub.open_pull(id, head),
+                )?;
+                self.review(id, item, &issue, head)
+            }
+            Stage::Landing => {
+                if pull.is_none_or(|pull| pull.state == PullState::Closed || pull.head != head) {
+                    return self.stop(id, item, StopReason::TakenOver);
+                }
+                self.once(
+                    id,
+                    Action::WriteVerdict,
+                    || self.hub.has_verdict(id, head),
+                    || self.hub.write_verdict(id, head),
+                )?;
+                if self.settings.land {
+                    self.once(
+                        id,
+                        Action::Merge,
+                        || self.hub.merge_requested(id, head),
+                        || self.hub.request_merge(id, head),
+                    )?;
+                }
+                Ok(Next::Later)
+            }
+            Stage::Landed | Stage::Stopped | Stage::Withdrawn => Ok(Next::Finished),
+        }
+    }
+
+    fn draft(&self, id: &ItemId, item: &Item, issue: &Issue) -> Result<Next, Interrupted> {
+        if item.failed_drafts >= self.settings.attempts {
+            return self.stop(id, item, StopReason::OutOfAttempts);
+        }
+        // A draft that nobody may review can't land, so it isn't written.
+        let usable = |writer: &&Agent| self.skips_review(issue).is_some() || self.reviewers(writer).next().is_some();
+        let mut writers: Vec<_> = self.settings.writers.iter().filter(usable).collect();
+        if writers.is_empty() {
+            return self.stop(id, item, StopReason::NoAgent);
+        }
+        let turn = item.failed_drafts as usize % writers.len();
+        writers.rotate_left(turn);
+        let Some(writer) = writers.into_iter().find(|agent| self.rested(agent)) else {
+            return Ok(Next::Later);
+        };
+
+        self.record(
+            id,
+            &Event::Started {
+                writer: writer.name.clone(),
+            },
+        )?;
+        let session = self.workshop.write(id, issue, &writer.name, item.findings.as_deref());
+        let change = self.finish(id, &writer.name, session)?;
+        let Change {
+            head,
+            files,
+            added,
+            removed,
+        } = change;
+        self.record(
+            id,
+            &Event::Committed {
+                head,
+                files,
+                added,
+                removed,
+            },
+        )?;
+        Ok(Next::Again)
+    }
+
+    fn review(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str) -> Result<Next, Interrupted> {
+        if let Some(why) = self.skips_review(issue) {
+            self.record(
+                id,
+                &Event::ReviewSkipped {
+                    head: head.to_owned(),
+                    why,
+                },
+            )?;
+            return Ok(Next::Again);
+        }
+        let writer = self
+            .settings
+            .writers
+            .iter()
+            .find(|agent| Some(&agent.name) == item.writer.as_ref());
+        let Some(writer) = writer else {
+            return self.stop(id, item, StopReason::NoAgent);
+        };
+        let mut left = self
+            .reviewers(writer)
+            .filter(|agent| !item.no_verdict.contains(&agent.name))
+            .peekable();
+        if left.peek().is_none() {
+            let why = if item.no_verdict.is_empty() {
+                StopReason::NoAgent
+            } else {
+                StopReason::NoVerdict
+            };
+            return self.stop(id, item, why);
+        }
+        let Some(reviewer) = left.find(|agent| self.rested(agent)) else {
+            return Ok(Next::Later);
+        };
+
+        let session = self.workshop.review(id, issue, head, &reviewer.name);
+        let failed = |fault, detail| {
+            Err(Interrupted::Failed(
+                Failure { fault, detail },
+                Some(reviewer.name.clone()),
+            ))
+        };
+        match self.finish(id, &reviewer.name, session)? {
+            Review::Pass => {
+                self.record(id, &Event::Approved { head: head.to_owned() })?;
+                Ok(Next::Again)
+            }
+            Review::Fail(findings) if findings.is_empty() => failed(
+                Fault::Ours(Ours::NoVerdict),
+                "The review failed the change without naming a defect.".into(),
+            ),
+            Review::Fail(findings) => {
+                let list = findings.iter().map(|f| format!("{}:{}: {}", f.file, f.line, f.problem));
+                failed(Fault::Draft(Draft::ReviewFindings), list.collect::<Vec<_>>().join("\n"))
+            }
+        }
+    }
+
+    /// Records what a session used before looking at how it ended.
+    fn finish<T>(&self, id: &ItemId, agent: &str, session: Session<T>) -> Result<T, Interrupted> {
+        if let Some(work) = session.work {
+            self.record(id, &Event::Worked(work))?;
+        }
+        session
+            .result
+            .map_err(|failure| Interrupted::Failed(failure, Some(agent.to_owned())))
+    }
+
+    fn skips_review(&self, issue: &Issue) -> Option<Unreviewed> {
+        if self.settings.review_by == ReviewBy::Off {
+            return Some(Unreviewed::Off);
+        }
+        let excused = issue
+            .labels
+            .iter()
+            .any(|label| self.settings.unreviewed_labels.contains(label));
+        excused.then_some(Unreviewed::Label)
+    }
+
+    fn reviewers<'a>(&'a self, writer: &'a Agent) -> impl Iterator<Item = &'a Agent> {
+        let any = self.settings.review_by == ReviewBy::Any;
+        self.settings
+            .reviewers
+            .iter()
+            .filter(move |agent| any || agent.family != writer.family)
+    }
+
+    fn rested(&self, agent: &Agent) -> bool {
+        lock(&self.resting)
+            .get(&agent.name)
+            .is_none_or(|until| *until <= Instant::now())
+    }
+
+    /// Tells the issue's author why, then stops. In that order, so a crash can't leave them untold.
+    fn stop(&self, id: &ItemId, item: &Item, why: StopReason) -> Result<Next, Interrupted> {
+        let mark = format!("stopped-{}", item.label);
+        let text = explain(why, item.findings.as_deref());
+        self.once(
+            id,
+            Action::Comment,
+            || self.hub.has_comment(id, &mark),
+            || self.hub.comment(id, &mark, &text),
+        )?;
+        self.record(id, &Event::Stopped { why })?;
+        Ok(Next::Finished)
+    }
+
+    /// Changes GitHub at most once. It asks first, and writes down what it is
+    /// about to do before doing it.
+    fn once(
+        &self,
+        id: &ItemId,
+        action: Action,
+        done: impl Fn() -> Result<bool, Trouble>,
+        act: impl Fn() -> Result<(), Trouble>,
+    ) -> Result<(), Interrupted> {
+        let already = done()?;
+        if let Some(pending) = self.item(id)?.and_then(|item| item.pending) {
+            self.record(
+                id,
+                &Event::Settled {
+                    action: pending,
+                    done: pending == action && already,
+                },
+            )?;
+        }
+        if !already {
+            self.record(id, &Event::Intended { action })?;
+            act()?;
+            self.record(id, &Event::Settled { action, done: true })?;
+        }
+        Ok(())
+    }
+
+    fn item(&self, id: &ItemId) -> Result<Option<Item>, ledger::Error> {
+        self.ledger().item(id)
+    }
+
+    fn record(&self, id: &ItemId, event: &Event) -> Result<Item, ledger::Error> {
+        let item = self.ledger().record(id, event)?;
+        info!(item = %id, stage = item.stage.name(), ?event, "recorded");
+        Ok(item)
+    }
+
+    fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        lock(&self.ledger)
+    }
+}
+
+fn explain(why: StopReason, findings: Option<&str>) -> String {
+    let (what, next) = match why {
+        StopReason::OutOfAttempts => ("every draft failed", "Make the issue clearer or smaller"),
+        StopReason::NoAgent => (
+            "no agent in the settings may write it and have it reviewed",
+            "Change the settings",
+        ),
+        StopReason::NoVerdict => ("no reviewer gave a usable answer", "Review the pull request yourself"),
+        StopReason::Held => (
+            "it changes something kept for a person",
+            "Review the pull request yourself",
+        ),
+        StopReason::TakenOver => ("someone else changed or closed its pull request", "Finish it by hand"),
+        StopReason::Issue => ("the issue can't be worked on as written", "Change the issue"),
+    };
+    let last = findings
+        .map(|text| format!("\n\nThe last problem:\n\n{text}"))
+        .unwrap_or_default();
+    format!("Praxis stopped because {what}.{last}\n\n{next}, or remove the label and add it again to retry.")
+}
+
+/// A panic elsewhere never leaves half an entry: the ledger writes in one transaction.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Which items a worker holds, and which wait for something outside.
+#[derive(Default)]
+struct Queue {
+    state: Mutex<(HashSet<ItemId>, HashMap<ItemId, Instant>)>,
+    changed: Condvar,
+}
+
+impl Queue {
+    fn take(&self, unfinished: Vec<ItemId>) -> Option<ItemId> {
+        let (held, later) = &mut *lock(&self.state);
+        later.retain(|_, until| *until > Instant::now());
+        let id = unfinished
+            .into_iter()
+            .find(|id| !held.contains(id) && !later.contains_key(id))?;
+        held.insert(id.clone());
+        Some(id)
+    }
+
+    fn give_back(&self, id: &ItemId, later: bool) {
+        let mut state = lock(&self.state);
+        state.0.remove(id);
+        if later {
+            state.1.insert(id.clone(), Instant::now() + REST);
+        }
+        drop(state);
+        self.wake();
+    }
+
+    fn wait(&self, stop: &AtomicBool, most: Duration) {
+        if !stop.load(Ordering::Relaxed) {
+            drop(self.changed.wait_timeout(lock(&self.state), most));
+        }
+    }
+
+    fn wake(&self) {
+        self.changed.notify_all();
+    }
+}

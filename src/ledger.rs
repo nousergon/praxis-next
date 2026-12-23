@@ -65,6 +65,28 @@ impl Reader {
         Ok(replay(&self.0, &id.to_string())?.map(|(item, _)| item))
     }
 
+    /// The items Praxis still has work on, oldest first.
+    pub fn unfinished(&self) -> Result<Vec<ItemId>, Error> {
+        let mut latest = self.0.prepare_cached(
+            "SELECT item, to_stage FROM entry AS e
+             WHERE seq = (SELECT max(seq) FROM entry WHERE item = e.item)
+             ORDER BY (SELECT min(id) FROM entry WHERE item = e.item)",
+        )?;
+        let rows: Vec<(String, String)> = latest
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let open = |name: &str| {
+            Stage::ALL
+                .iter()
+                .any(|stage| stage.name() == name && stage.unfinished())
+        };
+        Ok(rows
+            .iter()
+            .filter(|(_, stage)| open(stage))
+            .filter_map(|(item, _)| item.parse().ok())
+            .collect())
+    }
+
     /// Reads every entry again and proves that nothing was lost, changed or added by anyone else.
     pub fn verify(&self) -> Result<Balance, Error> {
         let found: String = self.0.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;

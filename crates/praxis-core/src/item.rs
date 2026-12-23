@@ -108,6 +108,8 @@ impl Stage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub stage: Stage,
+    /// The act of labelling that this round of work answers.
+    pub label: String,
     /// Drafts that failed since the issue was last labelled.
     pub failed_drafts: u32,
     /// The agent that wrote the draft, or is writing it.
@@ -137,8 +139,9 @@ impl Item {
             stage: before.map(|item| item.stage),
             event: format!("{event:?}"),
         };
-        let new = |stage| Self {
+        let new = |stage, label: &String| Self {
             stage,
+            label: label.clone(),
             failed_drafts: 0,
             writer: None,
             head: None,
@@ -148,8 +151,8 @@ impl Item {
         };
         let Some(item) = before else {
             return match event {
-                Event::Admitted { .. } => Ok(new(Stage::Ready)),
-                Event::Refused { .. } => Ok(new(Stage::Stopped)),
+                Event::Admitted { label, .. } => Ok(new(Stage::Ready, label)),
+                Event::Refused { label, .. } => Ok(new(Stage::Stopped, label)),
                 _ => Err(illegal()),
             };
         };
@@ -219,12 +222,15 @@ impl Item {
             (stage, Event::Withdrawn { .. }) if stage.unfinished() || stage == Stage::Stopped => {
                 Ok(to(Stage::Withdrawn))
             }
-            (stage, Event::Relabelled { .. }) if !stage.unfinished() => Ok(Self {
+            (stage, Event::Relabelled { label, .. }) if !stage.unfinished() && *label != item.label => Ok(Self {
                 pending: item.pending,
-                ..new(Stage::Ready)
+                ..new(Stage::Ready, label)
             }),
             // Fixing a refused issue and labelling it again can still leave it short of something.
-            (stage, Event::Refused { .. }) if !stage.unfinished() => Ok(to(Stage::Stopped)),
+            (stage, Event::Refused { label, .. }) if !stage.unfinished() && *label != item.label => Ok(Self {
+                pending: item.pending,
+                ..new(Stage::Stopped, label)
+            }),
 
             (_, Event::Intended { action }) if item.pending.is_none() => Ok(Self {
                 pending: Some(*action),
@@ -259,6 +265,7 @@ mod tests {
 
     fn admitted() -> Event {
         Event::Admitted {
+            label: "1".into(),
             labels: vec!["ready".into()],
         }
     }
@@ -370,7 +377,10 @@ mod tests {
             },
         ] {
             let draft_failed = failed(Fault::Draft(Draft::CheckFailed));
-            let again = Event::Relabelled { labels: vec![] };
+            let again = Event::Relabelled {
+                label: "2".into(),
+                labels: vec![],
+            };
             let item = after(&[admitted(), started(), draft_failed, finish, again]).unwrap();
             assert_eq!((item.stage, item.failed_drafts), (Stage::Ready, 0));
         }
@@ -421,8 +431,8 @@ mod tests {
         let action = || prop_oneof![Just(Action::Push), Just(Action::Merge)];
         prop_oneof![
             1 => Just(admitted()),
-            1 => Just(Event::Refused { why: Issue::NoAcceptance }),
-            1 => Just(Event::Relabelled { labels: vec![] }),
+            1 => Just(Event::Refused { label: "2".into(), why: Issue::NoAcceptance }),
+            1 => Just(Event::Relabelled { label: "2".into(), labels: vec![] }),
             3 => Just(started()),
             3 => head().prop_map(|h| committed(&h)),
             3 => head().prop_map(|head| Event::CheckPassed { head }),
