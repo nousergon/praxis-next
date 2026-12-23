@@ -385,6 +385,16 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             self.record(id, &Event::Merged { head, commit, by })?;
             return Ok(Next::Finished);
         }
+        // A crash hid whether GitHub got our request to merge. That decides later who merged it.
+        let settled;
+        let item = if item.pending == Some(Action::Merge) {
+            let done = self.hub.merge_requested(id, item.head.as_deref().unwrap_or_default())?;
+            let action = Action::Merge;
+            settled = self.record(id, &Event::Settled { action, done })?;
+            &settled
+        } else {
+            item
+        };
         if !issue.open || issue.label.is_none() {
             let why = if issue.open {
                 Cancelled::Unlabelled

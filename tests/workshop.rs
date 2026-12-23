@@ -63,7 +63,7 @@ impl Setup {
             check: "echo checking; grep -q . kept.txt".into(),
             env: vec![],
             hold: vec![".github".into(), "*.lock".into()],
-            hold_command: None,
+            hold_command: vec![],
             install: None,
         };
         let minute = Duration::from_secs(60);
@@ -407,14 +407,14 @@ fn a_change_to_the_rules_that_merges_by_itself() {
     let head = setup.written().head;
     assert!(setup.shop.held(&setup.id, &head).unwrap().is_empty());
 
-    // A command may hold more, and one that doesn't work holds everything.
-    let mut command = |line: &str| {
-        setup.shop.projects.get_mut("o/r").unwrap().hold_command = Some(line.into());
+    // A program may hold more, and one that doesn't work holds everything.
+    let mut command = |command: &[&str]| {
+        let command = command.iter().map(ToString::to_string).collect();
+        setup.shop.projects.get_mut("o/r").unwrap().hold_command = command;
         setup.shop.held(&setup.id, &head).unwrap()
     };
-    // It finds our copy's history in its folder.
-    let line = r#"test -f HEAD && test "$BASE" != "$HEAD" && echo "not in $REPO" && exit 1"#;
-    assert_eq!(command(line), ["not in o/r"]);
-    assert!(command("test -d objects").is_empty());
-    assert_eq!(command("no-such-command").len(), 1);
+    let look = r#"if grep -q "$1" change.diff; then echo "$1 in $REPO"; exit 1; fi"#;
+    assert_eq!(command(&["/bin/sh", "-c", look, "sh", "new.txt"]), ["new.txt in o/r"]);
+    assert!(command(&["/bin/sh", "-c", look, "sh", "other.txt"]).is_empty());
+    assert_eq!(command(&["/bin/sh", "no-such-script"]).len(), 1);
 }

@@ -330,6 +330,19 @@ impl Setup {
             .unwrap()
     }
 
+    fn merged_by(&self) -> MergedBy {
+        let reader = Reader::open(&self.dir.path().join("praxis.db")).unwrap();
+        let mut merges = reader
+            .entries()
+            .unwrap()
+            .into_iter()
+            .filter_map(|entry| match entry.event {
+                Event::Merged { by, .. } => Some(by),
+                _ => None,
+            });
+        merges.next().unwrap()
+    }
+
     fn changes(&self) -> Vec<String> {
         self.world.state().changes.clone()
     }
@@ -347,6 +360,7 @@ fn a_crash_does_something_twice_or_never() {
             setup.drive();
 
             assert_eq!(setup.item().stage, Stage::Landed, "crash at call {calls}");
+            assert_eq!(setup.merged_by(), MergedBy::Praxis, "crash at call {calls}");
             let changes: Vec<_> = setup.changes().iter().map(|c| c.replace("c2", "c1")).collect();
             assert_eq!(changes, all, "crash at call {calls}, before it: {before}");
             if !crashed {
@@ -655,15 +669,7 @@ fn a_change_that_never_catches_up_is_reviewed_for_ever() {
 fn a_merge_by_a_person_counts_as_unaided() {
     let by = |setup: Setup| {
         setup.drive();
-        let entries = Reader::open(&setup.dir.path().join("praxis.db"))
-            .unwrap()
-            .entries()
-            .unwrap();
-        let mut merges = entries.into_iter().filter_map(|entry| match entry.event {
-            Event::Merged { by, .. } => Some(by),
-            _ => None,
-        });
-        merges.next().unwrap()
+        setup.merged_by()
     };
     assert_eq!(by(Setup::new()), MergedBy::Praxis);
 

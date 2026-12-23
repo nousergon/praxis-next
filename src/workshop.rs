@@ -67,8 +67,8 @@ pub struct Project {
     pub env: Vec<(String, String)>,
     /// Folders, files and patterns that only a person may merge a change to.
     pub hold: Vec<String>,
-    /// Looks at a change, and holds it for a person by failing. What it prints says why.
-    pub hold_command: Option<String>,
+    /// A program that looks at a change, and holds it for a person by failing. What it prints says why.
+    pub hold_command: Vec<String>,
     pub install: Option<Install>,
 }
 
@@ -229,19 +229,19 @@ impl<S: Source> Workshop for Shop<S> {
         let (repo, default) = self.update(id)?;
         let project = self.project(id)?;
         let mut held = repo.touched(&default, head, &project.hold)?;
-        if let Some(command) = &project.hold_command {
+        if let Some((program, args)) = project.hold_command.split_first() {
             let room = Room::new(&self.dir, id, "hold")?;
-            let range = [("REPO", id.repo()), ("BASE", &default), ("HEAD", head)];
-            let env = range.map(|(name, value)| (name.to_owned(), value.to_owned()));
-            // It reads our copy's history. The draft can't change the command, because that is in the settings.
+            fs::write(room.code.join("change.diff"), repo.diff(&default, head)?).map_err(no_room)?;
             let sandbox = Sandbox {
-                code: repo.dir(),
+                code: &room.code,
                 may_write: false,
                 home: &room.home,
                 tools: &self.tools,
                 hosts: &[],
-                env: &env,
+                env: &[("REPO".into(), id.repo().into()), ("HEAD".into(), head.into())],
             };
+            let mut command = Command::new(program);
+            command.args(args);
             if let Err(why) = self.confine(command, &sandbox)? {
                 held.push(why.trim().replace('`', "'"));
             }
@@ -325,10 +325,11 @@ impl<S: Source> Shop<S> {
             hosts: &install.hosts,
             env: &project.env,
         };
-        self.confine(&install.command, &sandbox)?.map_err(|output| Failure {
-            fault: Fault::Ours(Ours::BrokenBase),
-            detail: format!("what the project depends on can't be installed:\n\n{output}"),
-        })?;
+        self.confine(shell(&install.command), &sandbox)?
+            .map_err(|output| Failure {
+                fault: Fault::Ours(Ours::BrokenBase),
+                detail: format!("what the project depends on can't be installed:\n\n{output}"),
+            })?;
         // A link into what is kept would let an agent change it for everyone.
         unlink(&room.code).map_err(no_room)?;
         Ok(repo.turn(&room.code, default, commit)?)
@@ -358,7 +359,7 @@ impl<S: Source> Shop<S> {
             hosts: &[],
             env: &project.env,
         };
-        Ok(self.confine(&project.check, &sandbox)?)
+        Ok(self.confine(shell(&project.check), &sandbox)?)
     }
 
     fn project(&self, id: &ItemId) -> Result<&Project, Trouble> {
@@ -398,10 +399,8 @@ impl<S: Source> Shop<S> {
         }))
     }
 
-    /// Runs one line of shell in a sandbox. The inner error is what it printed last before it failed.
-    fn confine(&self, line: &str, sandbox: &Sandbox) -> Result<Result<(), String>, Trouble> {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", line]);
+    /// Runs a command in a sandbox. The inner error is what it printed last before it failed.
+    fn confine(&self, command: Command, sandbox: &Sandbox) -> Result<Result<(), String>, Trouble> {
         let output = sandbox.run(command, self.limits.check)?;
         if output.status.success() && !output.timed_out {
             return Ok(Ok(()));
@@ -492,6 +491,12 @@ impl<S: Source> Shop<S> {
         };
         (Some(work), result.map(|()| text))
     }
+}
+
+fn shell(line: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", line]);
+    command
 }
 
 /// Gives a folder its own copy of every file that is also somewhere else.

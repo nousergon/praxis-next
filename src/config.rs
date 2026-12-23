@@ -104,10 +104,10 @@ struct Repository {
     /// Folders, files and patterns that only a person may merge a change to, besides `ALWAYS_HELD`.
     #[serde(default)]
     hold: Vec<String>,
-    /// A command that looks at a change, from the commit `BASE` to `HEAD` of `REPO`, in a folder with its git
-    /// history. If it fails, only a person may merge the change, and what it prints says why.
-    /// So it must also fail when it can't tell. In a shell pipeline, only the last command's failure counts.
-    hold_command: Option<String>,
+    /// A program and its arguments. It finds the change in the file `change.diff` in its folder, and holds it
+    /// for a person by failing. What it prints says why. It is no shell line, where a failure can go unseen.
+    #[serde(default)]
+    hold_command: Vec<String>,
     install: Option<InstallSettings>,
 }
 
