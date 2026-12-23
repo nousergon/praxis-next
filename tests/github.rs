@@ -220,26 +220,34 @@ fn a_merge_of_something_other_than_the_checked_commit() {
     assert_eq!(merged, [json!({ "sha": "c9", "merge_method": "squash" })]);
 }
 
+/// What Praxis makes of a pull request: its last event, and whether its failed check is a required one.
+fn blocked(mergeable: &str, state: &str, required: bool, last: &Value) -> Option<Blocked> {
+    let check = json!({ "name": "lint", "conclusion": "FAILURE", "databaseId": 3, "required": required });
+    let checks = json!({ "contexts": { "nodes": [check] } });
+    let commits = json!({ "nodes": [{ "commit": { "oid": "c9", "statusCheckRollup": checks } }] });
+    let node = json!({
+        "mergeable": mergeable, "mergeStateStatus": state, "commits": commits, "timelineItems": { "nodes": [last] },
+    });
+    let setup = Setup::new(
+        SignIn::Token("t".into()),
+        Box::new(move |what, body| match what {
+            "POST /graphql" if body["variables"]["pull"] == "P9" => (
+                200,
+                json!({ "data": { "viewer": { "login": "praxis[bot]" }, "node": node } }),
+            ),
+            "POST /graphql" => {
+                let pulls = json!({ "nodes": [pull(9, "OPEN", None, false)] });
+                (200, json!({ "data": { "repository": { "pullRequests": pulls } } }))
+            }
+            _ => (200, json!("unused import")),
+        }),
+    );
+    (&setup.github).blocked(&id(), "c9").unwrap()
+}
+
 #[test]
 fn a_change_that_can_not_merge_looks_like_one_that_waits() {
-    let blocked = |mergeable: &str, state: &str, required: bool| {
-        let check = json!({ "name": "lint", "conclusion": "FAILURE", "databaseId": 3, "required": required });
-        let checks = json!({ "contexts": { "nodes": [check] } });
-        let commits = json!({ "nodes": [{ "commit": { "oid": "c9", "statusCheckRollup": checks } }] });
-        let node = json!({ "mergeable": mergeable, "mergeStateStatus": state, "commits": commits });
-        let setup = Setup::new(
-            SignIn::Token("t".into()),
-            Box::new(move |what, body| match what {
-                "POST /graphql" if body["variables"]["pull"] == "P9" => (200, json!({ "data": { "node": node } })),
-                "POST /graphql" => {
-                    let pulls = json!({ "nodes": [pull(9, "OPEN", None, false)] });
-                    (200, json!({ "data": { "repository": { "pullRequests": pulls } } }))
-                }
-                _ => (200, json!("unused import")),
-            }),
-        );
-        (&setup.github).blocked(&id(), "c9").unwrap()
-    };
+    let blocked = |mergeable, state, required| blocked(mergeable, state, required, &Value::Null);
     let Some(Blocked::Draft(what, _)) = blocked("CONFLICTING", "DIRTY", false) else {
         panic!("a conflict was missed")
     };
@@ -251,6 +259,23 @@ fn a_change_that_can_not_merge_looks_like_one_that_waits() {
     assert!(detail.contains("lint") && detail.contains("unused import"), "{detail}");
     assert_eq!(blocked("MERGEABLE", "BEHIND", false), Some(Blocked::Behind));
     assert_eq!(blocked("MERGEABLE", "BLOCKED", false), None);
+}
+
+#[test]
+fn a_person_who_stops_a_merge_is_overruled_or_a_merge_queue_that_refuses_is_asked_for_ever() {
+    let after = |event: &str, by: &str| {
+        let last = json!({ "__typename": event, "actor": { "login": by }, "reason": "failed_checks" });
+        blocked("MERGEABLE", "BLOCKED", false, &last)
+    };
+    let Some(Blocked::Draft(Draft::CheckFailed, detail)) = after("RemovedFromMergeQueueEvent", "github-merge-queue")
+    else {
+        panic!("the queue's refusal was missed")
+    };
+    assert!(detail.contains("failed_checks"), "{detail}");
+    assert_eq!(after("RemovedFromMergeQueueEvent", "owner"), Some(Blocked::TakenOver));
+    assert_eq!(after("AutoMergeDisabledEvent", "owner"), Some(Blocked::TakenOver));
+    assert_eq!(after("AutoMergeDisabledEvent", "praxis"), None);
+    assert_eq!(after("AddedToMergeQueueEvent", "praxis"), None);
 }
 
 #[test]

@@ -165,6 +165,8 @@ pub enum Blocked {
     Draft(Draft, String),
     /// It lacks the newest code, and the repository's rules ask for that.
     Behind,
+    /// Someone else told GitHub not to merge it.
+    TakenOver,
 }
 
 /// What to do with an item after a step.
@@ -412,6 +414,25 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     .workshop
                     .held(id, head)
                     .map_err(|failure| Interrupted::Failed(failure, None))?;
+                match self.hub.blocked(id, head)? {
+                    Some(Blocked::Draft(what, detail)) => {
+                        let fault = Fault::Draft(what);
+                        return Err(Interrupted::Failed(Failure { fault, detail }, None));
+                    }
+                    Some(Blocked::Behind) if self.settings.land && held.is_empty() => {
+                        let newer = self.workshop.catch_up(id, head);
+                        let newer = newer.map_err(|failure| Interrupted::Failed(failure, None))?;
+                        if newer == head {
+                            return Ok(Next::Later);
+                        }
+                        self.record(id, &Event::CaughtUp { head: newer })?;
+                        return Ok(Next::Again);
+                    }
+                    Some(Blocked::TakenOver) if self.settings.land && held.is_empty() => {
+                        return self.stop(id, item, StopReason::TakenOver);
+                    }
+                    _ => {}
+                }
                 if self.settings.land && !held.is_empty() {
                     let mark = format!("held-{head}");
                     let text = format!(
@@ -428,22 +449,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         || self.hub.request_merge(id, head),
                     )?;
                 }
-                match self.hub.blocked(id, head)? {
-                    Some(Blocked::Draft(what, detail)) => {
-                        let fault = Fault::Draft(what);
-                        Err(Interrupted::Failed(Failure { fault, detail }, None))
-                    }
-                    Some(Blocked::Behind) if self.settings.land && held.is_empty() => {
-                        let newer = self.workshop.catch_up(id, head);
-                        let newer = newer.map_err(|failure| Interrupted::Failed(failure, None))?;
-                        if newer == head {
-                            return Ok(Next::Later);
-                        }
-                        self.record(id, &Event::CaughtUp { head: newer })?;
-                        Ok(Next::Again)
-                    }
-                    _ => Ok(Next::Later),
-                }
+                Ok(Next::Later)
             }
             Stage::Landed | Stage::Stopped | Stage::Withdrawn => Ok(Next::Finished),
         }
@@ -702,7 +708,10 @@ fn explain(why: StopReason, findings: Option<&str>) -> String {
             "Change the settings",
         ),
         StopReason::NoVerdict => ("no reviewer gave a usable answer", "Review the pull request yourself"),
-        StopReason::TakenOver => ("someone else changed or closed its pull request", "Finish it by hand"),
+        StopReason::TakenOver => (
+            "someone else changed, closed or held back its pull request",
+            "Finish it by hand",
+        ),
         StopReason::Issue(why) => (why.words(), "Correct that"),
     };
     let last = findings

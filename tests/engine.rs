@@ -493,6 +493,15 @@ fn a_change_that_can_never_merge_waits_forever() {
 }
 
 #[test]
+fn a_person_who_stops_a_merge_is_overruled() {
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![Blocked::TakenOver];
+    setup.drive();
+    assert_eq!(setup.changes(), ["push c1", "open pull", "verdict c1", "comment"]);
+    assert_eq!(setup.item().stage, Stage::Stopped);
+}
+
+#[test]
 fn an_agent_that_works_past_its_daily_limit() {
     let mut setup = Setup::new();
     // Each session in these tests costs 1.
@@ -563,7 +572,6 @@ fn a_repository_that_wants_the_newest_code_waits_for_ever_or_pays_for_the_review
             "push c1",
             "open pull",
             "verdict c1",
-            "merge c1",
             "push c1+",
             "verdict c1+",
             "merge c1+"

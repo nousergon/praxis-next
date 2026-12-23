@@ -74,8 +74,17 @@ query($owner: String!, $name: String!, $trackerOwner: String!, $tracker: String!
 
 const CHECKS: &str = "
 query($pull: ID!) {
+  viewer { login }
   node(id: $pull) { ... on PullRequest {
     mergeable mergeStateStatus
+    timelineItems(last: 1, itemTypes: [
+      PULL_REQUEST_COMMIT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT,
+      ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT
+    ]) { nodes {
+      __typename
+      ... on AutoMergeDisabledEvent { actor { login } }
+      ... on RemovedFromMergeQueueEvent { actor { login } reason }
+    } }
     commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
       ... on CheckRun { name conclusion databaseId required: isRequired(pullRequestId: $pull) }
       ... on StatusContext { name: context conclusion: state required: isRequired(pullRequestId: $pull) }
@@ -414,6 +423,23 @@ impl Hub for &Github {
             let detail = "The code changed in the meantime, and the draft no longer merges with it.";
             return Ok(Some(Blocked::Draft(Draft::Conflict, detail.into())));
         }
+        // What happened to it last. A newer commit makes the rest old news.
+        let last = &pull["timelineItems"]["nodes"][0];
+        let by = |login: &str| last["actor"]["login"].as_str().map(plain) == Some(plain(login));
+        let us = answer["viewer"]["login"].as_str().unwrap_or_default();
+        match last["__typename"].as_str() {
+            Some("RemovedFromMergeQueueEvent") if by("github-merge-queue") => {
+                let reason = last["reason"].as_str().unwrap_or("no reason given");
+                let detail = format!(
+                    "It passed alone, but GitHub's merge queue took it out again after trying it with the newest code: {reason}."
+                );
+                return Ok(Some(Blocked::Draft(Draft::CheckFailed, detail)));
+            }
+            Some("AutoMergeDisabledEvent" | "RemovedFromMergeQueueEvent") if !by(us) => {
+                return Ok(Some(Blocked::TakenOver));
+            }
+            _ => {}
+        }
         let commit = &pull["commits"]["nodes"][0]["commit"];
         let empty = vec![];
         let checks = commit["statusCheckRollup"]["contexts"]["nodes"]
@@ -476,6 +502,11 @@ impl Source for &Github {
             ..address(repo)
         })
     }
+}
+
+/// GitHub writes an app's name with and without this ending.
+fn plain(login: &str) -> &str {
+    login.trim_end_matches("[bot]")
 }
 
 fn address(repo: &str) -> Remote {

@@ -49,3 +49,10 @@ jobs:
       - run: cargo test --workspace --locked --no-run
       - run: cargo test --workspace --locked
         timeout-minutes: 3
+      # A program to try on a Mac without Rust.
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: praxis-mac
+          path: target/release/praxis
+          retention-days: 7
