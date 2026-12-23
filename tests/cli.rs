@@ -79,8 +79,8 @@ fn a_new_user_whose_first_try_shows_nothing() {
 
 #[test]
 fn a_try_that_waits_for_ever_for_a_broken_agent() {
-    let (_dir, output) = attempt("missing.sh");
+    let (_dir, output) = attempt("/bin/cat");
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stdout);
-    assert!(said.contains("sandbox could not start"), "{said}");
+    assert!(said.contains("the agent"), "{said}");
 }

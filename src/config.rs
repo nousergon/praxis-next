@@ -16,6 +16,7 @@ use thiserror::Error;
 use crate::{
     engine::{Agent, ReviewBy, Settings},
     github::{App, Github, SignIn},
+    installed,
     pi::{self, Price},
     sandbox::Host,
     workshop::{Limits, Program, Project, Shop, SignInFile},
@@ -324,6 +325,7 @@ impl Config {
             family: agent.family.clone(),
             write_mode: None,
             review_mode: None,
+            places: vec![],
             env: vec![],
             hosts: vec![],
             files: vec![],
@@ -332,15 +334,20 @@ impl Config {
             is_pi: false,
         };
         let mut variables = agent.env.clone();
+        // What to install when a program is missing.
+        let mut from = None;
+        let mut also = None;
         match runs {
             "claude" => {
                 program.command = vec!["claude-agent-acp".into()];
+                from = Some("@agentclientprotocol/claude-agent-acp");
                 program.write_mode = Some("auto".into());
                 program.review_mode = Some("plan".into());
                 program.hosts = hosts(&["api.anthropic.com:443"])?;
             }
             "codex" => {
                 program.command = vec!["codex-acp".into()];
+                from = Some("@agentclientprotocol/codex-acp");
                 program.write_mode = Some("agent".into());
                 program.review_mode = Some("read-only".into());
                 program.hosts = hosts(&["chatgpt.com:443", "api.openai.com:443", "auth.openai.com:443"])?;
@@ -355,6 +362,8 @@ impl Config {
                     return Err(wrong(format!("{name} runs in Pi, so it needs a model and a [router]")));
                 };
                 program.command = vec!["pi-acp".into()];
+                from = Some("pi-acp @earendil-works/pi-coding-agent");
+                also = Some("pi".to_owned());
                 program.hosts = vec![address(&router.url)?];
                 program.knows_cost = agent.price.is_some();
                 program.files = pi::files(&router.url, router.key_env.as_deref(), model, agent.price)
@@ -372,6 +381,19 @@ impl Config {
         }
         if let Some(command) = &agent.command {
             program.command.clone_from(command);
+        }
+        let path = variable("PATH").unwrap_or_default();
+        for needed in program.command.first().into_iter().chain(&also) {
+            let places = installed::places(needed, &path).ok_or_else(|| {
+                let how = from.filter(|_| agent.command.is_none());
+                let how = how
+                    .map(|package| format!(". Run `npm install -g {package}`"))
+                    .unwrap_or_default();
+                wrong(format!(
+                    "{name} needs the program {needed}, which is not installed{how}"
+                ))
+            })?;
+            program.places.extend(places);
         }
         for host in &agent.hosts {
             program.hosts.push(address(&format!("tcp://{host}"))?);

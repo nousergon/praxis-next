@@ -51,6 +51,7 @@ impl Setup {
             family: "made-up".into(),
             write_mode: None,
             review_mode: None,
+            places: vec![],
             env: env.to_vec(),
             hosts: vec![],
             files: vec![],

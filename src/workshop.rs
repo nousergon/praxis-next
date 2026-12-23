@@ -38,6 +38,8 @@ pub struct Program {
     /// The agent's own names for writing freely and for only reading.
     pub write_mode: Option<String>,
     pub review_mode: Option<String>,
+    /// Where it is installed.
+    pub places: Vec<PathBuf>,
     pub env: Vec<(String, String)>,
     pub hosts: Vec<Host>,
     /// Files it finds in its home folder, such as its settings.
@@ -280,11 +282,12 @@ impl<S: Source> Shop<S> {
             Err(error) => return (None, Err(error.into())),
         };
         let writes = role == Role::Writer;
+        let tools = [self.tools.as_slice(), &program.places].concat();
         let sandbox = Sandbox {
             code: &room.code,
             may_write: writes,
             home: &room.home,
-            tools: &self.tools,
+            tools: &tools,
             hosts: &program.hosts,
             env: &program.env,
         };
