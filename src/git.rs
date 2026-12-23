@@ -157,6 +157,18 @@ impl Repo {
         Ok(change)
     }
 
+    /// The changed files that match any of these. Git reads each as a folder, a file or a pattern.
+    pub fn touched(&self, default: &str, head: &str, places: &[String]) -> Result<Vec<String>, Trouble> {
+        let range = format!("{default}...{head}");
+        // Without a place to look for, git would list every file.
+        if places.is_empty() {
+            return Ok(vec![]);
+        }
+        let args = ["diff", "--no-ext-diff", "--no-renames", "--name-only", &range, "--"];
+        let names = self.git(args.into_iter().chain(places.iter().map(String::as_str)))?;
+        Ok(names.lines().map(str::to_owned).collect())
+    }
+
     /// The number of lines a file has in a commit. `None` if it isn't there.
     pub fn lines(&self, commit: &str, file: &str) -> Result<Option<usize>, Trouble> {
         let Some(blob) = self.find(&format!("{commit}:{file}"))? else {

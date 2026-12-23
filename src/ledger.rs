@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use praxis_core::{Event, Illegal, Item, ItemId, Stage};
@@ -85,6 +85,22 @@ impl Reader {
             .filter(|(_, stage)| open(stage))
             .filter_map(|(item, _)| item.parse().ok())
             .collect())
+    }
+
+    /// What an agent used lately: millionths of a dollar, and tokens. It counts only what the agent reported.
+    pub fn used(&self, agent: &str, lately: Duration) -> Result<(u64, u64), Error> {
+        let since = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_sub(lately);
+        let mut sum = self.0.prepare_cached(
+            "SELECT coalesce(sum(event ->> 'cost'), 0),
+                    coalesce(sum((event ->> '$.tokens.input') + (event ->> '$.tokens.output')), 0)
+             FROM entry WHERE kind = 'worked' AND at >= ?1 AND event ->> '$.agent.name' = ?2",
+        )?;
+        let since = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
+        let (cost, tokens): (i64, i64) = sum.query_row((since, agent), |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok((cost.unsigned_abs(), tokens.unsigned_abs()))
     }
 
     /// Reads every entry again and proves that nothing was lost, changed or added by anyone else.

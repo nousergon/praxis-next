@@ -39,6 +39,7 @@ struct State {
     checks: Vec<Result<(), Failure>>,
     reviews: Vec<Result<Verdict, Failure>>,
     writes: Vec<Failure>,
+    held: Vec<String>,
     blocked: Vec<(Draft, String)>,
     /// Crash at this call to the outside, before it or after it.
     fuse: Option<(u32, bool)>,
@@ -149,6 +150,9 @@ impl Hub for &World {
 }
 
 impl Workshop for &World {
+    fn held(&self, _: &ItemId, _: &str) -> Result<Vec<String>, Failure> {
+        Ok(self.call(|s| s.held.clone()))
+    }
     fn write(&self, _: &ItemId, _: &Issue, writer: &str, findings: Option<&str>) -> Session<Change> {
         self.call(|s| {
             s.asked.push(format!("{writer} writes, told {findings:?}"));
@@ -196,7 +200,7 @@ fn work(name: &str, role: Role) -> Work {
         instructions: String::new(),
         took: Seconds(1),
         tokens: None,
-        cost: None,
+        cost: Some(1),
         findings: None,
     }
 }
@@ -205,6 +209,8 @@ fn agent(name: &str, family: &str) -> Agent {
     Agent {
         name: name.into(),
         family: family.into(),
+        daily_cost: None,
+        daily_tokens: None,
     }
 }
 
@@ -479,4 +485,39 @@ fn a_change_that_can_never_merge_waits_forever() {
         state.asked
     );
     assert_eq!(state.merging.iter().next_back().unwrap(), "c2");
+}
+
+#[test]
+fn an_agent_that_works_past_its_daily_limit() {
+    let mut setup = Setup::new();
+    // Each session in these tests costs 1.
+    setup.settings.writers[0].daily_cost = Some(1);
+    setup.settings.writers[1].daily_cost = Some(1);
+    setup.settings.attempts = 9;
+    setup.world.state().checks = vec![
+        Err(Failure {
+            fault: Fault::Draft(Draft::CheckFailed),
+            detail: "red".into(),
+        });
+        9
+    ];
+    setup.drive();
+    let asked = setup.world.state().asked.clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        asked[0].starts_with("one writes") && asked[1].starts_with("two writes"),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_change_to_the_rules_that_merges_by_itself() {
+    let setup = Setup::new();
+    setup.world.state().held = vec![".github/ci.yml".into()];
+    setup.drive();
+    setup.drive();
+    let state = setup.world.state();
+    assert!(state.merging.is_empty());
+    assert_eq!(state.comments.len(), 1, "{:?}", state.comments);
+    assert!(state.comments[0].contains(".github/ci.yml"));
 }

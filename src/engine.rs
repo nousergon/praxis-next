@@ -24,6 +24,8 @@ use crate::ledger::{self, Ledger};
 /// How long an agent that failed us rests at first, and how often an unmerged pull request is looked at.
 const REST: Duration = Duration::from_secs(60);
 
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Something that went wrong, and what to say about it.
 #[derive(Debug, Clone)]
 pub struct Failure {
@@ -117,12 +119,17 @@ pub trait Workshop: Sync {
     fn write(&self, id: &ItemId, issue: &Issue, writer: &str, findings: Option<&str>) -> Session<Change>;
     fn check(&self, id: &ItemId, head: &str) -> Result<(), Failure>;
     fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str) -> Session<Verdict>;
+    /// The files in a change that only a person may merge.
+    fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure>;
 }
 
 #[derive(Debug, Clone)]
 pub struct Agent {
     pub name: String,
     pub family: String,
+    /// The most it may use in 24 hours: millionths of a dollar, and tokens.
+    pub daily_cost: Option<u64>,
+    pub daily_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -388,7 +395,19 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     || self.hub.has_verdict(id, head),
                     || self.hub.write_verdict(id, head, &reviewed(item)),
                 )?;
-                if self.settings.land {
+                let held = self
+                    .workshop
+                    .held(id, head)
+                    .map_err(|failure| Interrupted::Failed(failure, None))?;
+                if self.settings.land && !held.is_empty() {
+                    let mark = format!("held-{head}");
+                    let text = format!(
+                        "This is reviewed and ready, but only a person may merge a change to these:\n\n- `{}`",
+                        held.join("`\n- `")
+                    );
+                    let told = || self.hub.has_comment(id, &mark);
+                    self.once(id, Action::Comment, told, || self.hub.comment(id, &mark, &text))?;
+                } else if self.settings.land {
                     self.once(
                         id,
                         Action::Merge,
@@ -418,7 +437,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         }
         let turn = item.failed_drafts as usize % writers.len();
         writers.rotate_left(turn);
-        let Some(writer) = writers.into_iter().find(|agent| self.rested(agent)) else {
+        let Some(writer) = writers.into_iter().find(|agent| self.free(agent)) else {
             return Ok(Next::Later);
         };
 
@@ -479,7 +498,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             };
             return self.stop(id, item, why);
         }
-        let Some(reviewer) = left.find(|agent| self.rested(agent)) else {
+        let Some(reviewer) = left.find(|agent| self.free(agent)) else {
             return Ok(Next::Later);
         };
 
@@ -545,10 +564,15 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             .filter(move |agent| any || agent.family != writer.family)
     }
 
-    fn rested(&self, agent: &Agent) -> bool {
-        lock(&self.resting)
+    /// Whether an agent is neither resting nor at its daily limit.
+    fn free(&self, agent: &Agent) -> bool {
+        let rested = lock(&self.resting)
             .get(&agent.name)
-            .is_none_or(|(_, until)| *until <= Instant::now())
+            .is_none_or(|(_, until)| *until <= Instant::now());
+        // If the ledger can't say what was used, nothing more may be.
+        let (cost, tokens) = self.ledger().used(&agent.name, DAY).unwrap_or((u64::MAX, u64::MAX));
+        let below = |limit: Option<u64>, used| limit.is_none_or(|limit| used < limit);
+        rested && below(agent.daily_cost, cost) && below(agent.daily_tokens, tokens)
     }
 
     /// Tells the issue's author why, then stops. In that order, so a crash can't leave them untold.

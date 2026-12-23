@@ -62,6 +62,8 @@ pub struct SignInFile {
 pub struct Project {
     pub check: String,
     pub env: Vec<(String, String)>,
+    /// Folders, files and patterns that only a person may merge a change to.
+    pub hold: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -173,6 +175,12 @@ impl<S: Source> Workshop for Shop<S> {
             });
         }
         Session { work, result }
+    }
+
+    fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure> {
+        let (repo, default) = self.update(id)?;
+        let hold = self.projects.get(id.repo()).map(|project| project.hold.as_slice());
+        Ok(repo.touched(&default, head, hold.unwrap_or_default())?)
     }
 }
 

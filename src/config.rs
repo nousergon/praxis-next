@@ -21,6 +21,15 @@ use crate::{
     workshop::{Limits, Program, Project, Shop, SignInFile},
 };
 
+/// Files that decide what may merge, so no agent's change to them merges by itself.
+const ALWAYS_HELD: [&str; 5] = [
+    ".github",
+    "CODEOWNERS",
+    "docs/CODEOWNERS",
+    "praxis.toml",
+    "**/praxis.toml",
+];
+
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("the settings can't be read: {0}")]
@@ -83,6 +92,9 @@ struct Repository {
     check: String,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    /// Folders, files and patterns that only a person may merge a change to, besides `ALWAYS_HELD`.
+    #[serde(default)]
+    hold: Vec<String>,
 }
 
 /// Anything that speaks the OpenAI-compatible interface.
@@ -101,6 +113,9 @@ struct AgentSettings {
     /// A name the router knows.
     model: Option<String>,
     family: String,
+    /// The most it may use in 24 hours, where it reports that.
+    daily_usd: Option<f64>,
+    daily_tokens: Option<u64>,
     /// For a model whose price the agent can't know, so its cost is counted.
     price: Option<Price>,
     /// Replaces the program's usual command, such as `["npx", "pi-acp"]`.
@@ -220,9 +235,18 @@ impl Config {
     pub fn settings(&self) -> Result<Settings, Error> {
         let agents = |names: &[String]| {
             let agent = |name: &String| {
+                let settings = self.agent(name)?;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a negative limit is zero"
+                )]
+                let daily_cost = settings.daily_usd.map(|usd| (usd * 1e6) as u64);
                 Ok(Agent {
                     name: name.clone(),
-                    family: self.agent(name)?.family.clone(),
+                    family: settings.family.clone(),
+                    daily_cost,
+                    daily_tokens: settings.daily_tokens,
                 })
             };
             names.iter().map(agent).collect::<Result<Vec<_>, Error>>()
@@ -252,6 +276,11 @@ impl Config {
         let project = |repo: &Repository| {
             let project = Project {
                 check: repo.check.clone(),
+                hold: ALWAYS_HELD
+                    .iter()
+                    .map(ToString::to_string)
+                    .chain(repo.hold.clone())
+                    .collect(),
                 env: repo.env.clone().into_iter().collect(),
             };
             (repo.name.to_lowercase(), project)

@@ -61,6 +61,7 @@ impl Setup {
         let project = Project {
             check: "echo checking; grep -q . kept.txt".into(),
             env: vec![],
+            hold: vec![".github".into(), "*.lock".into()],
         };
         let minute = Duration::from_secs(60);
         let shop = Shop {
@@ -297,4 +298,18 @@ fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
     assert_eq!(setup.show(&format!("{third}:draft.txt")), "theirs\nsecond\n");
     let repo = setup.dir.path().join("praxis/repos/o/r.git");
     git(&repo, &["merge-base", "--is-ancestor", &first, &third]);
+}
+
+#[test]
+fn a_change_to_the_rules_that_merges_by_itself() {
+    let mut setup = Setup::new(
+        "mkdir -p .github/workflows a; echo x > .github/workflows/ci.yml; echo x > a/b.lock",
+        "Done",
+    );
+    let head = setup.written().head;
+    let held = setup.shop.held(&setup.id, &head).unwrap();
+    assert_eq!(held, [".github/workflows/ci.yml", "a/b.lock"]);
+    setup.act("rm -r .github a; echo x > new.txt");
+    let head = setup.written().head;
+    assert!(setup.shop.held(&setup.id, &head).unwrap().is_empty());
 }
