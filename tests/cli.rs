@@ -53,6 +53,8 @@ fn attempt(agent: &str) -> (TempDir, Output) {
     )
     .unwrap();
 
+    // Another issue was tried before. This one must not build on it.
+    git(&code, &["branch", "praxis/1"]);
     let output = Command::new(env!("CARGO_BIN_EXE_praxis"))
         .current_dir(dir.path())
         .args(["try", "issue.md", "--code", "code"])
@@ -73,8 +75,8 @@ fn a_new_user_whose_first_try_shows_nothing() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(said.contains("Reviewed and passed by fake"), "{said}");
-    assert!(said.contains("on the branch praxis/1"), "{said}");
-    assert_eq!(git(&dir.path().join("code"), &["show", "praxis/1:a.txt"]), "a\nmore\n");
+    assert!(said.contains("on the branch praxis/2"), "{said}");
+    assert_eq!(git(&dir.path().join("code"), &["show", "praxis/2:a.txt"]), "a\nmore\n");
 }
 
 #[test]

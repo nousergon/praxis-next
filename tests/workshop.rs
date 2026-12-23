@@ -11,7 +11,7 @@ use std::{
 
 use praxis::{
     engine::{Change, Failure, Issue, Session, Trouble, Workshop},
-    git::Remote,
+    git::{Remote, Repo},
     workshop::{Limits, Program, Project, Shop, Source},
 };
 use praxis_core::{Draft, Fault, Finding, ItemId, Ours, Tokens, Verdict};
@@ -329,6 +329,23 @@ fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
     assert_eq!(setup.show(&format!("{third}:draft.txt")), "theirs\nsecond\n");
     let repo = setup.dir.path().join("praxis/repos/o/r.git");
     git(&repo, &["merge-base", "--is-ancestor", &first, &third]);
+}
+
+#[test]
+fn a_push_over_the_work_of_someone_else() {
+    let setup = Setup::new("echo ours > draft.txt", "Done");
+    let head = setup.written().head;
+    let (repo, remote) = (
+        Repo::open(&setup.shop.dir, "o/r").unwrap(),
+        setup.shop.source.remote("o/r").unwrap(),
+    );
+    let origin = setup.dir.path().join("origin");
+    git(&origin, &["checkout", "-qb", "praxis/7"]);
+    setup.publish("theirs.txt", "theirs\n");
+    git(&origin, &["checkout", "-q", "-"]);
+    assert!(!repo.push(&remote, "7", &head).unwrap());
+    git(&origin, &["branch", "-qD", "praxis/7"]);
+    assert!(repo.push(&remote, "7", &head).unwrap());
 }
 
 #[test]

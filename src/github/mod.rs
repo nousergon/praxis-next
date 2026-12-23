@@ -314,7 +314,7 @@ impl Hub for &Github {
         Ok(self.look(id)?.branch.map(|branch| branch.target.oid))
     }
 
-    fn push(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
+    fn push(&self, id: &ItemId, head: &str) -> Result<bool, Trouble> {
         // GitHub was asked to merge the last commit. It must not take this one before it has passed too.
         let at = self.look(id)?;
         if let Some(pull) = self.current(&at).filter(|pull| pull.auto_merge_request.is_some()) {

@@ -46,6 +46,8 @@ struct State {
     held: Vec<String>,
     blocked: Vec<Blocked>,
     group: Option<String>,
+    /// Someone else pushed to the branch.
+    overtaken: bool,
     /// Crash at this call to the outside, before it or after it.
     fuse: Option<(u32, bool)>,
 }
@@ -104,13 +106,17 @@ impl Hub for &World {
     fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble> {
         Ok(self.call(|s| s.branch.get(id).cloned()))
     }
-    fn push(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
+    fn push(&self, id: &ItemId, head: &str) -> Result<bool, Trouble> {
+        if self.state().overtaken {
+            return Ok(false);
+        }
         self.change(format!("push {head}"), |s| {
             s.branch.insert(id.clone(), head.into());
             if let Some(pull) = s.pulls.get_mut(id) {
                 pull.head = head.into();
             }
-        })
+        })?;
+        Ok(true)
     }
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble> {
         Ok(self.call(|s| s.pulls.get(id).cloned()))
@@ -518,6 +524,15 @@ fn a_merge_queue_waits_for_a_verdict_on_its_own_commit() {
         setup.changes(),
         ["push c1", "open pull", "verdict c1", "merge c1", "verdict g1"]
     );
+}
+
+#[test]
+fn a_person_who_pushed_first_is_overruled_or_waited_for_for_ever() {
+    let setup = Setup::new();
+    setup.world.state().overtaken = true;
+    setup.drive();
+    assert_eq!(setup.changes(), ["comment"]);
+    assert_eq!(setup.item().stage, Stage::Stopped);
 }
 
 #[test]

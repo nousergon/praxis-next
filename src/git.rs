@@ -59,15 +59,28 @@ impl Repo {
         self.git(["rev-parse", "refs/praxis/default"])
     }
 
-    /// Pushes exactly this commit. It never overwrites what someone else pushed.
-    pub fn push(&self, remote: &Remote, key: &str, commit: &str) -> Result<(), Trouble> {
+    /// Pushes exactly this commit. `false` if someone else pushed first, which is never overwritten.
+    pub fn push(&self, remote: &Remote, key: &str, commit: &str) -> Result<bool, Trouble> {
         let target = format!("{commit}:refs/heads/{}", branch(key));
-        let mut command = self.command(["push", "--quiet", &remote.url, &target]);
+        let mut command = self.command(["push", "--porcelain", &remote.url, &target]);
         sign_in(&mut command, remote);
-        output(command).map(drop).map_err(|error| Trouble {
-            what: Ours::Unreachable,
-            ..error
-        })
+        let pushed = command.output().map_err(broken)?;
+        if pushed.status.success() {
+            return Ok(true);
+        }
+        // The form that programs may rely on: a line that starts with "!" and ends with the reason.
+        let said = String::from_utf8_lossy(&pushed.stdout);
+        let mut refused = said.lines().filter(|line| line.starts_with('!'));
+        if refused.any(|line| line.contains("(fetch first)") || line.contains("(non-fast-forward)")) {
+            return Ok(false);
+        }
+        let detail = format!("{said}{}", String::from_utf8_lossy(&pushed.stderr));
+        let what = if detail.contains("remote rejected") {
+            Ours::Refused
+        } else {
+            Ours::Unreachable
+        };
+        Err(Trouble { what, detail })
     }
 
     /// Where the next draft of an issue starts: the last draft with the newest
@@ -228,6 +241,18 @@ pub fn branch(key: &str) -> String {
     format!("praxis/{key}")
 }
 
+/// The first number whose branch is still free in somebody's repository.
+pub fn free_number(code: &Path) -> Result<u64, Trouble> {
+    let mut command = git();
+    command
+        .arg("-C")
+        .arg(code)
+        .args(["for-each-ref", "--format=%(refname:lstrip=3)", "refs/heads/praxis"]);
+    let taken = output(command)?;
+    let taken = taken.lines().filter_map(|number| number.parse::<u64>().ok());
+    Ok(taken.max().unwrap_or(0) + 1)
+}
+
 fn draft_ref(key: &str) -> String {
     format!("refs/praxis/draft/{key}")
 }
@@ -243,6 +268,7 @@ fn git() -> Command {
         }
     }
     command
+        .env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")

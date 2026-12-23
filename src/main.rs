@@ -12,7 +12,7 @@ use praxis::{
     alert::Alerts,
     config::{Config, Level},
     engine::{Engine, Hub, Next},
-    git::branch,
+    git::{branch, free_number},
     ledger::{Ledger, Reader, Waiting},
     local::Local,
     metrics::Metrics,
@@ -171,6 +171,9 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
             }
         }
     }
+    if config.level == Level::Land {
+        println!("Check by hand that no agent or bot may bypass GitHub's rules. Only an administrator can see that.");
+    }
     if healthy {
         Ok(())
     } else {
@@ -238,7 +241,7 @@ fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Err
     shop.dir.clone_from(&folder);
     let records = folder.join("ledger.db");
     let mut ledger = Ledger::open(&records)?;
-    let id = config.first(1)?;
+    let id = config.first(free_number(code).map_err(|trouble| trouble.detail)?)?;
     let label = local.issue.label.clone().unwrap_or_default();
     ledger.record(&id, &Event::Admitted { label, labels: vec![] })?;
     let engine = Engine::new(ledger, local, shop, config.settings()?, Alerts::default());

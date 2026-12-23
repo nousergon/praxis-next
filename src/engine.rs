@@ -85,7 +85,8 @@ pub trait Hub: Sync {
     fn issue(&self, id: &ItemId) -> Result<Issue, Trouble>;
 
     fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble>;
-    fn push(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
+    /// `false` if someone else's commits are there. They are never overwritten.
+    fn push(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
 
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble>;
     fn open_pull(&self, id: &ItemId, title: &str, text: &str) -> Result<(), Trouble>;
@@ -411,17 +412,24 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 if pull.is_some_and(|pull| pull.state == PullState::Closed) {
                     return self.stop(id, item, StopReason::TakenOver);
                 }
-                self.once(
+                let pushed = self.once(
                     id,
                     Action::Push,
                     || Ok(self.hub.pushed(id)?.as_deref() == Some(head)),
                     || self.hub.push(id, head),
                 )?;
+                if !pushed {
+                    return self.stop(id, item, StopReason::TakenOver);
+                }
                 self.once(
                     id,
                     Action::OpenPullRequest,
                     || Ok(self.hub.pull(id)?.is_some()),
-                    || self.hub.open_pull(id, &issue.title, &introduce(id, item)),
+                    || {
+                        self.hub
+                            .open_pull(id, &issue.title, &introduce(id, item))
+                            .map(|()| true)
+                    },
                 )?;
                 self.review(id, item, &issue, head)
             }
@@ -433,7 +441,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     id,
                     Action::WriteVerdict,
                     || self.hub.has_verdict(id, head),
-                    || self.hub.write_verdict(id, head, &reviewed(item)),
+                    || self.hub.write_verdict(id, head, &reviewed(item)).map(|()| true),
                 )?;
                 let held = self
                     .workshop
@@ -465,13 +473,15 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         held.join("`\n- `")
                     );
                     let told = || self.hub.has_comment(id, &mark);
-                    self.once(id, Action::Comment, told, || self.hub.comment(id, &mark, &text))?;
+                    self.once(id, Action::Comment, told, || {
+                        self.hub.comment(id, &mark, &text).map(|()| true)
+                    })?;
                 } else if self.settings.land {
                     self.once(
                         id,
                         Action::Merge,
                         || self.hub.merge_requested(id, head),
-                        || self.hub.request_merge(id, head),
+                        || self.hub.request_merge(id, head).map(|()| true),
                     )?;
                     // A queue tests a commit of its own, where our verdict would be missing.
                     if let Some(group) = self.hub.group(id, head)? {
@@ -480,11 +490,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                             Action::WriteVerdict,
                             || self.hub.has_verdict(id, &group),
                             || {
-                                self.hub.write_verdict(
-                                    id,
-                                    &group,
-                                    "Every change in this group passed on its own commit.",
-                                )
+                                self.hub
+                                    .write_verdict(id, &group, "Every change in this group passed on its own commit.")
+                                    .map(|()| true)
                             },
                         )?;
                     }
@@ -662,7 +670,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             id,
             Action::Comment,
             || self.hub.has_comment(id, &mark),
-            || self.hub.comment(id, &mark, &text),
+            || self.hub.comment(id, &mark, &text).map(|()| true),
         )?;
         self.record(id, &Event::Stopped { why })?;
         self.alerts.stopped(&id.to_string(), why);
@@ -670,14 +678,14 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     }
 
     /// Changes GitHub at most once. It asks first, and writes down what it is
-    /// about to do before doing it.
+    /// about to do before doing it. Returns whether it is done now.
     fn once(
         &self,
         id: &ItemId,
         action: Action,
         done: impl Fn() -> Result<bool, Trouble>,
-        act: impl Fn() -> Result<(), Trouble>,
-    ) -> Result<(), Interrupted> {
+        act: impl Fn() -> Result<bool, Trouble>,
+    ) -> Result<bool, Interrupted> {
         let already = done()?;
         if let Some(pending) = self.item(id)?.and_then(|item| item.pending) {
             self.record(
@@ -688,12 +696,13 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 },
             )?;
         }
-        if !already {
-            self.record(id, &Event::Intended { action })?;
-            act()?;
-            self.record(id, &Event::Settled { action, done: true })?;
+        if already {
+            return Ok(true);
         }
-        Ok(())
+        self.record(id, &Event::Intended { action })?;
+        let done = act()?;
+        self.record(id, &Event::Settled { action, done })?;
+        Ok(done)
     }
 
     fn item(&self, id: &ItemId) -> Result<Option<Item>, ledger::Error> {
