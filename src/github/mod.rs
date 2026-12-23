@@ -100,6 +100,14 @@ mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
   }
 }";
 
+const QUEUE: &str = "
+query($pull: ID!) {
+  node(id: $pull) { ... on PullRequest { mergeQueueEntry {
+    position headCommit { oid }
+    mergeQueue { entries(first: 100) { nodes { position pullRequest { headRefOid } } } }
+  } } }
+}";
+
 const DO_NOT_MERGE: &str = "
 mutation($pull: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $pull }) { clientMutationId } }";
 
@@ -414,6 +422,28 @@ impl Hub for &Github {
             .map(drop)
     }
 
+    fn group(&self, id: &ItemId, head: &str) -> Result<Option<String>, Trouble> {
+        let (_, pull) = self.open(id)?;
+        if pull.merge_queue_entry.is_none() || pull.head_ref_oid != head {
+            return Ok(None);
+        }
+        let token = self.token(id.repo(), Purpose::Read)?;
+        let answer = self.http.graphql(&token, QUEUE, &json!({ "pull": pull.id }))?;
+        let entry = &answer["node"]["mergeQueueEntry"];
+        let (Some(commit), Some(place)) = (entry["headCommit"]["oid"].as_str(), entry["position"].as_u64()) else {
+            return Ok(None);
+        };
+        // A group's commit holds every change that is ahead in the queue.
+        for other in entry["mergeQueue"]["entries"]["nodes"].as_array().into_iter().flatten() {
+            let ahead = other["position"].as_u64().is_none_or(|position| position < place);
+            let head = other["pullRequest"]["headRefOid"].as_str().unwrap_or_default();
+            if ahead && !self.has_verdict(id, head)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(commit.to_owned()))
+    }
+
     /// Only checks that GitHub's rules require count. Others may fail and it merges all the same.
     fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble> {
         let (_, pull) = self.open(id)?;
@@ -676,10 +706,11 @@ mod tests {
 
         // These need a pull request. GitHub checks the words first, so a made-up one will do.
         let wanted = json!({ "pull": "PR_none", "head": variable("GITHUB_SHA"), "method": "SQUASH" });
-        for (query, variables) in [(CHECKS, json!({ "pull": "PR_none" })), (MERGE, wanted)] {
+        let pull = json!({ "pull": "PR_none" });
+        for (query, variables) in [(CHECKS, &pull), (QUEUE, &pull), (DO_NOT_MERGE, &pull), (MERGE, &wanted)] {
             let refusal = github
                 .http
-                .graphql(&token, query, &variables)
+                .graphql(&token, query, variables)
                 .map_or_else(|error| error.detail, |_| String::new());
             assert!(refusal.is_empty() || refusal.contains("PR_none"), "{refusal}");
         }

@@ -352,6 +352,39 @@ fn a_deleted_issue_that_stops_everything() {
     assert!(!(&setup.github).issue(&id()).unwrap().open);
 }
 
+#[test]
+fn a_merge_queue_lands_a_change_that_nobody_reviewed() {
+    let group = |ahead: &'static str| {
+        let setup = Setup::new(
+            SignIn::Token("t".into()),
+            Box::new(move |what, body| match what {
+                "POST /graphql" if body["variables"]["pull"] == "P9" => {
+                    let entry = |position: u64, head: &str| json!({ "position": position, "pullRequest": { "headRefOid": head } });
+                    let entries = json!({ "nodes": [entry(1, ahead), entry(2, "c9"), entry(3, "later")] });
+                    let ours =
+                        json!({ "position": 2, "headCommit": { "oid": "g" }, "mergeQueue": { "entries": entries } });
+                    (200, json!({ "data": { "node": { "mergeQueueEntry": ours } } }))
+                }
+                "POST /graphql" => {
+                    let mut queued = pull(9, "OPEN", None, false);
+                    queued["mergeQueueEntry"] = json!({ "id": "E" });
+                    (
+                        200,
+                        json!({ "data": { "repository": { "pullRequests": { "nodes": [queued] } } } }),
+                    )
+                }
+                "GET /repos/o/r/commits/reviewed/status?per_page=100" => {
+                    (200, json!({ "statuses": [{ "context": VERDICT, "state": "success" }] }))
+                }
+                _ => (200, json!({ "statuses": [] })),
+            }),
+        );
+        (&setup.github).group(&id(), "c9").unwrap()
+    };
+    assert_eq!(group("reviewed").as_deref(), Some("g"));
+    assert_eq!(group("unreviewed"), None);
+}
+
 fn app() -> App {
     let key = Command::new("openssl")
         .args(["genrsa", "-traditional", "2048"])

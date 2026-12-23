@@ -93,6 +93,8 @@ pub trait Hub: Sync {
     fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
 
+    /// The commit that a merge queue is trying this change in, if everything else in it was reviewed too.
+    fn group(&self, id: &ItemId, head: &str) -> Result<Option<String>, Trouble>;
     /// What keeps this commit from ever merging, if anything does.
     fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble>;
 
@@ -448,6 +450,21 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         || self.hub.merge_requested(id, head),
                         || self.hub.request_merge(id, head),
                     )?;
+                    // A queue tests a commit of its own, where our verdict would be missing.
+                    if let Some(group) = self.hub.group(id, head)? {
+                        self.once(
+                            id,
+                            Action::WriteVerdict,
+                            || self.hub.has_verdict(id, &group),
+                            || {
+                                self.hub.write_verdict(
+                                    id,
+                                    &group,
+                                    "Every change in this group passed on its own commit.",
+                                )
+                            },
+                        )?;
+                    }
                 }
                 Ok(Next::Later)
             }

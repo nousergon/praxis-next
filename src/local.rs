@@ -91,6 +91,9 @@ impl Hub for &Local {
     fn request_merge(&self, _: &ItemId, _: &str) -> Result<(), Trouble> {
         Ok(())
     }
+    fn group(&self, _: &ItemId, _: &str) -> Result<Option<String>, Trouble> {
+        Ok(None)
+    }
     fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<Blocked>, Trouble> {
         Ok(None)
     }
