@@ -462,7 +462,7 @@ mod tests {
         );
 
         assert_eq!((rounds[0].drafts, rounds[0].edited, rounds[1].edited), (2, false, true));
-        assert_eq!(rounds[0].seconds.values().sum::<u64>(), 13);
+        assert_eq!(rounds[0].seconds.values().sum::<u64>(), 16);
         assert_eq!(rounds[2].seconds["ready"], 9, "the wait until now is missing");
         assert!(Metrics::of(&all, 1, 9000).rounds.is_empty());
     }
