@@ -31,6 +31,12 @@ impl Http {
         read(path, request.header("Authorization", format!("Bearer {token}")).call())
     }
 
+    pub(super) fn text(&self, token: &str, path: &str) -> Result<String, Trouble> {
+        let request = self.agent.get(format!("{}{path}", self.api));
+        let answer = request.header("Authorization", format!("Bearer {token}")).call();
+        answered(path, answer)?.body_mut().read_to_string().map_err(unreachable)
+    }
+
     pub(super) fn post(&self, token: &str, path: &str, body: &Value) -> Result<Value, Trouble> {
         let request = self.agent.post(format!("{}{path}", self.api));
         read(
@@ -70,11 +76,14 @@ impl Http {
 }
 
 fn read(path: &str, answer: Result<Response<Body>, ureq::Error>) -> Result<Value, Trouble> {
-    let unreachable = |error| trouble(Ours::Unreachable, format!("GitHub did not answer: {error}"));
+    answered(path, answer)?.body_mut().read_json().map_err(unreachable)
+}
+
+fn answered(path: &str, answer: Result<Response<Body>, ureq::Error>) -> Result<Response<Body>, Trouble> {
     let mut answer = answer.map_err(unreachable)?;
     let status = answer.status().as_u16();
     if (200..300).contains(&status) {
-        return answer.body_mut().read_json().map_err(unreachable);
+        return Ok(answer);
     }
     let headers = answer.headers();
     let spent =
@@ -92,6 +101,11 @@ fn read(path: &str, answer: Result<Response<Body>, ureq::Error>) -> Result<Value
         what,
         format!("GitHub answered {status} for {path}: {}", said["message"]),
     ))
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "it is given to map_err")]
+fn unreachable(error: ureq::Error) -> Trouble {
+    trouble(Ours::Unreachable, format!("GitHub did not answer: {error}"))
 }
 
 pub(super) fn trouble(what: Ours, detail: String) -> Trouble {

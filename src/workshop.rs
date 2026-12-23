@@ -438,7 +438,7 @@ fn reviewing(issue: &Issue, diff: &str) -> String {
 }
 
 /// The last part of a text, from the start of a character.
-fn tail(text: &str, most: usize) -> &str {
+pub(crate) fn tail(text: &str, most: usize) -> &str {
     let mut from = text.len().saturating_sub(most);
     while !text.is_char_boundary(from) {
         from += 1;

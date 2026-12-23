@@ -29,7 +29,9 @@ pub(super) enum Purpose {
 impl Purpose {
     fn permissions(self) -> Value {
         match self {
-            Self::Read => json!({ "contents": "read", "issues": "read", "pull_requests": "read", "checks": "read" }),
+            Self::Read => {
+                json!({ "contents": "read", "issues": "read", "pull_requests": "read", "checks": "read", "actions": "read" })
+            }
             Self::Push => json!({ "contents": "write" }),
             Self::Talk => json!({ "issues": "write", "pull_requests": "write", "contents": "read" }),
             Self::Verdict => json!({ "checks": "write" }),

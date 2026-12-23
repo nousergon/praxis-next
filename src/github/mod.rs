@@ -5,12 +5,13 @@ mod sign_in;
 
 use std::{
     collections::HashMap,
+    fmt::Write as _,
     path::PathBuf,
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
-use praxis_core::{ItemId, Ours};
+use praxis_core::{Draft, ItemId, Ours};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,7 +23,7 @@ use self::{
 use crate::{
     engine::{Hub, Issue, Pull, PullState, Trouble},
     git::{self, Remote, Repo},
-    workshop::Source,
+    workshop::{Source, tail},
 };
 
 /// The name of our verdict on a commit. GitHub's rules can require it.
@@ -30,6 +31,9 @@ pub const VERDICT: &str = "Praxis review";
 
 /// How long an answer about someone's access is believed.
 const BELIEVED: Duration = Duration::from_secs(600);
+
+/// How much of a failed check's log the next writer sees.
+const LOG: usize = 6_000;
 
 const ISSUE: &str = "
 fragment issue on Issue {
@@ -65,6 +69,17 @@ query($owner: String!, $name: String!, $number: Int!, $branch: String!, $ref: St
       mergeCommit { oid } autoMergeRequest { enabledAt } mergeQueueEntry { id }
     } }
   }
+}";
+
+const CHECKS: &str = "
+query($pull: ID!) {
+  node(id: $pull) { ... on PullRequest {
+    mergeable
+    commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
+      ... on CheckRun { name conclusion databaseId required: isRequired(pullRequestId: $pull) }
+      ... on StatusContext { name: context conclusion: state required: isRequired(pullRequestId: $pull) }
+    } } } } } }
+  } }
 }";
 
 const MERGE: &str = "
@@ -362,6 +377,39 @@ impl Hub for &Github {
             .map(drop)
     }
 
+    /// Only checks that GitHub's rules require count. Others may fail and it merges all the same.
+    fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<(Draft, String)>, Trouble> {
+        let (_, pull) = self.open(id)?;
+        let token = self.token(id.repo(), Purpose::Read)?;
+        let answer = self.http.graphql(&token, CHECKS, &json!({ "pull": pull.id }))?;
+        let pull = &answer["node"];
+        if pull["mergeable"] == "CONFLICTING" {
+            let detail = "The code changed in the meantime, and the draft no longer merges with it.";
+            return Ok(Some((Draft::Conflict, detail.into())));
+        }
+        let commit = &pull["commits"]["nodes"][0]["commit"];
+        let empty = vec![];
+        let checks = commit["statusCheckRollup"]["contexts"]["nodes"]
+            .as_array()
+            .unwrap_or(&empty);
+        let red = |check: &&Value| {
+            let failed = matches!(check["conclusion"].as_str(), Some("FAILURE" | "ERROR" | "TIMED_OUT"));
+            commit["oid"] == head && check["required"] == true && failed
+        };
+        let Some(check) = checks.iter().find(red) else {
+            return Ok(None);
+        };
+        let mut detail = format!("The check {} failed on GitHub.", check["name"]);
+        // GitHub's own checks keep a log. Others may not, and their name has to do.
+        if let Some(run) = check["databaseId"].as_u64() {
+            let path = format!("/repos/{}/actions/jobs/{run}/logs", id.repo());
+            if let Ok(log) = self.http.text(&token, &path) {
+                let _ = write!(detail, " The end of its log:\n\n{}", tail(&log, LOG));
+            }
+        }
+        Ok(Some((Draft::CheckFailed, detail)))
+    }
+
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble> {
         let token = self.token(id.repo(), Purpose::Read)?;
         for page in 1.. {
@@ -530,5 +578,50 @@ impl IssueNode {
         self.labels.nodes.iter().find(|label| on(label))?;
         let mut events = self.timeline_items.nodes.iter().rev();
         events.find(|event| event.is("LabeledEvent") && event.label.as_ref().is_some_and(on))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real questions to the real GitHub, which refuses a word it doesn't know. CI asks them, with a token that can only read.
+    #[test]
+    #[ignore = "needs GITHUB_TOKEN, GITHUB_REPOSITORY and GITHUB_SHA"]
+    fn a_question_that_github_does_not_understand() {
+        let variable = |name| std::env::var(name).unwrap();
+        let (repo, token) = (variable("GITHUB_REPOSITORY"), variable("GITHUB_TOKEN"));
+        let sign_in = SignIn::Token(token.clone());
+        let api = "https://api.github.com";
+        let github = &Github::new(
+            api,
+            sign_in,
+            vec![repo.clone()],
+            "ready".into(),
+            vec![],
+            "unused".into(),
+        );
+        github.ready().unwrap();
+
+        let missing: ItemId = format!("{repo}#999999").parse().unwrap();
+        assert!(!github.issue(&missing).unwrap().open);
+        assert!(github.pull(&missing).unwrap().is_none());
+        assert!(github.pushed(&missing).unwrap().is_none());
+        assert!(!github.has_verdict(&missing, &variable("GITHUB_SHA")).unwrap());
+        assert!(
+            !github
+                .has_comment(&format!("{repo}#1").parse().unwrap(), "none")
+                .unwrap()
+        );
+
+        // These need a pull request. GitHub checks the words first, so a made-up one will do.
+        let wanted = json!({ "pull": "PR_none", "head": variable("GITHUB_SHA"), "method": "SQUASH" });
+        for (query, variables) in [(CHECKS, json!({ "pull": "PR_none" })), (MERGE, wanted)] {
+            let refusal = github
+                .http
+                .graphql(&token, query, &variables)
+                .map_or_else(|error| error.detail, |_| String::new());
+            assert!(refusal.is_empty() || refusal.contains("PR_none"), "{refusal}");
+        }
     }
 }

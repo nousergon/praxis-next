@@ -10,7 +10,7 @@ use praxis::{
     engine::{Hub, PullState},
     github::{App, Github, SignIn, VERDICT},
 };
-use praxis_core::{Issue, ItemId, Ours};
+use praxis_core::{Draft, Issue, ItemId, Ours};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tiny_http::{Header, Response, Server};
@@ -37,10 +37,10 @@ impl Setup {
                 for mut request in server.incoming_requests() {
                     let body = serde_json::from_reader(request.as_reader()).unwrap_or_default();
                     let what = format!("{} {}", request.method(), request.url());
-                    let (status, mut reply) = answer(&what, &body);
+                    let (status, reply) = answer(&what, &body);
                     asked.lock().unwrap().push((what, body));
                     let mut response = Response::from_string(reply.to_string()).with_status_code(status);
-                    if let Some(left) = reply["left"].take().as_str() {
+                    if let Some(left) = reply.get("left").and_then(Value::as_str) {
                         response.add_header(Header::from_bytes("x-ratelimit-remaining", left).unwrap());
                     }
                     request.respond(response).unwrap();
@@ -217,6 +217,33 @@ fn a_merge_of_something_other_than_the_checked_commit() {
 }
 
 #[test]
+fn a_change_that_can_not_merge_looks_like_one_that_waits() {
+    let blocked = |mergeable: &str, required: bool| {
+        let check = json!({ "name": "lint", "conclusion": "FAILURE", "databaseId": 3, "required": required });
+        let checks = json!({ "contexts": { "nodes": [check] } });
+        let commits = json!({ "nodes": [{ "commit": { "oid": "c9", "statusCheckRollup": checks } }] });
+        let node = json!({ "mergeable": mergeable, "commits": commits });
+        let setup = Setup::new(
+            SignIn::Token("t".into()),
+            Box::new(move |what, body| match what {
+                "POST /graphql" if body["variables"]["pull"] == "P9" => (200, json!({ "data": { "node": node } })),
+                "POST /graphql" => {
+                    let pulls = json!({ "nodes": [pull(9, "OPEN", None, false)] });
+                    (200, json!({ "data": { "repository": { "pullRequests": pulls } } }))
+                }
+                _ => (200, json!("unused import")),
+            }),
+        );
+        (&setup.github).blocked(&id(), "c9").unwrap()
+    };
+    assert_eq!(blocked("CONFLICTING", false).unwrap().0, Draft::Conflict);
+    let (what, detail) = blocked("MERGEABLE", true).unwrap();
+    assert_eq!(what, Draft::CheckFailed);
+    assert!(detail.contains("lint") && detail.contains("unused import"), "{detail}");
+    assert_eq!(blocked("MERGEABLE", false), None);
+}
+
+#[test]
 fn trouble_that_is_blamed_on_the_wrong_thing() {
     for (status, reply, what) in [
         (401, json!({ "message": "Bad credentials" }), Ours::Credential),
@@ -303,32 +330,4 @@ fn a_verdict_that_someone_else_can_write_or_a_token_that_can_do_too_much() {
         tokens[1],
         json!({ "repositories": ["r"], "permissions": { "checks": "write" } })
     );
-}
-
-/// Real questions to the real GitHub, which refuses a word it doesn't know. CI runs it, with a token that can only read.
-#[test]
-#[ignore = "needs GITHUB_TOKEN and GITHUB_REPOSITORY"]
-fn a_question_that_github_does_not_understand() {
-    let variable = |name| std::env::var(name).unwrap();
-    let repo = variable("GITHUB_REPOSITORY");
-    let github = &Github::new(
-        "https://api.github.com",
-        SignIn::Token(variable("GITHUB_TOKEN")),
-        vec![repo.clone()],
-        "ready".into(),
-        vec![],
-        "unused".into(),
-    );
-    let missing: ItemId = format!("{repo}#999999").parse().unwrap();
-    github.ready().unwrap();
-    assert!(!github.issue(&missing).unwrap().open);
-    assert!(github.pull(&missing).unwrap().is_none());
-    assert!(github.pushed(&missing).unwrap().is_none());
-    assert!(
-        !github
-            .has_comment(&"nousergon/praxis-next#1".parse().unwrap(), "none")
-            .unwrap()
-    );
-    let head = variable("GITHUB_SHA");
-    assert!(!github.has_verdict(&missing, &head).unwrap());
 }

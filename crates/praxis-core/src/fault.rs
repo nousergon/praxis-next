@@ -41,8 +41,6 @@ pub enum Ours {
 pub enum Draft {
     /// The agent finished and changed nothing.
     Empty,
-    /// It changed files the issue does not allow.
-    OutsideScope,
     /// The project's own check failed.
     CheckFailed,
     /// The reviewer found a defect.
@@ -56,10 +54,6 @@ pub enum Draft {
 pub enum Issue {
     /// It does not say how to tell that it is done.
     NoAcceptance,
-    /// It asks for changes in another repository.
-    OtherRepository,
-    /// It names a file to change that does not exist.
-    MissingFile,
     /// Its text changed after someone with write access labelled it.
     ChangedAfterLabel,
     /// Someone without write access labelled it.
@@ -70,8 +64,6 @@ impl Issue {
     pub fn words(self) -> &'static str {
         match self {
             Self::NoAcceptance => "the issue has no \"Acceptance\" section that says how to tell it is done",
-            Self::OtherRepository => "the issue asks for changes in another repository",
-            Self::MissingFile => "the issue names a file that doesn't exist",
             Self::ChangedAfterLabel => "the issue was changed after it was labelled",
             Self::LabelledByStranger => "whoever labelled the issue may not change this repository",
         }

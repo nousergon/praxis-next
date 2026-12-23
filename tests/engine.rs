@@ -39,6 +39,7 @@ struct State {
     checks: Vec<Result<(), Failure>>,
     reviews: Vec<Result<Verdict, Failure>>,
     writes: Vec<Failure>,
+    blocked: Vec<(Draft, String)>,
     /// Crash at this call to the outside, before it or after it.
     fuse: Option<(u32, bool)>,
 }
@@ -135,6 +136,9 @@ impl Hub for &World {
         self.change(format!("merge {head}"), |s| {
             s.merging.insert(head.into());
         })
+    }
+    fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<(Draft, String)>, Trouble> {
+        Ok(self.call(|s| s.blocked.pop()))
     }
     fn has_comment(&self, _: &ItemId, mark: &str) -> Result<bool, Trouble> {
         Ok(self.call(|s| s.comments.iter().any(|c| c.starts_with(mark))))
@@ -461,4 +465,18 @@ fn many_items_at_once_get_mixed_up() {
     let ledger = Ledger::open(&setup.dir.path().join("praxis.db")).unwrap();
     assert_eq!(ledger.verify().unwrap()[&Stage::Landing], 20);
     assert_eq!(setup.changes().len(), 80);
+}
+
+#[test]
+fn a_change_that_can_never_merge_waits_forever() {
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![(Draft::CheckFailed, "lint failed".into())];
+    setup.drive();
+    let state = setup.world.state();
+    assert!(
+        state.asked.contains(&r#"two writes, told Some("lint failed")"#.into()),
+        "{:?}",
+        state.asked
+    );
+    assert_eq!(state.merging.iter().next_back().unwrap(), "c2");
 }

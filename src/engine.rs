@@ -91,6 +91,9 @@ pub trait Hub: Sync {
     fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
 
+    /// What keeps this commit from ever merging, if anything does.
+    fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<(Draft, String)>, Trouble>;
+
     /// `mark` is hidden in the comment and finds it again.
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble>;
     fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble>;
@@ -387,6 +390,10 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         || self.hub.merge_requested(id, head),
                         || self.hub.request_merge(id, head),
                     )?;
+                }
+                if let Some((what, detail)) = self.hub.blocked(id, head)? {
+                    let fault = Fault::Draft(what);
+                    return Err(Interrupted::Failed(Failure { fault, detail }, None));
                 }
                 Ok(Next::Later)
             }
