@@ -54,6 +54,7 @@ impl Setup {
             env: env.to_vec(),
             hosts: vec![],
             files: vec![],
+            sign_in: None,
             knows_cost: true,
         };
         let project = Project {

@@ -15,6 +15,7 @@ use std::{
 use praxis_core::{
     Action, Cancelled, Draft, Event, Fault, Item, ItemId, MergedBy, Ours, Stage, StopReason, Unreviewed, Verdict, Work,
 };
+use serde::Deserialize;
 use tracing::{info, warn};
 
 use crate::ledger::{self, Ledger};
@@ -118,7 +119,8 @@ pub struct Agent {
     pub family: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReviewBy {
     OtherFamily,
     Any,

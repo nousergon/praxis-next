@@ -4,7 +4,9 @@
 use std::{
     collections::HashMap,
     fmt::Write as _,
-    fs, io,
+    fs,
+    io::{self, Write as _},
+    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
@@ -39,8 +41,17 @@ pub struct Program {
     pub hosts: Vec<Host>,
     /// Files it finds in its home folder, such as its settings.
     pub files: Vec<(PathBuf, String)>,
+    pub sign_in: Option<SignIn>,
     /// Whether the cost it reports is real. An agent that doesn't know its model's price says zero.
     pub knows_cost: bool,
+}
+
+/// A sign-in the agent keeps in a file. It gets a copy, and what it renews there is kept.
+#[derive(Debug, Clone)]
+pub struct SignIn {
+    pub from: PathBuf,
+    /// Its place in the agent's home folder.
+    pub to: PathBuf,
 }
 
 /// What a project needs for its check.
@@ -241,6 +252,10 @@ impl<S: Source> Shop<S> {
                 return (None, Err(error.into()));
             }
         }
+        let signed_in = match program.sign_in.as_ref().map(|sign_in| sign_in.lend(room)).transpose() {
+            Ok(signed_in) => signed_in,
+            Err(error) => return (None, Err(error.into())),
+        };
         let writes = role == Role::Writer;
         let sandbox = Sandbox {
             code: &room.code,
@@ -269,6 +284,9 @@ impl<S: Source> Shop<S> {
         };
         let began = Instant::now();
         let (heard, result) = agent::ask(&sandbox, &ask);
+        if let (Some(sign_in), Some(before)) = (&program.sign_in, signed_in) {
+            sign_in.take_back(room, &before);
+        }
         let Heard {
             program: told,
             text,
@@ -291,6 +309,48 @@ impl<S: Source> Shop<S> {
         };
         (Some(work), result.map(|()| text))
     }
+}
+
+impl SignIn {
+    fn lend(&self, room: &Room) -> Result<String, Trouble> {
+        let missing = |error| Trouble {
+            what: Ours::Credential,
+            detail: format!("the sign-in {} can't be read: {error}", self.from.display()),
+        };
+        let text = fs::read_to_string(&self.from).map_err(missing)?;
+        room.put(&self.to, &text)?;
+        Ok(text)
+    }
+
+    /// Keeps a renewed sign-in, because the old one may no longer work. The
+    /// agent could write anything there, so it must still be the same kind of file.
+    fn take_back(&self, room: &Room, before: &str) {
+        let fields = |text: &str| {
+            let value: Option<serde_json::Map<String, serde_json::Value>> = serde_json::from_str(text).ok();
+            value.map(|map| map.keys().cloned().collect::<Vec<_>>())
+        };
+        let lent = room.home.join(&self.to);
+        let is_file = fs::symlink_metadata(&lent).is_ok_and(|file| file.is_file() && file.len() < 1 << 20);
+        let Some(after) = is_file.then(|| fs::read_to_string(&lent).ok()).flatten() else {
+            return;
+        };
+        if after == before || fields(&after).is_none() || fields(&after) != fields(before) {
+            return;
+        }
+        // Written beside it and moved over it, so it is never half a file.
+        let new = self.from.with_extension("praxis-new");
+        let kept = private(&new, &after).and_then(|()| fs::rename(&new, &self.from));
+        if let Err(error) = kept {
+            tracing::warn!(%error, "a renewed sign-in was not kept");
+        }
+    }
+}
+
+/// Writes a file that only its owner can read.
+fn private(path: &Path, text: &str) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    options.open(path)?.write_all(text.as_bytes())
 }
 
 /// Two folders for one step, deleted when it ends.
@@ -325,7 +385,7 @@ impl Room {
         let path = self.home.join(path);
         let folder = path.parent().unwrap_or(&self.home);
         fs::create_dir_all(folder)
-            .and_then(|()| fs::write(&path, text))
+            .and_then(|()| private(&path, text))
             .map_err(no_room)
     }
 }

@@ -10,7 +10,7 @@ use std::{
 use praxis_core::Ours;
 use procage::{
     AsyncChild, Cage, CageOptions,
-    policy::{Access, Allowlist, FsRule, FsTarget, LowerOptions, Network, presets},
+    policy::{Access, Allowlist, FsRule, FsTarget, HardDenyClass, Network, presets},
     proxy::Flow,
 };
 
@@ -99,11 +99,10 @@ impl Sandbox<'_> {
             allow(tool, &[Access::Read, Access::Exec])?;
         }
 
-        // Files the sandbox can't protect in the code folder don't matter,
-        // because nothing outside ever trusts what is in there.
-        let mut options = CageOptions::default()
-            .with_lower(LowerOptions::default().accept_spawn_snapshot())
-            .with_output_limit(OUTPUT);
+        // The sandbox would also guard files that other tools trust, such as git hooks. Plain Ubuntu can't do
+        // that inside a folder that may be written, and we don't need it: nothing in there is ever trusted.
+        policy.waive.insert(HardDenyClass::TrustHandoff);
+        let mut options = CageOptions::default().with_output_limit(OUTPUT);
         if !self.hosts.is_empty() {
             policy.net = Network::Proxy(Allowlist::new([""; 0]).map_err(refused)?);
             let hosts = self.hosts.to_vec();
