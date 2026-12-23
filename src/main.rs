@@ -13,6 +13,7 @@ use praxis::{
     config::{Config, Level},
     engine::{Engine, Hub, Next},
     git::{branch, free_number},
+    github::{self, Registration},
     ledger::{Ledger, Reader, Waiting},
     local::Local,
     metrics::Metrics,
@@ -39,6 +40,8 @@ struct Cli {
 enum Command {
     /// Check that everything Praxis needs is there and safe, and say how to fix what isn't
     Doctor,
+    /// Make the GitHub App that Praxis works as, with one click in your browser
+    App,
     /// List the labelled issues, and what is wrong with those that can't be worked on
     Scan,
     /// Work on labelled issues until stopped
@@ -75,6 +78,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
     match &cli.command {
         Command::Try { issue, code } => attempt(&config, issue, code)?,
         Command::Doctor => doctor(&config)?,
+        Command::App => app(&config)?,
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
         Command::Status => status(&ledger)?,
@@ -179,6 +183,25 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
     } else {
         Err("not ready, for the reasons above".into())
     }
+}
+
+fn app(config: &Config) -> Result<(), Box<dyn Error>> {
+    let repos: Vec<_> = config.repos().collect();
+    let registration = Registration::open(github::API, "https://github.com", &repos, &config.folder)
+        .map_err(|trouble| trouble.detail)?;
+    let address = registration.address().map_err(|trouble| trouble.detail)?;
+    println!("Open this in a browser on this machine, and press the button:\n\n  {address}\n");
+    let app = registration.wait().map_err(|trouble| trouble.detail)?;
+    println!("Put this in your settings:\n");
+    println!(
+        "  [github]\n  app_id = \"{}\"\n  key_file = {:?}\n",
+        app.id, app.key_file
+    );
+    println!(
+        "Then choose its repositories here, and run `praxis doctor`:\n\n  {}",
+        app.install
+    );
+    Ok(())
 }
 
 fn scan(config: &Config) -> Result<(), Box<dyn Error>> {

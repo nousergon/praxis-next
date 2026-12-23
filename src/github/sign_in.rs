@@ -27,6 +27,19 @@ pub(super) enum Purpose {
 }
 
 impl Purpose {
+    /// What the app must be allowed for all of them together.
+    pub(super) fn all() -> Value {
+        let mut all = json!({});
+        for purpose in [Self::Read, Self::Push, Self::Talk, Self::Verdict, Self::Merge] {
+            for (what, how) in purpose.permissions().as_object().into_iter().flatten() {
+                if all[what] != "write" {
+                    all[what] = how.clone();
+                }
+            }
+        }
+        all
+    }
+
     fn permissions(self) -> Value {
         match self {
             Self::Read => {

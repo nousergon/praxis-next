@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use praxis_core::Ours;
 use serde_json::{Value, json};
-use ureq::{Agent, Body, http::Response};
+use ureq::{Agent, Body, RequestBuilder, http::Response};
 
 use crate::engine::Trouble;
 
@@ -33,33 +33,23 @@ impl Http {
 
     pub(super) fn get(&self, token: &str, path: &str) -> Result<Value, Trouble> {
         let request = self.agent.get(format!("{}{path}", self.api));
-        read(path, request.header("Authorization", format!("Bearer {token}")).call())
+        read(path, signed(request, token).call())
     }
 
     pub(super) fn text(&self, token: &str, path: &str) -> Result<String, Trouble> {
         let request = self.agent.get(format!("{}{path}", self.api));
-        let answer = request.header("Authorization", format!("Bearer {token}")).call();
+        let answer = signed(request, token).call();
         answered(path, answer)?.body_mut().read_to_string().map_err(unreachable)
     }
 
     pub(super) fn post(&self, token: &str, path: &str, body: &Value) -> Result<Value, Trouble> {
         let request = self.agent.post(format!("{}{path}", self.api));
-        read(
-            path,
-            request
-                .header("Authorization", format!("Bearer {token}"))
-                .send_json(body),
-        )
+        read(path, signed(request, token).send_json(body))
     }
 
     pub(super) fn put(&self, token: &str, path: &str, body: &Value) -> Result<Value, Trouble> {
         let request = self.agent.put(format!("{}{path}", self.api));
-        read(
-            path,
-            request
-                .header("Authorization", format!("Bearer {token}"))
-                .send_json(body),
-        )
+        read(path, signed(request, token).send_json(body))
     }
 
     pub(super) fn graphql(&self, token: &str, query: &str, variables: &Value) -> Result<Value, Trouble> {
@@ -78,6 +68,15 @@ impl Http {
             return Err(trouble(what, format!("GitHub said: {}", error["message"])));
         }
         Ok(answer["data"].take())
+    }
+}
+
+/// Without a token it asks as anybody.
+fn signed<B>(request: RequestBuilder<B>, token: &str) -> RequestBuilder<B> {
+    if token.is_empty() {
+        request
+    } else {
+        request.header("Authorization", format!("Bearer {token}"))
     }
 }
 

@@ -21,12 +21,19 @@ This needs no GitHub account and changes nothing but one new branch. You need Li
 
 You get a branch that passed your check, with the review printed above it, or the reason there is none.
 
+## Run it on GitHub
+
+1. `praxis app` makes a GitHub App of your own with one click, and keeps its key on your machine. Put the two lines it prints into `praxis.toml`, and choose the repositories.
+2. `praxis doctor` checks everything, and says how to fix what isn't right.
+3. Label an issue `ready`, and start `praxis run`. It opens a reviewed pull request. With `level = "land"` it also asks GitHub to merge.
+
 ## Commands
 
 | Command         | What it does                                                                    |
 | --------------- | ------------------------------------------------------------------------------- |
 | `praxis try`    | Work on one issue from a file, without GitHub                                   |
 | `praxis doctor` | Check that everything is there and safe, and say how to fix what isn't |
+| `praxis app` | Make the GitHub App that Praxis works as, with one click in your browser |
 | `praxis scan`   | List the labelled issues, and what is wrong with those that can't be worked on  |
 | `praxis run`    | Work on labelled issues until stopped                                           |
 | `praxis status` | Say whether it is running and what it is doing. It fails if it is stuck, so a monitor can use it |

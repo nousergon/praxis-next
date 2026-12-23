@@ -16,7 +16,7 @@ use thiserror::Error;
 use crate::{
     alert::Alerts,
     engine::{Agent, ReviewBy, Settings},
-    github::{App, Github, SignIn},
+    github::{self, App, Github, SignIn},
     installed,
     pi::{self, Price},
     sandbox::Host,
@@ -222,7 +222,7 @@ impl Config {
             return Err(wrong("level = \"land\" needs a GitHub app"));
         }
         Ok(Github::new(
-            "https://api.github.com",
+            github::API,
             sign_in,
             &self.repo.iter().map(|repo| repo.name.clone()).collect::<Vec<_>>(),
             settings.tracker.as_deref(),

@@ -1,6 +1,8 @@
 //! What Praxis asks GitHub and makes of the answers, against a stand-in server.
 
 use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
     process::Command,
     sync::{Arc, Mutex},
     thread::JoinHandle,
@@ -8,7 +10,7 @@ use std::{
 
 use praxis::{
     engine::{Blocked, Hub, PullState},
-    github::{App, Github, SignIn, VERDICT},
+    github::{App, Github, Registration, SignIn, VERDICT},
 };
 use praxis_core::{Draft, Issue, ItemId, Ours};
 use serde_json::{Value, json};
@@ -485,4 +487,58 @@ fn an_issue_that_changes_the_wrong_repository() {
     assert_eq!(from("Fix it"), ["o/r#7"]);
     assert_eq!(from("Repo: O/Other\n\nFix it"), ["o/r#7:o/other"]);
     assert!(from("Repo: o/unknown").is_empty());
+}
+
+/// What a browser gets for a path on the page that makes the app.
+fn browse(address: &str, path: &str) -> (u16, String) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .build()
+        .into();
+    let mut answer = agent.get(format!("{address}{path}")).call().unwrap();
+    (answer.status().as_u16(), answer.body_mut().read_to_string().unwrap())
+}
+
+#[test]
+fn an_app_made_by_another_site_or_a_key_that_others_can_read() {
+    let made = json!({ "id": 7, "pem": "the key", "html_url": "https://github.com/apps/praxis-for-o" });
+    let setup = Setup::new(
+        SignIn::Token(String::new()),
+        Box::new(move |what, _| match what {
+            "GET /users/o" => (200, json!({ "type": "Organization" })),
+            "POST /app-manifests/good/conversions" => (201, made.clone()),
+            _ => (500, json!({})),
+        }),
+    );
+    let folder = TempDir::new().unwrap();
+    let api = format!("http://{}", setup.server.server_addr());
+    let open = || Registration::open(&api, "https://github.com", &["o/r", "o/s"], folder.path());
+    let registration = open().unwrap();
+    let address = registration.address().unwrap();
+
+    let waiting = std::thread::spawn(move || registration.wait().map_err(|trouble| trouble.detail));
+    let (_, page) = browse(&address, "");
+    assert!(
+        page.contains("https://github.com/organizations/o/settings/apps/new?state="),
+        "{page}"
+    );
+    assert!(
+        page.contains("&quot;contents&quot;:&quot;write&quot;") && page.contains("&quot;public&quot;:false"),
+        "{page}"
+    );
+    assert_eq!(browse(&address, "made?code=good&state=guessed").0, 404);
+    let state = page.split("state=").nth(1).unwrap().split('"').next().unwrap();
+    assert_eq!(browse(&address, &format!("made?code=good&state={state}")).0, 200);
+
+    let app = waiting.join().unwrap().unwrap();
+    assert_eq!(
+        (app.id, fs::read_to_string(&app.key_file).unwrap().as_str()),
+        (7, "the key")
+    );
+    assert_eq!(fs::metadata(&app.key_file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(
+        open().is_err(),
+        "a second app would take the place of the first one's key"
+    );
 }

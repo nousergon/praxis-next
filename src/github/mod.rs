@@ -1,6 +1,7 @@
 //! GitHub: issues in, pull requests, comments and verdicts out.
 
 mod http;
+mod register;
 mod rules;
 mod sign_in;
 
@@ -18,7 +19,13 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 pub(crate) use self::http::web;
-pub use self::sign_in::{App, SignIn};
+pub use self::{
+    register::Registration,
+    sign_in::{App, SignIn},
+};
+
+/// GitHub's address for programs.
+pub const API: &str = "https://api.github.com";
 use self::{
     http::{Http, trouble},
     sign_in::Purpose,
