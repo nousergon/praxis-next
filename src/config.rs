@@ -9,11 +9,11 @@ use std::{
 };
 
 use serde::Deserialize;
-use serde_json::json;
 use thiserror::Error;
 
 use crate::{
     engine::{Agent, ReviewBy, Settings},
+    pi::{self, Price},
     sandbox::Host,
     workshop::{Limits, Program, Project, Shop, SignIn},
 };
@@ -93,16 +93,6 @@ struct AgentSettings {
     /// More hosts it may reach, such as `example.com:443`.
     #[serde(default)]
     hosts: Vec<String>,
-}
-
-/// US dollars for a million tokens.
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Price {
-    input: f64,
-    output: f64,
-    #[serde(default)]
-    cached: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,6 +241,7 @@ impl Config {
             files: vec![],
             sign_in: None,
             knows_cost: true,
+            is_pi: false,
         };
         let mut variables = agent.env.clone();
         match runs {
@@ -278,7 +269,10 @@ impl Config {
                 program.command = vec!["pi-acp".into()];
                 program.hosts = vec![address(&router.url)?];
                 program.knows_cost = agent.price.is_some();
-                program.files = pi(router, model, agent.price);
+                program.files = pi::files(&router.url, router.key_env.as_deref(), model, agent.price)
+                    .map(|(path, text)| (path.into(), text))
+                    .into();
+                program.is_pi = true;
                 variables.extend(router.key_env.clone());
             }
             _ if agent.command.is_some() => {}
@@ -300,23 +294,6 @@ impl Config {
         }
         Ok(program)
     }
-}
-
-/// Pi's own settings files, with the router as its only provider.
-fn pi(router: &Router, model: &str, price: Option<Price>) -> Vec<(PathBuf, String)> {
-    let mut entry = json!({ "id": model });
-    if let Some(price) = price {
-        entry["cost"] = json!({ "input": price.input, "output": price.output, "cacheRead": price.cached, "cacheWrite": price.input });
-    }
-    let key = router.key_env.as_ref().map_or("none".into(), |name| format!("${name}"));
-    let models = json!({ "providers": { "router": {
-        "baseUrl": router.url, "api": "openai-completions", "apiKey": key, "models": [entry],
-    }}});
-    let settings = json!({ "defaultProvider": "router", "defaultModel": model });
-    vec![
-        (".pi/agent/models.json".into(), models.to_string()),
-        (".pi/agent/settings.json".into(), settings.to_string()),
-    ]
 }
 
 fn hosts(names: &[&str]) -> Result<Vec<Host>, Error> {

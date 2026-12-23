@@ -20,6 +20,7 @@ use crate::{
     agent::{self, Ask, Heard},
     engine::{Change, Failure, Issue, Session, Trouble, Workshop},
     git::{Remote, Repo},
+    pi,
     sandbox::{Host, Sandbox},
 };
 
@@ -44,6 +45,8 @@ pub struct Program {
     pub sign_in: Option<SignIn>,
     /// Whether the cost it reports is real. An agent that doesn't know its model's price says zero.
     pub knows_cost: bool,
+    /// Whether its tokens are in Pi's own log.
+    pub is_pi: bool,
 }
 
 /// A sign-in the agent keeps in a file. It gets a copy, and what it renews there is kept.
@@ -303,7 +306,7 @@ impl<S: Source> Shop<S> {
             },
             instructions,
             took: Seconds(u32::try_from(began.elapsed().as_secs()).unwrap_or(u32::MAX)),
-            tokens,
+            tokens: tokens.or_else(|| program.is_pi.then(|| pi::tokens(&room.home)).flatten()),
             cost: cost.filter(|_| program.knows_cost),
             findings: None,
         };

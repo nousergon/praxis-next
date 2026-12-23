@@ -56,6 +56,7 @@ impl Setup {
             files: vec![],
             sign_in: None,
             knows_cost: true,
+            is_pi: false,
         };
         let project = Project {
             check: "echo checking; grep -q . kept.txt".into(),

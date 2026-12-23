@@ -12,6 +12,8 @@ One row per module. A new module adds its row.
 | `src/engine.rs`                   | The loop: which step comes next, who does it, and doing it once even after a crash |
 | `src/workshop.rs`                 | Where a step happens: a fresh folder, a sandbox around it, an agent or the check in it |
 | `src/agent.rs`                    | One session with any agent, over the Agent Client Protocol |
+| `src/pi.rs` | What only Pi needs: its settings files and its token count |
+| `src/config.rs` | The settings file, and what each known agent needs |
 | `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
 | `src/git.rs`                      | Our copy of the code, and taking a change out of a folder without trusting it |
 | `crates/praxis-core/src/verdict.rs` | The form a review must answer in |
