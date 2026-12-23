@@ -7,6 +7,7 @@ use std::{
         Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use praxis::{
@@ -16,7 +17,7 @@ use praxis::{
     },
     ledger::Ledger,
 };
-use praxis_core::{Draft, Fault, Finding, Item, ItemId, Ours, Role, Seconds, Stage, Verdict, Work};
+use praxis_core::{Draft, Event, Fault, Finding, Item, ItemId, Ours, Role, Seconds, Stage, Verdict, Work};
 use tempfile::TempDir;
 
 /// Everything outside Praxis. It outlives a crash, as GitHub does.
@@ -217,6 +218,7 @@ fn agent(name: &str, family: &str) -> Agent {
 fn settings() -> Settings {
     let agents = vec![agent("one", "red"), agent("two", "blue"), agent("three", "green")];
     Settings {
+        repos: vec!["acme/app".into()],
         writers: agents[..2].to_vec(),
         reviewers: agents,
         review_by: ReviewBy::OtherFamily,
@@ -520,4 +522,28 @@ fn a_change_to_the_rules_that_merges_by_itself() {
     assert!(state.merging.is_empty());
     assert_eq!(state.comments.len(), 1, "{:?}", state.comments);
     assert!(state.comments[0].contains(".github/ci.yml"));
+}
+
+#[test]
+fn an_item_of_a_former_repository_is_worked_on() {
+    let setup = Setup::new();
+    let former: ItemId = "acme/old#1".parse().unwrap();
+    let mut ledger = Ledger::open(&setup.dir.path().join("praxis.db")).unwrap();
+    let labelled = Event::Admitted {
+        label: "1".into(),
+        labels: vec![],
+    };
+    ledger.record(&former, &labelled).unwrap();
+    drop(ledger);
+
+    let (engine, stop) = (setup.engine(), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        // The outside world doesn't know the former item and panics if asked.
+        let run = scope.spawn(|| engine.run(&stop));
+        while !run.is_finished() && setup.world.state().merging.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::Relaxed);
+        run.join().unwrap().unwrap();
+    });
 }

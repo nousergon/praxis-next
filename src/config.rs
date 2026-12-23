@@ -255,6 +255,7 @@ impl Config {
             names.iter().map(agent).collect::<Result<Vec<_>, Error>>()
         };
         Ok(Settings {
+            repos: self.repo.iter().map(|repo| repo.name.to_lowercase()).collect(),
             writers: agents(&self.roles.write)?,
             reviewers: agents(&self.roles.review)?,
             review_by: self.roles.review_by,

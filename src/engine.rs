@@ -142,6 +142,8 @@ pub enum ReviewBy {
 
 #[derive(Debug, Clone)]
 pub struct Settings {
+    /// The repositories to change. An item of any other waits until its repository is back.
+    pub repos: Vec<String>,
     /// Tried in order.
     pub writers: Vec<Agent>,
     pub reviewers: Vec<Agent>,
@@ -233,7 +235,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     fn work(&self, queue: &Queue, stop: &AtomicBool) -> Result<(), ledger::Error> {
         while !stop.load(Ordering::Relaxed) {
-            let unfinished = self.ledger().unfinished()?;
+            let mut unfinished = self.ledger().unfinished()?;
+            unfinished.retain(|id| self.settings.repos.iter().any(|repo| repo == id.repo()));
             let Some(id) = queue.take(unfinished) else {
                 queue.wait(stop, Duration::from_secs(1));
                 continue;

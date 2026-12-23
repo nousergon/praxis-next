@@ -394,7 +394,11 @@ mod tests {
 
     #[test]
     fn the_next_writer_is_not_told_what_was_wrong() {
-        let item = after(&with(until_reviewing(), [failed(Fault::Draft(Draft::ReviewFindings))])).unwrap();
+        let rejected = with(until_reviewing(), [failed(Fault::Draft(Draft::ReviewFindings))]);
+        // Our own fault in between must not make it forget.
+        let again = with(rejected.clone(), [started(), failed(Fault::Ours(Ours::AgentStopped))]);
+        assert_eq!(after(&again).unwrap().findings.as_deref(), Some("line 3 is wrong"));
+        let item = after(&rejected).unwrap();
         assert_eq!(item.findings.as_deref(), Some("line 3 is wrong"));
         assert_eq!((item.stage, item.writer, item.head), (Stage::Ready, None, None));
     }
