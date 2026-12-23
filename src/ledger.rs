@@ -11,6 +11,16 @@ use std::{
 use praxis_core::{Event, Illegal, Item, ItemId, Stage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
+/// One row, with the item as it was after it.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub id: ItemId,
+    /// Milliseconds since 1970, UTC.
+    pub at: u64,
+    pub event: Event,
+    pub after: Item,
+}
+
 /// Raised by one with every change to `ledger.sql`, together with the step that upgrades an older file.
 const FORMAT: i64 = 1;
 
@@ -62,7 +72,7 @@ impl Reader {
 
     /// Where one item is now.
     pub fn item(&self, id: &ItemId) -> Result<Option<Item>, Error> {
-        Ok(replay(&self.0, &id.to_string())?.map(|(item, _)| item))
+        Ok(replay(&self.0, &id.to_string(), |_| ())?.map(|(item, _)| item))
     }
 
     /// The items Praxis still has work on, oldest first.
@@ -119,19 +129,32 @@ impl Reader {
         if found != "ok" {
             return Err(Error::Damaged(found));
         }
+        let mut balance: Balance = Stage::ALL.map(|stage| (stage, 0)).into();
+        for item in self.each(|_| ())? {
+            *balance.entry(item.stage).or_default() += 1;
+        }
+        Ok(balance)
+    }
+
+    /// Everything that ever happened, in order within each item.
+    pub fn entries(&self) -> Result<Vec<Entry>, Error> {
+        let mut entries = vec![];
+        self.each(|entry| entries.push(entry))?;
+        Ok(entries)
+    }
+
+    /// Computes every item again, and shows each entry on the way.
+    fn each(&self, mut show: impl FnMut(Entry)) -> Result<Vec<Item>, Error> {
         // One view of the file, even while Praxis writes to it.
         let view = self.0.unchecked_transaction()?;
         let ids: Vec<String> = view
-            .prepare("SELECT DISTINCT item FROM entry")?
+            .prepare("SELECT item FROM entry GROUP BY item ORDER BY min(id)")?
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        let mut balance: Balance = Stage::ALL.map(|stage| (stage, 0)).into();
-        for id in ids {
-            if let Some((item, _)) = replay(&view, &id)? {
-                *balance.entry(item.stage).or_default() += 1;
-            }
-        }
-        Ok(balance)
+        let items = ids.iter().map(|id| replay(&view, id, &mut show));
+        items
+            .filter_map(|item| Some(item.transpose()?.map(|(item, _)| item)))
+            .collect()
     }
 }
 
@@ -200,7 +223,7 @@ fn format(db: &Connection) -> rusqlite::Result<i64> {
 
 fn add(write: &Transaction<'_>, id: &ItemId, event: &Event) -> Result<Item, Error> {
     let name = id.to_string();
-    let (before, seq) = replay(write, &name)?.map_or((None, 0), |(item, seq)| (Some(item), seq));
+    let (before, seq) = replay(write, &name, |_| ())?.map_or((None, 0), |(item, seq)| (Some(item), seq));
     let after = Item::after(before.as_ref(), event).map_err(|source| Error::Illegal {
         item: id.clone(),
         source,
@@ -224,9 +247,9 @@ fn add(write: &Transaction<'_>, id: &ItemId, event: &Event) -> Result<Item, Erro
 }
 
 /// Computes an item from its entries, and its last entry's number.
-fn replay(db: &Connection, id: &str) -> Result<Option<(Item, i64)>, Error> {
+fn replay(db: &Connection, id: &str, mut show: impl FnMut(Entry)) -> Result<Option<(Item, i64)>, Error> {
     let mut entries =
-        db.prepare_cached("SELECT seq, from_stage, to_stage, event FROM entry WHERE item = ?1 ORDER BY seq")?;
+        db.prepare_cached("SELECT seq, from_stage, to_stage, event, at FROM entry WHERE item = ?1 ORDER BY seq")?;
     let mut rows = entries.query([id])?;
     let mut now: Option<(Item, i64)> = None;
     while let Some(row) = rows.next()? {
@@ -253,6 +276,12 @@ fn replay(db: &Connection, id: &str) -> Result<Option<(Item, i64)>, Error> {
                 item.stage.name()
             )));
         }
+        show(Entry {
+            id: id.parse().map_err(|_| wrong("its name is not an issue".into()))?,
+            at: row.get::<_, i64>(4)?.unsigned_abs(),
+            event,
+            after: item.clone(),
+        });
         now = Some((item, seq));
     }
     Ok(now)

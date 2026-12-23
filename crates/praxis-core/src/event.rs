@@ -82,8 +82,6 @@ pub enum StopReason {
     NoAgent,
     /// Every reviewer was asked and none gave a verdict.
     NoVerdict,
-    /// It touches something the user keeps for a person.
-    Held,
     /// Someone else pushed to its pull request, or closed it.
     TakenOver,
     /// The issue itself has to change.

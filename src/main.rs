@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use clap::{Parser, Subcommand};
@@ -13,6 +14,7 @@ use praxis::{
     git::branch,
     ledger::{Ledger, Reader},
     local::Local,
+    metrics::Metrics,
 };
 use praxis_core::Event;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -45,6 +47,15 @@ enum Command {
         #[arg(long, default_value = ".")]
         code: PathBuf,
     },
+    /// Show what was done, how well and at what cost
+    Metrics {
+        /// Only issues taken in the last so many days
+        #[arg(long)]
+        days: Option<u64>,
+        /// Everything, for another program to read
+        #[arg(long)]
+        json: bool,
+    },
     /// Prove that no item was lost, and count the items in each stage
     Verify,
 }
@@ -59,6 +70,16 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         Command::Try { issue, code } => attempt(&config, issue, code)?,
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
+        Command::Metrics { days, json } => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            let since = days.map_or(0, |days| now.saturating_sub(days.saturating_mul(86_400)));
+            let metrics = Metrics::of(&Reader::open(&ledger)?.entries()?, since * 1000, now * 1000);
+            if *json {
+                println!("{}", serde_json::to_string(&metrics)?);
+            } else {
+                print!("{metrics}");
+            }
+        }
         Command::Verify => {
             let balance = Reader::open(&ledger)?.verify()?;
             for (stage, items) in &balance {

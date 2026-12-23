@@ -319,7 +319,7 @@ impl Config {
             .unwrap_or(if agent.model.is_some() { "pi" } else { name });
         let mut program = Program {
             command: vec![],
-            model: agent.model.clone().unwrap_or_else(|| "its own default".into()),
+            model: agent.model.clone().unwrap_or_else(|| format!("{runs}'s default")),
             family: agent.family.clone(),
             write_mode: None,
             review_mode: None,

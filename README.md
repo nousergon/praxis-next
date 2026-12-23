@@ -28,6 +28,7 @@ You get a branch that passed your check, with the review printed above it, or th
 | `praxis try`    | Work on one issue from a file, without GitHub                                   |
 | `praxis scan`   | List the labelled issues, and what is wrong with those that can't be worked on  |
 | `praxis run`    | Work on labelled issues until stopped                                           |
+| `praxis metrics` | Show what was done, how well and at what cost. `--json` is for other programs |
 | `praxis verify` | Prove that no item was lost, and count the items in each stage                  |
 
 To work on Praxis itself, `make check` runs what CI runs and `make fix` repairs format and simple findings.

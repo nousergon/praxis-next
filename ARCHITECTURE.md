@@ -9,6 +9,7 @@ One row per module. A new module adds its row.
 | `crates/praxis-core/src/event.rs` | Everything that can happen to an item, with what the metrics need                  |
 | `crates/praxis-core/src/fault.rs` | Whose fault a failure is                                                           |
 | `src/ledger.rs`, `src/ledger.sql` | The record of events in SQLite: one writer, rows only added, checked when opened   |
+| `src/metrics.rs` | Every number Praxis reports, computed from the ledger |
 | `src/engine.rs`                   | The loop: which step comes next, who does it, and doing it once even after a crash |
 | `src/workshop.rs`                 | Where a step happens: a fresh folder, a sandbox around it, an agent or the check in it |
 | `src/agent.rs`                    | One session with any agent, over the Agent Client Protocol |

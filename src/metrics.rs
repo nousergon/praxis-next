@@ -1,0 +1,458 @@
+//! Every number Praxis reports, computed from the ledger and nothing else.
+//! What an agent did not say stays unknown, and is counted as unknown.
+
+use std::{collections::BTreeMap, fmt};
+
+use praxis_core::{Event, Fault, MergedBy, Role, Stage, StopReason, Tokens, Work};
+use serde::Serialize;
+
+use crate::ledger::Entry;
+
+/// Raised when a field goes or changes its meaning. A new field doesn't raise it.
+const FORMAT: u32 = 1;
+
+#[derive(Debug, Serialize)]
+pub struct Metrics {
+    pub format: u32,
+    pub total: Total,
+    /// What each model did, as a writer and as a reviewer.
+    pub models: Vec<Model>,
+    pub rounds: Vec<Round>,
+}
+
+/// An issue from being labelled to its end. Labelling it again starts another round.
+#[derive(Debug, Serialize)]
+pub struct Round {
+    pub item: String,
+    pub labels: Vec<String>,
+    /// Milliseconds since 1970, UTC.
+    pub taken: u64,
+    pub ended: Option<u64>,
+    pub stage: &'static str,
+    pub why: Option<StopReason>,
+    /// It landed exactly as an agent wrote it, and Praxis merged it.
+    pub unaided: bool,
+    /// A person merged something other than the last draft.
+    pub edited: bool,
+    pub drafts: u32,
+    /// The size of the last draft.
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+    /// Seconds spent in each stage.
+    pub seconds: BTreeMap<&'static str, u64>,
+    pub faults: Faults,
+    pub sessions: Vec<Work>,
+    /// Who wrote the last draft, and its commit.
+    #[serde(skip)]
+    last: Option<(String, String)>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Faults {
+    pub ours: u32,
+    pub draft: u32,
+    pub issue: u32,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Total {
+    pub taken: u32,
+    pub landed: u32,
+    pub unaided: u32,
+    pub stopped: u32,
+    pub withdrawn: u32,
+    pub unfinished: u32,
+    pub faults: Faults,
+    /// Failed drafts and reviews are in it too.
+    pub used: Used,
+    /// The middle one of all landed rounds, from label to landed.
+    pub median_seconds_to_land: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Model {
+    pub model: String,
+    pub role: Role,
+    pub used: Used,
+    /// Rounds that ended with this model's draft, and how many of those landed. Only for a writer.
+    pub ended: u32,
+    pub landed: u32,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Used {
+    pub sessions: u32,
+    pub seconds: u64,
+    pub tokens: Tokens,
+    /// Millionths of a US dollar.
+    pub cost: u64,
+    /// Sessions whose agent did not say. The sums above leave them out.
+    pub unknown_tokens: u32,
+    pub unknown_cost: u32,
+}
+
+impl Used {
+    fn add(&mut self, work: &Work) {
+        self.sessions += 1;
+        self.seconds += u64::from(work.took.0);
+        match work.tokens {
+            Some(tokens) => {
+                self.tokens.input += tokens.input;
+                self.tokens.output += tokens.output;
+                self.tokens.cached += tokens.cached;
+            }
+            None => self.unknown_tokens += 1,
+        }
+        match work.cost {
+            Some(cost) => self.cost += cost,
+            None => self.unknown_cost += 1,
+        }
+    }
+}
+
+impl Faults {
+    fn add(&mut self, fault: Fault) {
+        match fault {
+            Fault::Ours(_) => self.ours += 1,
+            Fault::Draft(_) => self.draft += 1,
+            Fault::Issue(_) => self.issue += 1,
+        }
+    }
+}
+
+impl Metrics {
+    /// `entries` are in order within each item. Only rounds taken at `since` or later count.
+    pub fn of(entries: &[Entry], since: u64, now: u64) -> Self {
+        let mut rounds: Vec<Round> = vec![];
+        for (n, entry) in entries.iter().enumerate() {
+            if let Event::Admitted { labels, .. } | Event::Relabelled { labels, .. } = &entry.event {
+                rounds.push(Round::new(entry, labels));
+            }
+            if let Some(round) = rounds.last_mut() {
+                let next = entries.get(n + 1).filter(|next| next.id == entry.id);
+                round.note(entry, next.map_or(now, |next| next.at));
+            }
+        }
+        rounds.retain(|round| round.taken >= since);
+        Self {
+            format: FORMAT,
+            total: total(&rounds),
+            models: models(&rounds),
+            rounds,
+        }
+    }
+}
+
+impl Round {
+    fn new(entry: &Entry, labels: &[String]) -> Self {
+        Self {
+            item: entry.id.to_string(),
+            labels: labels.to_vec(),
+            taken: entry.at,
+            ended: None,
+            stage: entry.after.stage.name(),
+            why: None,
+            unaided: false,
+            edited: false,
+            drafts: 0,
+            files: 0,
+            added: 0,
+            removed: 0,
+            seconds: BTreeMap::new(),
+            faults: Faults::default(),
+            sessions: vec![],
+            last: None,
+        }
+    }
+
+    fn note(&mut self, entry: &Entry, until: u64) {
+        let stage = entry.after.stage;
+        self.stage = stage.name();
+        if stage.unfinished() {
+            *self.seconds.entry(stage.name()).or_default() += until.saturating_sub(entry.at) / 1000;
+        } else {
+            self.ended = Some(entry.at);
+        }
+        match &entry.event {
+            Event::Committed {
+                head,
+                files,
+                added,
+                removed,
+                ..
+            } => {
+                self.drafts += 1;
+                (self.files, self.added, self.removed) = (*files, *added, *removed);
+                let mut writers = self.sessions.iter().rev().filter(|work| work.role == Role::Writer);
+                self.last = writers.next().map(|work| (work.agent.model.clone(), head.clone()));
+            }
+            Event::Worked(work) => self.sessions.push(work.clone()),
+            Event::Failed { fault, .. } => self.faults.add(*fault),
+            Event::Stopped { why } => self.why = Some(*why),
+            Event::Merged { by, head, .. } => {
+                self.unaided = *by == MergedBy::Praxis;
+                self.edited = self.last.as_ref().is_none_or(|(_, last)| last != head);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// For a person. Rates are left to the reader while there are few results.
+impl fmt::Display for Metrics {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Total {
+            taken,
+            landed,
+            unaided,
+            stopped,
+            withdrawn,
+            unfinished,
+            ..
+        } = self.total;
+        writeln!(
+            out,
+            "{taken} taken: {landed} landed ({unaided} unaided), {stopped} stopped, {withdrawn} withdrawn, {unfinished} unfinished"
+        )?;
+        let Faults { ours, draft, issue } = self.total.faults;
+        writeln!(out, "Failures: {ours} ours, {draft} the draft's, {issue} the issue's")?;
+        if let Some(seconds) = self.total.median_seconds_to_land {
+            writeln!(out, "Half landed within {} minutes", seconds.div_ceil(60))?;
+        }
+        writeln!(
+            out,
+            "\n{:<24} {:<9} {:>8} {:>8} {:>12} {:>10}  landed",
+            "model", "role", "sessions", "minutes", "tokens", "cost"
+        )?;
+        for Model {
+            model,
+            role,
+            used,
+            ended,
+            landed,
+        } in &self.models
+        {
+            let (role, landed) = match role {
+                Role::Writer => ("writer", format!("{landed} of {ended}")),
+                Role::Reviewer => ("reviewer", String::new()),
+            };
+            let tokens = known(
+                used.unknown_tokens,
+                used.sessions,
+                (used.tokens.input + used.tokens.output).to_string(),
+            );
+            let cost = known(
+                used.unknown_cost,
+                used.sessions,
+                format!("${}.{:02}", used.cost / 1_000_000, used.cost % 1_000_000 / 10_000),
+            );
+            let (sessions, minutes) = (used.sessions, used.seconds.div_ceil(60));
+            writeln!(
+                out,
+                "{model:<24} {role:<9} {sessions:>8} {minutes:>8} {tokens:>12} {cost:>10}  {landed}"
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// A sum that misses some sessions says so.
+fn known(unknown: u32, sessions: u32, sum: String) -> String {
+    match unknown {
+        0 => sum,
+        _ if unknown == sessions => "unknown".into(),
+        _ => format!("over {sum}"),
+    }
+}
+
+fn total(rounds: &[Round]) -> Total {
+    let mut total = Total::default();
+    let mut waits = vec![];
+    for round in rounds {
+        total.taken += 1;
+        total.unaided += u32::from(round.unaided);
+        let landed = round.stage == Stage::Landed.name();
+        *(match round.stage {
+            _ if landed => &mut total.landed,
+            stage if stage == Stage::Stopped.name() => &mut total.stopped,
+            stage if stage == Stage::Withdrawn.name() => &mut total.withdrawn,
+            _ => &mut total.unfinished,
+        }) += 1;
+        waits.extend(
+            round
+                .ended
+                .filter(|_| landed)
+                .map(|ended| ended.saturating_sub(round.taken) / 1000),
+        );
+        total.faults.ours += round.faults.ours;
+        total.faults.draft += round.faults.draft;
+        total.faults.issue += round.faults.issue;
+        round.sessions.iter().for_each(|work| total.used.add(work));
+    }
+    waits.sort_unstable();
+    total.median_seconds_to_land = waits.get(waits.len() / 2).copied();
+    total
+}
+
+fn models(rounds: &[Round]) -> Vec<Model> {
+    let mut models: BTreeMap<(String, bool), Model> = BTreeMap::new();
+    for round in rounds {
+        for work in &round.sessions {
+            let model = &work.agent.model;
+            let known = models.entry((model.clone(), work.role == Role::Reviewer));
+            let known = known.or_insert_with(|| Model {
+                model: model.clone(),
+                role: work.role,
+                used: Used::default(),
+                ended: 0,
+                landed: 0,
+            });
+            known.used.add(work);
+        }
+        let last = round.last.clone().filter(|_| round.ended.is_some());
+        if let Some(known) = last.and_then(|(model, _)| models.get_mut(&(model, false))) {
+            known.ended += 1;
+            known.landed += u32::from(round.stage == Stage::Landed.name());
+        }
+    }
+    models.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use praxis_core::{Agent, Draft, Item, ItemId, Ours, Seconds};
+
+    use super::*;
+
+    fn work(role: Role, model: &str, cost: Option<u64>) -> Event {
+        Event::Worked(Work {
+            role,
+            agent: Agent {
+                name: "a".into(),
+                program: "p".into(),
+                model: model.into(),
+                family: "f".into(),
+            },
+            instructions: String::new(),
+            took: Seconds(60),
+            tokens: None,
+            cost,
+            findings: None,
+        })
+    }
+
+    /// One event each second.
+    fn entries(id: &str, events: &[Event]) -> Vec<Entry> {
+        let id: ItemId = id.parse().unwrap();
+        let mut before = None;
+        let entry = |(at, event): (u64, &Event)| {
+            let after = Item::after(before.as_ref(), event).unwrap();
+            before = Some(after.clone());
+            Entry {
+                id: id.clone(),
+                at: at * 1000,
+                event: event.clone(),
+                after,
+            }
+        };
+        (0..).zip(events).map(entry).collect()
+    }
+
+    fn committed(head: &str) -> Event {
+        Event::Committed {
+            head: head.into(),
+            files: 1,
+            added: 2,
+            removed: 3,
+        }
+    }
+
+    #[test]
+    fn a_model_looks_better_or_cheaper_than_it_was() {
+        let (admitted, started) = (
+            Event::Admitted {
+                label: "1".into(),
+                labels: vec!["bug".into()],
+            },
+            Event::Started { writer: "a".into() },
+        );
+        let failed = |fault| Event::Failed {
+            fault,
+            detail: String::new(),
+            agent: None,
+        };
+        let merged = |head: &str, by| Event::Merged {
+            head: head.into(),
+            commit: "m".into(),
+            by,
+        };
+        let mut all = entries(
+            "o/r#1",
+            &[
+                admitted.clone(),
+                started.clone(),
+                work(Role::Writer, "cheap", Some(5)),
+                committed("a"),
+                failed(Fault::Draft(Draft::CheckFailed)),
+                started.clone(),
+                failed(Fault::Ours(Ours::AgentStopped)),
+                started.clone(),
+                work(Role::Writer, "good", None),
+                committed("b"),
+                Event::CheckPassed { head: "b".into() },
+                work(Role::Reviewer, "cheap", Some(1)),
+                Event::Approved {
+                    head: "b".into(),
+                    by: "x".into(),
+                },
+                merged("b", MergedBy::Praxis),
+            ],
+        );
+        all.extend(entries(
+            "o/r#2",
+            &[
+                admitted.clone(),
+                started,
+                work(Role::Writer, "good", Some(7)),
+                committed("c"),
+                merged("other", MergedBy::Person),
+            ],
+        ));
+        all.extend(entries("o/r#3", &[admitted]));
+
+        let Metrics {
+            total, models, rounds, ..
+        } = Metrics::of(&all, 0, 9000);
+        assert_eq!(
+            (total.taken, total.landed, total.unaided, total.unfinished),
+            (3, 2, 1, 1)
+        );
+        assert_eq!((total.faults.ours, total.faults.draft), (1, 1));
+        // Work that failed is paid for too, and an unknown cost is not a cost of zero.
+        assert_eq!(
+            (total.used.cost, total.used.unknown_cost, total.used.unknown_tokens),
+            (13, 1, 4)
+        );
+        assert_eq!(total.median_seconds_to_land, Some(13));
+
+        let models: Vec<_> = models
+            .iter()
+            .map(|m| (m.model.as_str(), m.role, m.ended, m.landed))
+            .collect();
+        let writer = |model, ended, landed| (model, Role::Writer, ended, landed);
+        assert_eq!(
+            models,
+            [
+                writer("cheap", 0, 0),
+                ("cheap", Role::Reviewer, 0, 0),
+                writer("good", 2, 2)
+            ]
+        );
+
+        assert_eq!((rounds[0].drafts, rounds[0].edited, rounds[1].edited), (2, false, true));
+        assert_eq!(rounds[0].seconds.values().sum::<u64>(), 13);
+        assert_eq!(rounds[2].seconds["ready"], 9, "the wait until now is missing");
+        assert!(Metrics::of(&all, 1, 9000).rounds.is_empty());
+    }
+}

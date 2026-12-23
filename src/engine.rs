@@ -672,10 +672,6 @@ fn explain(why: StopReason, findings: Option<&str>) -> String {
             "Change the settings",
         ),
         StopReason::NoVerdict => ("no reviewer gave a usable answer", "Review the pull request yourself"),
-        StopReason::Held => (
-            "it changes something kept for a person",
-            "Review the pull request yourself",
-        ),
         StopReason::TakenOver => ("someone else changed or closed its pull request", "Finish it by hand"),
         StopReason::Issue(why) => (why.words(), "Correct that"),
     };

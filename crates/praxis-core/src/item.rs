@@ -488,7 +488,7 @@ mod tests {
             1 => head().prop_map(|head| Event::ReviewSkipped { head, why: Unreviewed::Label }),
             2 => head().prop_map(|head| Event::Merged { head, commit: "m".into(), by: MergedBy::Praxis }),
             1 => fault.prop_map(failed),
-            1 => Just(Event::Stopped { why: StopReason::Held }),
+            1 => Just(Event::Stopped { why: StopReason::NoAgent }),
             1 => Just(Event::Withdrawn { why: Cancelled::Closed }),
             1 => action().prop_map(|action| Event::Intended { action }),
             1 => action().prop_map(|action| Event::Settled { action, done: true }),
