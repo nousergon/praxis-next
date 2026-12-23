@@ -3,7 +3,9 @@
 mod event;
 mod fault;
 mod item;
+mod verdict;
 
 pub use event::{Action, Agent, Cancelled, Event, MergedBy, Role, Seconds, StopReason, Tokens, Unreviewed, Work};
 pub use fault::{Draft, Fault, Issue, Ours};
 pub use item::{Illegal, Item, ItemId, NotAnItemId, Stage};
+pub use verdict::{Finding, Verdict};

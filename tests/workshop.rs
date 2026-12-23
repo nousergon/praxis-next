@@ -1,0 +1,297 @@
+//! Real git, the real sandbox and the real agent protocol, with an agent that does as it is told.
+
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+
+use praxis::{
+    engine::{Change, Failure, Issue, Session, Trouble, Workshop},
+    git::Remote,
+    workshop::{Limits, Program, Project, Shop, Source},
+};
+use praxis_core::{Draft, Fault, Finding, ItemId, Ours, Tokens, Verdict};
+use tempfile::TempDir;
+
+struct Folder(PathBuf);
+
+impl Source for Folder {
+    fn remote(&self, _: &str) -> Result<Remote, Trouble> {
+        Ok(Remote {
+            url: format!("file://{}", self.0.display()),
+            token: None,
+        })
+    }
+}
+
+struct Setup {
+    dir: TempDir,
+    shop: Shop<Folder>,
+    id: ItemId,
+}
+
+impl Setup {
+    /// A repository whose check wants `kept.txt` to say something, and an agent that runs `act`.
+    fn new(act: &str, say: &str) -> Self {
+        let dir = TempDir::new().unwrap();
+        let origin = dir.path().join("origin");
+        fs::create_dir(&origin).unwrap();
+        fs::write(dir.path().join("secret"), "token").unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        // The agent may be asked to look for the secret, so it needs to know where it is.
+        let env = [("ACT", act), ("SAY", say), ("SECRET", path(&dir, "secret").as_str())]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let program = Program {
+            command: vec![tools().join("fake.sh").to_str().unwrap().to_owned()],
+            model: "made-up-1".into(),
+            family: "made-up".into(),
+            write_mode: None,
+            review_mode: None,
+            env: env.to_vec(),
+            hosts: vec![],
+            files: vec![],
+            knows_cost: true,
+        };
+        let project = Project {
+            check: "echo checking; grep -q . kept.txt".into(),
+            env: vec![],
+        };
+        let minute = Duration::from_secs(60);
+        let shop = Shop {
+            dir: dir.path().join("praxis"),
+            source: Folder(origin),
+            programs: HashMap::from([("fake".into(), program)]),
+            projects: HashMap::from([("o/r".into(), project)]),
+            tools: vec![tools()],
+            limits: Limits {
+                write: minute,
+                review: minute,
+                check: minute,
+            },
+            stop: Arc::new(AtomicBool::new(false)),
+            sound: HashMap::new().into(),
+        };
+        let setup = Self {
+            dir,
+            shop,
+            id: "o/r#7".parse().unwrap(),
+        };
+        setup.publish("kept.txt", "one\ntwo\n");
+        setup.publish("old.txt", "old\n");
+        setup
+    }
+
+    fn agent(&mut self) -> &mut Program {
+        self.shop.programs.get_mut("fake").unwrap()
+    }
+
+    fn act(&mut self, act: &str) {
+        self.agent().env[0].1 = act.to_owned();
+    }
+
+    fn publish(&self, file: &str, text: &str) {
+        let origin = self.dir.path().join("origin");
+        fs::write(origin.join(file), text).unwrap();
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-qm", "change"]);
+    }
+
+    fn write(&self) -> Session<Change> {
+        self.shop.write(&self.id, &issue(), "fake", None)
+    }
+
+    fn written(&self) -> Change {
+        self.write().result.unwrap_or_else(|failure| panic!("{failure:?}"))
+    }
+
+    fn review(&self, head: &str) -> Session<Verdict> {
+        self.shop.review(&self.id, &issue(), head, "fake")
+    }
+
+    fn show(&self, what: &str) -> String {
+        git(&self.dir.path().join("praxis/repos/o/r.git"), &["show", what])
+    }
+}
+
+fn issue() -> Issue {
+    Issue {
+        title: "Say more".into(),
+        body: "Please.".into(),
+        labels: vec![],
+        open: true,
+        label: None,
+    }
+}
+
+fn tools() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/agent")
+}
+
+fn path(dir: &TempDir, name: &str) -> String {
+    dir.path().join(name).to_str().unwrap().to_owned()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let who = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+    let output = Command::new("git").arg("-C").arg(dir).args(who).args(args).output();
+    let output = output.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn fault<T>(session: Session<T>) -> (Fault, String) {
+    match session.result {
+        Err(Failure { fault, detail }) => (fault, detail),
+        Ok(_) => panic!("it worked"),
+    }
+}
+
+#[test]
+fn a_draft_that_misses_files_or_is_not_counted() {
+    let setup = Setup::new("echo new > new.txt; rm old.txt; echo three >> kept.txt", "Done");
+    let session = setup.write();
+    let change = session.result.unwrap();
+    assert_eq!((change.files, change.added, change.removed), (3, 2, 1));
+    assert_eq!(setup.show(&format!("{}:new.txt", change.head)), "new\n");
+    let message = git(
+        &setup.dir.path().join("praxis/repos/o/r.git"),
+        &["log", "-1", "--format=%B", &change.head],
+    );
+    assert_eq!(message.trim(), "Say more\n\nFor #7");
+
+    let work = session.work.unwrap();
+    assert_eq!(work.agent.program, "fake 1.0");
+    assert_eq!(work.cost, Some(250_000));
+    let tokens = Tokens {
+        input: 90,
+        output: 10,
+        cached: 80,
+    };
+    assert_eq!(work.tokens, Some(tokens));
+}
+
+#[test]
+fn an_agent_that_plants_a_git_hook_or_filter_for_us_to_run() {
+    let mut setup = Setup::new("", "Done");
+    let trap = path(&setup.dir, "sprung");
+    setup.act(&format!(
+        r#"printf '#!/bin/sh\ntouch {trap}\n' > /tmp/x 2>/dev/null
+        rm -rf .git && git init -q && git config core.fsmonitor "touch {trap}"
+        git config filter.trap.clean "touch {trap}; cat" && echo '* filter=trap' > .gitattributes
+        printf '#!/bin/sh\ntouch {trap}\n' > .git/hooks/post-index-change; chmod +x .git/hooks/*
+        echo more >> kept.txt"#
+    ));
+    let change = setup.written();
+    assert!(setup.show(&format!("{}:kept.txt", change.head)).ends_with("more\n"));
+    assert!(!Path::new(&trap).exists());
+}
+
+#[test]
+fn an_agent_that_reads_or_writes_outside_its_folder() {
+    let mut setup = Setup::new("", "Done");
+    let outside = path(&setup.dir, "outside");
+    setup.act(&format!(
+        "cat $SECRET > stolen; echo x > {outside}; ls {} > listed; true",
+        path(&setup.dir, "praxis/repos")
+    ));
+    let change = setup.written();
+    assert_eq!(setup.show(&format!("{}:stolen", change.head)), "");
+    assert_eq!(setup.show(&format!("{}:listed", change.head)), "");
+    assert!(!Path::new(&outside).exists());
+}
+
+#[test]
+fn a_reviewer_that_changes_what_it_reviews() {
+    let mut setup = Setup::new("echo three >> kept.txt", r#"{\"verdict\":\"pass\"}"#);
+    let head = setup.written().head;
+    // If the write worked, it would hang here and run out of time.
+    setup.act("if echo mine > kept.txt; then sleep 60; fi; grep -q three kept.txt || sleep 60");
+    setup.shop.limits.review = Duration::from_secs(10);
+    let session = setup.review(&head);
+    assert_eq!(session.result.unwrap(), Verdict::Pass);
+    assert_eq!(session.work.unwrap().findings, Some(0));
+}
+
+#[test]
+fn a_defect_in_code_that_does_not_exist_taken_seriously() {
+    let say = r#"{\"verdict\":\"fail\",\"findings\":[
+        {\"file\":\"kept.txt\",\"line\":3,\"problem\":\"real\"},
+        {\"file\":\"kept.txt\",\"line\":9,\"problem\":\"past the end\"},
+        {\"file\":\"gone.txt\",\"line\":1,\"problem\":\"no such file\"}]}"#
+        .replace('\n', "");
+    let setup = Setup::new("echo three >> kept.txt", &say);
+    let head = setup.written().head;
+    let findings = vec![Finding {
+        file: "kept.txt".into(),
+        line: 3,
+        problem: "real".into(),
+    }];
+    assert_eq!(setup.review(&head).result.unwrap(), Verdict::Fail { findings });
+}
+
+#[test]
+fn a_draft_blamed_for_code_that_was_already_broken() {
+    let setup = Setup::new("echo fixed > kept.txt", "Done");
+    setup.publish("kept.txt", "");
+    let session = setup.write();
+    assert!(session.work.is_none(), "an agent was paid to work on broken code");
+    assert_eq!(fault(session).0, Fault::Ours(Ours::BrokenBase));
+
+    setup.publish("kept.txt", "whole again\n");
+    setup.written();
+}
+
+#[test]
+fn a_failed_check_that_does_not_say_why() {
+    let setup = Setup::new(": > kept.txt", "Done");
+    let head = setup.written().head;
+    let failure = setup.shop.check(&setup.id, &head).unwrap_err();
+    assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
+    assert!(failure.detail.contains("checking"), "{}", failure.detail);
+}
+
+#[test]
+fn an_agent_that_never_ends() {
+    let mut setup = Setup::new("sleep 600", "Done");
+    setup.shop.limits.write = Duration::from_secs(1);
+    let session = setup.write();
+    assert!(session.work.is_some(), "its time was not recorded");
+    assert_eq!(fault(session).0, Fault::Ours(Ours::AgentStopped));
+}
+
+#[test]
+fn a_missing_sign_in_or_a_crash_charged_to_the_draft() {
+    let mut setup = Setup::new("", "Done");
+    assert_eq!(fault(setup.write()).0, Fault::Draft(Draft::Empty));
+
+    setup.act("echo no model answers >&2; exit 3");
+    let (what, detail) = fault(setup.write());
+    assert_eq!(what, Fault::Ours(Ours::AgentStopped));
+    assert!(detail.contains("no model answers"), "{detail}");
+
+    setup.agent().env.push(("REFUSE".into(), "yes".into()));
+    assert_eq!(fault(setup.write()).0, Fault::Ours(Ours::Credential));
+}
+
+#[test]
+fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
+    let mut setup = Setup::new("echo first > draft.txt", "Done");
+    let first = setup.written().head;
+    setup.publish("old.txt", "newer\n");
+    setup.act("echo second >> draft.txt");
+    let second = setup.written();
+    assert_eq!(setup.show(&format!("{}:draft.txt", second.head)), "first\nsecond\n");
+    assert_eq!(setup.show(&format!("{}:old.txt", second.head)), "newer\n");
+    assert_eq!(second.files, 1, "the newest code was counted as part of the change");
+
+    // Both sides now have their own draft.txt. The new code wins, and the branch still moves forward.
+    setup.publish("draft.txt", "theirs\n");
+    let third = setup.written().head;
+    assert_eq!(setup.show(&format!("{third}:draft.txt")), "theirs\nsecond\n");
+    let repo = setup.dir.path().join("praxis/repos/o/r.git");
+    git(&repo, &["merge-base", "--is-ancestor", &first, &third]);
+}

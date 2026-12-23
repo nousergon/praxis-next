@@ -10,15 +10,21 @@ One row per module. A new module adds its row.
 | `crates/praxis-core/src/fault.rs` | Whose fault a failure is                                                           |
 | `src/ledger.rs`, `src/ledger.sql` | The record of events in SQLite: one writer, rows only added, checked when opened   |
 | `src/engine.rs`                   | The loop: which step comes next, who does it, and doing it once even after a crash |
+| `src/workshop.rs`                 | Where a step happens: a fresh folder, a sandbox around it, an agent or the check in it |
+| `src/agent.rs`                    | One session with any agent, over the Agent Client Protocol |
+| `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
+| `src/git.rs`                      | Our copy of the code, and taking a change out of a folder without trusting it |
+| `crates/praxis-core/src/verdict.rs` | The form a review must answer in |
 | `src/main.rs`                     | The command line. Answers go to standard output, one JSON log line per key step to standard error |
 
 ## How an item moves
 
 `ready` → `drafting` → `checking` → `reviewing` → `landing` → `landed`. A failed draft goes back to `ready`. An item that needs a person is `stopped`, and one whose issue was closed or unlabelled is `withdrawn`. Labelling it again always makes it `ready`.
 
-Four rules hold in every version:
+Five rules hold in every version:
 
 1. **The stage is computed, never stored alone.** Each row also says where it starts and ends. Opening the ledger computes every item again and refuses to run if a row disagrees.
 2. **Only a checked commit lands.** The check, the review and the merge each name a commit, and it must be the last one written.
 3. **Praxis's own faults cost the item nothing.** Every failure is ours, the draft's or the issue's, and code can't leave that out.
 4. **Intent comes first.** Praxis records what it is about to do on GitHub, does it, then records what became of it. After a crash it looks instead of guessing.
+5. **Nothing an agent wrote runs outside the sandbox.** Its git settings and hooks are never used, and a review can't change what it reviews.

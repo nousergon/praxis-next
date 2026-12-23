@@ -23,11 +23,17 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+agent-client-protocol = "5.10"
 clap = { version = "4", features = ["derive"] }
 praxis-core = { path = "crates/praxis-core" }
+procage = { version = "0.15", features = ["tokio", "proxy"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11.3"
 thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["rt", "time", "process", "io-util", "macros"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json"] }
 uuid = { version = "1", features = ["v4"] }

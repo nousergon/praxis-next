@@ -24,6 +24,10 @@ pub enum Ours {
     AgentStopped,
     /// The sandbox could not start.
     Sandbox,
+    /// Our own copy of the code could not be read or changed.
+    Git,
+    /// The project's check fails before anyone changed anything.
+    BrokenBase,
     /// A review said "fail" without naming a file, a line and a defect.
     NoVerdict,
     /// Praxis itself was stopped in the middle of a step.

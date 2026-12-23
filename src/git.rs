@@ -1,0 +1,258 @@
+//! The code itself: our own bare copy of each repository, and folders filled
+//! from it for one step each. No setting or hook from such a folder is ever
+//! used, because an agent may have written it.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use praxis_core::Ours;
+
+use crate::engine::{Change, Trouble};
+
+/// How much history an agent gets to read.
+const HISTORY: &str = "50";
+
+/// Where a repository comes from, and the sign-in for it if it needs one.
+pub struct Remote {
+    pub url: String,
+    pub token: Option<String>,
+}
+
+/// Our copy of one repository.
+#[derive(Debug, Clone)]
+pub struct Repo {
+    dir: PathBuf,
+}
+
+impl Repo {
+    /// Creates our copy, or finds it.
+    pub fn open(dir: PathBuf) -> Result<Self, Trouble> {
+        let repo = Self { dir };
+        if !repo.dir.join("HEAD").exists() {
+            fs::create_dir_all(&repo.dir).map_err(broken)?;
+            repo.git(["init", "--bare", "--quiet"])?;
+        }
+        Ok(repo)
+    }
+
+    /// Brings our copy up to date and returns the default branch's newest commit.
+    pub fn fetch(&self, remote: &Remote) -> Result<String, Trouble> {
+        let mut command = self.command([
+            "fetch",
+            "--prune",
+            "--quiet",
+            "--no-tags",
+            &remote.url,
+            "+HEAD:refs/praxis/default",
+            "+refs/heads/praxis/*:refs/praxis/pushed/*",
+        ]);
+        sign_in(&mut command, remote);
+        output(command).map_err(|error| Trouble {
+            what: Ours::Unreachable,
+            ..error
+        })?;
+        self.git(["rev-parse", "refs/praxis/default"])
+    }
+
+    /// Pushes exactly this commit. It never overwrites what someone else pushed.
+    pub fn push(&self, remote: &Remote, number: u64, commit: &str) -> Result<(), Trouble> {
+        let target = format!("{commit}:refs/heads/{}", branch(number));
+        let mut command = self.command(["push", "--quiet", &remote.url, &target]);
+        sign_in(&mut command, remote);
+        output(command).map(drop).map_err(|error| Trouble {
+            what: Ours::Unreachable,
+            ..error
+        })
+    }
+
+    /// Where the next draft of an issue starts: the last draft with the newest
+    /// code merged in. If the two conflict, the new code wins and the draft is
+    /// written again on top, so the branch only ever moves forward.
+    pub fn start(&self, number: u64, default: &str) -> Result<String, Trouble> {
+        let pushed = self.find(&format!("refs/praxis/pushed/{number}"))?;
+        let ours = self.find(&draft_ref(number))?;
+        let last = match (pushed, ours) {
+            (Some(pushed), Some(ours)) if self.contains(&ours, &pushed)? => Some(ours),
+            (Some(pushed), _) => Some(pushed),
+            (None, ours) => ours,
+        };
+        let Some(last) = last else {
+            return Ok(default.to_owned());
+        };
+        if self.contains(&last, default)? {
+            return Ok(last);
+        }
+        let merged = self.command(["merge-tree", "--write-tree", "--name-only", &last, default]);
+        let tree = match output(merged) {
+            Ok(tree) => tree,
+            Err(_) => self.git(["rev-parse", &format!("{default}^{{tree}}")])?,
+        };
+        let message = "Merge the latest code";
+        self.git(["commit-tree", &tree, "-p", &last, "-p", default, "-m", message])
+    }
+
+    /// Fills an empty folder with one commit and some history. The folder
+    /// shares nothing with our copy, so whoever writes there can't change it.
+    pub fn check_out(&self, commit: &str, into: &Path) -> Result<(), Trouble> {
+        let here = |args: &[&str]| {
+            let mut command = git();
+            command.arg("-C").arg(into).args(args);
+            output(command)
+        };
+        let url = format!("file://{}", self.dir.display());
+        here(&["init", "--quiet", "--initial-branch=work"])?;
+        here(&["fetch", "--quiet", "--depth", HISTORY, &url, commit])?;
+        here(&["reset", "--quiet", "--hard", commit]).map(drop)
+    }
+
+    /// Commits what a folder holds now, on top of `parent`. `None` if nothing changed.
+    pub fn commit(&self, number: u64, parent: &str, from: &Path, message: &str) -> Result<Option<String>, Trouble> {
+        let index = self.dir.join(format!("index-{number}"));
+        let at = |args: &[&str]| {
+            let mut command = self.command(args.iter().copied());
+            command.env("GIT_INDEX_FILE", &index).env("GIT_WORK_TREE", from);
+            command.current_dir(from);
+            output(command)
+        };
+        at(&["read-tree", parent])?;
+        at(&["add", "--all", "."])?;
+        let tree = at(&["write-tree"])?;
+        fs::remove_file(&index).map_err(broken)?;
+        if tree == self.git(["rev-parse", &format!("{parent}^{{tree}}")])? {
+            return Ok(None);
+        }
+        let head = self.git(["commit-tree", &tree, "-p", parent, "-m", message])?;
+        self.git(["update-ref", &draft_ref(number), &head])?;
+        Ok(Some(head))
+    }
+
+    /// All that the issue's branch changes, seen from where it left the default branch.
+    pub fn diff(&self, default: &str, head: &str) -> Result<String, Trouble> {
+        let range = format!("{default}...{head}");
+        self.git(["diff", "--no-ext-diff", "--no-textconv", "--no-color", &range])
+    }
+
+    /// The size of that same change, for the record.
+    pub fn change(&self, default: &str, head: String) -> Result<Change, Trouble> {
+        let range = format!("{default}...{head}");
+        let stat = self.git(["diff", "--no-ext-diff", "--no-textconv", "--numstat", &range])?;
+        let mut change = Change {
+            head,
+            files: 0,
+            added: 0,
+            removed: 0,
+        };
+        for line in stat.lines() {
+            // Binary files have "-" in place of the numbers.
+            let mut counts = line.split('\t').map(|field| field.parse().unwrap_or(0));
+            change.files += 1;
+            change.added += counts.next().unwrap_or(0);
+            change.removed += counts.next().unwrap_or(0);
+        }
+        Ok(change)
+    }
+
+    /// The number of lines a file has in a commit. `None` if it isn't there.
+    pub fn lines(&self, commit: &str, file: &str) -> Result<Option<usize>, Trouble> {
+        let Some(blob) = self.find(&format!("{commit}:{file}"))? else {
+            return Ok(None);
+        };
+        Ok(Some(self.git(["cat-file", "-p", &blob])?.lines().count()))
+    }
+
+    fn find(&self, name: &str) -> Result<Option<String>, Trouble> {
+        let found = self.command(["rev-parse", "--verify", "--quiet", name]).output();
+        let found = found.map_err(broken)?;
+        let text = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+        Ok(found.status.success().then_some(text))
+    }
+
+    fn contains(&self, commit: &str, earlier: &str) -> Result<bool, Trouble> {
+        let mut command = self.command(["merge-base", "--is-ancestor", earlier, commit]);
+        Ok(command.status().map_err(broken)?.success())
+    }
+
+    fn git<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Result<String, Trouble> {
+        output(self.command(args))
+    }
+
+    fn command<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Command {
+        let mut command = git();
+        command.env("GIT_DIR", &self.dir).args(args);
+        command
+    }
+}
+
+/// The branch for an issue's pull request.
+pub fn branch(number: u64) -> String {
+    format!("praxis/{number}")
+}
+
+fn draft_ref(number: u64) -> String {
+    format!("refs/praxis/draft/{number}")
+}
+
+/// Git with none of the machine's settings, so it does the same everywhere.
+fn git() -> Command {
+    let mut command = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        let name_text = name.to_string_lossy();
+        // Certificates are the network's business, not ours.
+        if name_text.starts_with("GIT_") && !name_text.starts_with("GIT_SSL_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "Praxis")
+        .env("GIT_AUTHOR_EMAIL", "praxis@localhost")
+        .env("GIT_COMMITTER_NAME", "Praxis")
+        .env("GIT_COMMITTER_EMAIL", "praxis@localhost")
+        .stdin(Stdio::null());
+    command
+}
+
+/// The token goes in the environment, because every program can read another's arguments.
+fn sign_in(command: &mut Command, remote: &Remote) {
+    if let Some(token) = &remote.token {
+        command
+            .env("PRAXIS_TOKEN", token)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "credential.helper")
+            .env(
+                "GIT_CONFIG_VALUE_0",
+                "!f() { echo username=x-access-token; echo \"password=$PRAXIS_TOKEN\"; }; f",
+            );
+    }
+}
+
+fn output(mut command: Command) -> Result<String, Trouble> {
+    let output = command.output().map_err(broken)?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_owned());
+    }
+    let step = command
+        .get_args()
+        .find(|arg| !arg.to_string_lossy().starts_with('-'))
+        .unwrap_or_default();
+    Err(Trouble {
+        what: Ours::Git,
+        detail: format!(
+            "git {} failed: {}",
+            step.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+    })
+}
+
+fn broken(error: io::Error) -> Trouble {
+    Trouble {
+        what: Ours::Git,
+        detail: format!("git could not run: {error}"),
+    }
+}

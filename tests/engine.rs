@@ -11,12 +11,12 @@ use std::{
 
 use praxis::{
     engine::{
-        Agent, Change, Engine, Failure, Finding, Hub, Issue, Next, Pull, PullState, Review, ReviewBy, Session,
-        Settings, Trouble, Workshop,
+        Agent, Change, Engine, Failure, Hub, Issue, Next, Pull, PullState, ReviewBy, Session, Settings, Trouble,
+        Workshop,
     },
     ledger::Ledger,
 };
-use praxis_core::{Draft, Fault, Item, ItemId, Ours, Stage};
+use praxis_core::{Draft, Fault, Finding, Item, ItemId, Ours, Role, Seconds, Stage, Verdict, Work};
 use tempfile::TempDir;
 
 /// Everything outside Praxis. It outlives a crash, as GitHub does.
@@ -37,7 +37,7 @@ struct State {
     asked: Vec<String>,
     /// Answers for the next checks and reviews. Empty means they pass.
     checks: Vec<Result<(), Failure>>,
-    reviews: Vec<Result<Review, Failure>>,
+    reviews: Vec<Result<Verdict, Failure>>,
     writes: Vec<Failure>,
     /// Crash at this call to the outside, before it or after it.
     fuse: Option<(u32, bool)>,
@@ -149,13 +149,13 @@ impl Workshop for &World {
             s.asked.push(format!("{writer} writes, told {findings:?}"));
             if let Some(failure) = s.writes.pop() {
                 return Session {
-                    work: None,
+                    work: Some(work(writer, Role::Writer)),
                     result: Err(failure),
                 };
             }
             s.drafts += 1;
             Session {
-                work: None,
+                work: Some(work(writer, Role::Writer)),
                 result: Ok(Change {
                     head: format!("c{}", s.drafts),
                     files: 1,
@@ -168,14 +168,31 @@ impl Workshop for &World {
     fn check(&self, _: &ItemId, _: &str) -> Result<(), Failure> {
         self.call(|s| s.checks.pop().unwrap_or(Ok(())))
     }
-    fn review(&self, _: &ItemId, _: &Issue, head: &str, reviewer: &str) -> Session<Review> {
+    fn review(&self, _: &ItemId, _: &Issue, head: &str, reviewer: &str) -> Session<Verdict> {
         self.call(|s| {
             s.asked.push(format!("{reviewer} reviews {head}"));
             Session {
-                work: None,
-                result: s.reviews.pop().unwrap_or(Ok(Review::Pass)),
+                work: Some(work(reviewer, Role::Reviewer)),
+                result: s.reviews.pop().unwrap_or(Ok(Verdict::Pass)),
             }
         })
+    }
+}
+
+fn work(name: &str, role: Role) -> Work {
+    Work {
+        role,
+        agent: praxis_core::Agent {
+            name: name.into(),
+            program: "fake".into(),
+            model: "fake".into(),
+            family: "fake".into(),
+        },
+        instructions: String::new(),
+        took: Seconds(1),
+        tokens: None,
+        cost: None,
+        findings: None,
     }
 }
 
@@ -320,7 +337,9 @@ fn a_retry_opens_a_second_pull_request_or_forgets_the_findings() {
         line: 3,
         problem: "off by one".into(),
     };
-    setup.world.state().reviews = vec![Ok(Review::Fail(vec![finding]))];
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![finding],
+    })];
     setup.drive();
     assert_eq!(
         setup.changes(),
@@ -340,7 +359,7 @@ fn a_retry_opens_a_second_pull_request_or_forgets_the_findings() {
 #[test]
 fn a_fail_without_a_defect_costs_the_draft_an_attempt() {
     let setup = Setup::new();
-    setup.world.state().reviews = vec![Ok(Review::Pass), Ok(Review::Fail(vec![]))];
+    setup.world.state().reviews = vec![Ok(Verdict::Pass), Ok(Verdict::Fail { findings: vec![] })];
     setup.drive();
     assert_eq!(setup.world.state().asked[1..], ["two reviews c1", "three reviews c1"]);
     assert_eq!((setup.item().stage, setup.item().failed_drafts), (Stage::Landed, 0));

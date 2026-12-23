@@ -13,13 +13,13 @@ use std::{
 };
 
 use praxis_core::{
-    Action, Cancelled, Draft, Event, Fault, Item, ItemId, MergedBy, Ours, Stage, StopReason, Unreviewed, Work,
+    Action, Cancelled, Draft, Event, Fault, Item, ItemId, MergedBy, Ours, Stage, StopReason, Unreviewed, Verdict, Work,
 };
 use tracing::{info, warn};
 
 use crate::ledger::{self, Ledger};
 
-/// How long an agent that failed us rests, and how often an unmerged pull request is looked at.
+/// How long an agent that failed us rests at first, and how often an unmerged pull request is looked at.
 const REST: Duration = Duration::from_secs(60);
 
 /// Something that went wrong, and what to say about it.
@@ -105,22 +105,11 @@ pub struct Change {
     pub removed: u32,
 }
 
-pub struct Finding {
-    pub file: String,
-    pub line: u32,
-    pub problem: String,
-}
-
-pub enum Review {
-    Pass,
-    Fail(Vec<Finding>),
-}
-
 /// The agents, the sandbox and the local copies of the code.
 pub trait Workshop: Sync {
     fn write(&self, id: &ItemId, issue: &Issue, writer: &str, findings: Option<&str>) -> Session<Change>;
     fn check(&self, id: &ItemId, head: &str) -> Result<(), Failure>;
-    fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str) -> Session<Review>;
+    fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str) -> Session<Verdict>;
 }
 
 #[derive(Debug, Clone)]
@@ -181,8 +170,8 @@ pub struct Engine<H, W> {
     hub: H,
     workshop: W,
     settings: Settings,
-    /// Agents that failed us, and when to try them again.
-    resting: Mutex<HashMap<String, Instant>>,
+    /// Agents that failed us: how often in a row, and when to try them again.
+    resting: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
 impl<H: Hub, W: Workshop> Engine<H, W> {
@@ -279,7 +268,10 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 if let (Fault::Ours(what), Some(agent)) = (failure.fault, &agent)
                     && what != Ours::NoVerdict
                 {
-                    lock(&self.resting).insert(agent.clone(), Instant::now() + REST);
+                    let mut resting = lock(&self.resting);
+                    let (times, until) = resting.entry(agent.clone()).or_insert((0, Instant::now()));
+                    *until = Instant::now() + REST * 2_u32.pow((*times).min(6));
+                    *times += 1;
                 }
                 // Another agent may be able to do it now. Without one, only time helps.
                 let next = if ours && agent.is_none() {
@@ -460,15 +452,15 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             ))
         };
         match self.finish(id, &reviewer.name, session)? {
-            Review::Pass => {
+            Verdict::Pass => {
                 self.record(id, &Event::Approved { head: head.to_owned() })?;
                 Ok(Next::Again)
             }
-            Review::Fail(findings) if findings.is_empty() => failed(
+            Verdict::Fail { findings } if findings.is_empty() => failed(
                 Fault::Ours(Ours::NoVerdict),
                 "The review failed the change without naming a defect.".into(),
             ),
-            Review::Fail(findings) => {
+            Verdict::Fail { findings } => {
                 let list = findings.iter().map(|f| format!("{}:{}: {}", f.file, f.line, f.problem));
                 failed(Fault::Draft(Draft::ReviewFindings), list.collect::<Vec<_>>().join("\n"))
             }
@@ -477,12 +469,16 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     /// Records what a session used before looking at how it ended.
     fn finish<T>(&self, id: &ItemId, agent: &str, session: Session<T>) -> Result<T, Interrupted> {
+        let ran = session.work.is_some();
         if let Some(work) = session.work {
             self.record(id, &Event::Worked(work))?;
         }
-        session
-            .result
-            .map_err(|failure| Interrupted::Failed(failure, Some(agent.to_owned())))
+        if session.result.is_ok() {
+            lock(&self.resting).remove(agent);
+        }
+        // If no session ran, the agent had no part in the failure.
+        let agent = ran.then(|| agent.to_owned());
+        session.result.map_err(|failure| Interrupted::Failed(failure, agent))
     }
 
     fn skips_review(&self, issue: &Issue) -> Option<Unreviewed> {
@@ -507,7 +503,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     fn rested(&self, agent: &Agent) -> bool {
         lock(&self.resting)
             .get(&agent.name)
-            .is_none_or(|until| *until <= Instant::now())
+            .is_none_or(|(_, until)| *until <= Instant::now())
     }
 
     /// Tells the issue's author why, then stops. In that order, so a crash can't leave them untold.
@@ -557,7 +553,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     fn record(&self, id: &ItemId, event: &Event) -> Result<Item, ledger::Error> {
         let item = self.ledger().record(id, event)?;
-        info!(item = %id, stage = item.stage.name(), ?event, "recorded");
+        // What agents and other services said stays in the ledger. Logs get copied to more places.
+        let kind = serde_json::to_value(event).map(|event| event["kind"].clone());
+        info!(item = %id, stage = item.stage.name(), kind = %kind.unwrap_or_default(), "recorded");
         Ok(item)
     }
 

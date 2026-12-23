@@ -1,0 +1,238 @@
+//! One session with a coding agent, over the Agent Client Protocol. The same
+//! code talks to every agent, so none is special here.
+
+use std::{
+    process::Command,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use agent_client_protocol::{
+    Agent, ByteStreams, Client, ErrorCode, UntypedMessage, on_receive_notification, on_receive_request,
+    schema::ProtocolVersion,
+    v1::{
+        ConnectionTo,
+        schema::{
+            ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
+            RequestPermissionRequest, RequestPermissionResponse, SessionNotification, SessionUpdate,
+            SetSessionModeRequest, StopReason,
+        },
+    },
+};
+use praxis_core::{Fault, Ours, Tokens};
+use serde::Deserialize;
+use tokio::io::AsyncReadExt;
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+use crate::{
+    engine::{Failure, Trouble},
+    sandbox::Sandbox,
+};
+
+/// How to start an agent and what to ask of it.
+pub struct Ask<'a> {
+    pub command: &'a [String],
+    /// The agent's own name for how freely it may act, if it has one.
+    pub mode: Option<&'a str>,
+    pub prompt: String,
+    pub limit: Duration,
+    pub stop: &'a AtomicBool,
+}
+
+/// What the agent said and used. Filled in as it comes, so a session that fails still counts.
+#[derive(Debug, Default)]
+pub struct Heard {
+    /// The agent's own name and version.
+    pub program: Option<String>,
+    /// Its last message.
+    pub text: String,
+    pub tokens: Option<Tokens>,
+    /// In millionths of a US dollar.
+    pub cost: Option<u64>,
+}
+
+/// Runs one session to its end.
+pub fn ask(sandbox: &Sandbox<'_>, ask: &Ask<'_>) -> (Heard, Result<(), Failure>) {
+    let heard = Arc::new(Mutex::new(Heard::default()));
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+    let result = runtime
+        .map_err(|error| stopped(format!("no runtime: {error}")))
+        .and_then(|runtime| runtime.block_on(watch(sandbox, ask, &heard)));
+    let heard = std::mem::take(&mut *lock(&heard));
+    (heard, result)
+}
+
+/// Ends the session if it takes too long or Praxis is stopping. Leaving here kills the agent.
+async fn watch(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) -> Result<(), Failure> {
+    let stopping = async {
+        while !ask.stop.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    tokio::select! {
+        result = talk(sandbox, ask, heard) => result,
+        () = tokio::time::sleep(ask.limit) => {
+            Err(stopped(format!("the agent was still working after {} minutes", ask.limit.as_secs() / 60)))
+        }
+        () = stopping => Err(Failure {
+            fault: Fault::Ours(Ours::Interrupted),
+            detail: "Praxis was stopped during the session".into(),
+        }),
+    }
+}
+
+async fn talk(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) -> Result<(), Failure> {
+    let Some((program, args)) = ask.command.split_first() else {
+        return Err(stopped("the agent has no command".into()));
+    };
+    let mut command = Command::new(program);
+    command.args(args);
+    let mut child = sandbox.start(command)?;
+    let (Some(input), Some(output), Some(mut errors)) = (child.take_stdin(), child.take_stdout(), child.take_stderr())
+    else {
+        return Err(stopped("the agent could not be reached".into()));
+    };
+
+    let listener = Arc::clone(heard);
+    let session = Client
+        .v1()
+        .on_receive_notification(
+            async move |update: SessionNotification, _| {
+                lock(&listener).note(update.update);
+                Ok(())
+            },
+            on_receive_notification!(),
+        )
+        .on_receive_request(
+            // The sandbox already allows all that the agent may do. What it has to ask for, it doesn't get.
+            async move |_: RequestPermissionRequest, responder, _| {
+                responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled))
+            },
+            on_receive_request!(),
+        )
+        .connect_with(
+            ByteStreams::new(input.compat_write(), output.compat()),
+            async |agent: ConnectionTo<Agent>| {
+                let hello = agent
+                    .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                    .block_task()
+                    .await?;
+                lock(heard).program = hello.agent_info.map(|info| format!("{} {}", info.name, info.version));
+                let session = agent
+                    .send_request(NewSessionRequest::new(sandbox.code))
+                    .block_task()
+                    .await?
+                    .session_id;
+                if let Some(mode) = ask.mode {
+                    let mode = SetSessionModeRequest::new(session.clone(), mode.to_owned());
+                    agent.send_request(mode).block_task().await?;
+                }
+                // Agents report tokens in a field the protocol has not settled yet, so this one is read as plain JSON.
+                let prompt = PromptRequest::new(session, vec![ContentBlock::from(ask.prompt.clone())]);
+                agent
+                    .send_request(UntypedMessage::new("session/prompt", prompt)?)
+                    .block_task()
+                    .await
+            },
+        );
+
+    // The agent's own complaints are the best clue when it fails to start.
+    let mut complaints = Vec::new();
+    let listen = async {
+        let mut buffer = [0; 4096];
+        while let Ok(length @ 1..) = errors.read(&mut buffer).await {
+            complaints.extend_from_slice(&buffer[..length]);
+            let extra = complaints.len().saturating_sub(4096);
+            complaints.drain(..extra);
+        }
+        std::future::pending::<()>().await;
+    };
+    let answer = tokio::select! {
+        answer = session => answer,
+        () = listen => return Err(stopped("the agent could not be reached".into())),
+    };
+    let answer = answer.map_err(|error| {
+        let what = match error.code {
+            ErrorCode::AUTH_REQUIRED => Ours::Credential,
+            _ => Ours::AgentStopped,
+        };
+        let complaints = String::from_utf8_lossy(&complaints);
+        Failure {
+            fault: Fault::Ours(what),
+            detail: format!("the agent failed: {}\n{}", error.message, complaints.trim()),
+        }
+    })?;
+
+    let turn: Turn =
+        serde_json::from_value(answer).map_err(|_| stopped("the agent ended without saying how".into()))?;
+    lock(heard).tokens = turn.usage.map(Usage::tokens);
+    match turn.stop_reason {
+        StopReason::EndTurn => Ok(()),
+        StopReason::MaxTokens | StopReason::MaxTurnRequests => Err(stopped("the agent reached its own limit".into())),
+        StopReason::Refusal => Err(stopped("the agent refused the task".into())),
+        _ => Err(stopped("the agent gave up".into())),
+    }
+}
+
+impl Heard {
+    fn note(&mut self, update: SessionUpdate) {
+        match update {
+            SessionUpdate::AgentMessageChunk(chunk) => {
+                if let ContentBlock::Text(text) = chunk.content {
+                    self.text.push_str(&text.text);
+                }
+            }
+            // What comes after a tool call is a new message.
+            SessionUpdate::ToolCall(_) => self.text.clear(),
+            SessionUpdate::UsageUpdate(usage) => {
+                let dollars = usage.cost.filter(|cost| cost.currency == "USD").map(|cost| cost.amount);
+                #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "checked to fit")]
+                if let Some(amount) = dollars.filter(|amount| (0.0..1e9).contains(amount)) {
+                    self.cost = Some((amount * 1e6).round() as u64);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Turn {
+    stop_reason: StopReason,
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    total_tokens: u64,
+    output_tokens: u64,
+    cached_read_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Agents differ on whether input includes what came from the cache. The total always does.
+    fn tokens(self) -> Tokens {
+        Tokens {
+            input: self.total_tokens.saturating_sub(self.output_tokens),
+            output: self.output_tokens,
+            cached: self.cached_read_tokens.unwrap_or(0),
+        }
+    }
+}
+
+fn stopped(detail: String) -> Failure {
+    Trouble {
+        what: Ours::AgentStopped,
+        detail,
+    }
+    .into()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
