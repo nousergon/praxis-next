@@ -11,7 +11,7 @@ use std::{
 };
 
 use agent_client_protocol::{
-    Agent, ByteStreams, Client, ErrorCode, UntypedMessage, on_receive_notification, on_receive_request,
+    Agent, ByteStreams, Client, Error, ErrorCode, UntypedMessage, on_receive_notification, on_receive_request,
     schema::ProtocolVersion,
     v1::{
         ConnectionTo,
@@ -39,6 +39,8 @@ pub struct Ask<'a> {
     pub mode: Option<&'a str>,
     pub prompt: String,
     pub limit: Duration,
+    /// How long it may take to answer at all.
+    pub start: Duration,
     pub stop: &'a AtomicBool,
 }
 
@@ -118,8 +120,10 @@ async fn talk(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) -
             async |agent: ConnectionTo<Agent>| {
                 let hello = agent
                     .send_request(InitializeRequest::new(ProtocolVersion::V1))
-                    .block_task()
-                    .await?;
+                    .block_task();
+                let hello = tokio::time::timeout(ask.start, hello)
+                    .await
+                    .map_err(|_| Error::new(ErrorCode::INTERNAL_ERROR, "it did not answer"))??;
                 lock(heard).program = hello.agent_info.map(|info| format!("{} {}", info.name, info.version));
                 let session = agent
                     .send_request(NewSessionRequest::new(sandbox.code))

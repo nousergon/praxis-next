@@ -71,6 +71,7 @@ impl Setup {
             projects: HashMap::from([("o/r".into(), project)]),
             tools: vec![tools()],
             limits: Limits {
+                start: minute,
                 write: minute,
                 review: minute,
                 check: minute,
@@ -265,6 +266,14 @@ fn an_agent_that_never_ends() {
     let session = setup.write();
     assert!(session.work.is_some(), "its time was not recorded");
     assert_eq!(fault(session).0, Fault::Ours(Ours::AgentStopped));
+
+    // One that never even starts to talk doesn't get that long.
+    setup.shop.limits.write = Duration::from_secs(60);
+    setup.shop.limits.start = Duration::from_secs(1);
+    setup.agent().command = vec!["/bin/sleep".into(), "600".into()];
+    let (what, detail) = fault(setup.write());
+    assert_eq!(what, Fault::Ours(Ours::AgentStopped));
+    assert!(detail.contains("did not answer"), "{detail}");
 }
 
 #[test]

@@ -68,6 +68,8 @@ pub struct Project {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
+    /// How long an agent may take to answer at all.
+    pub start: Duration,
     pub write: Duration,
     pub review: Duration,
     pub check: Duration,
@@ -290,6 +292,7 @@ impl<S: Source> Shop<S> {
             command: &program.command,
             mode: mode.as_deref(),
             prompt,
+            start: self.limits.start,
             limit,
             stop: &self.stop,
         };

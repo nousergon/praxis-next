@@ -297,6 +297,7 @@ impl Config {
             projects: self.repo.iter().map(project).collect(),
             tools: self.sandbox.tools.clone(),
             limits: Limits {
+                start: minutes(2),
                 write: minutes(self.limits.write_minutes),
                 review: minutes(self.limits.review_minutes),
                 check: minutes(self.limits.check_minutes),
