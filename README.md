@@ -12,7 +12,7 @@ Praxis runs any coding agent on your GitHub issues. One agent writes the change,
 
 ## Try it on your own code
 
-This needs no GitHub account and changes nothing but one new branch. You need Linux or macOS, [rustup](https://rustup.rs), a C compiler, and one agent. For Codex, run `npm install -g @agentclientprotocol/codex-acp`. Praxis finds it on its own.
+This needs no GitHub account and changes nothing but one new branch. You need Linux or macOS, [rustup](https://rustup.rs), a C compiler, and one agent. For Codex, run `npm install -g @agentclientprotocol/codex-acp`. Praxis finds it on its own. For Claude Code, run `npm install -g @agentclientprotocol/claude-agent-acp`, then `claude setup-token`, and put what that prints in the variable `CLAUDE_CODE_OAUTH_TOKEN`.
 
 1. `cargo install --git https://github.com/nousergon/praxis-next praxis`
 2. Copy [`praxis.example.toml`](praxis.example.toml) to `praxis.toml`, and name your repository, its check and your agents.

@@ -21,7 +21,6 @@ name = "o/r"
 check = "true"
 [agents.$agent]
 family = "its own"
-env = ["ANTHROPIC_API_KEY"]
 [roles]
 write = ["$agent"]
 review = ["$agent"]

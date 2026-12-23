@@ -392,6 +392,16 @@ impl Config {
                 program.write_mode = Some("auto".into());
                 program.review_mode = Some("plan".into());
                 program.hosts = hosts(&["api.anthropic.com:443"])?;
+                // On a Mac its own sign-in is in the keychain, which the sandbox closes.
+                let given = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
+                let given = given
+                    .into_iter()
+                    .find(|name| variable(name).is_some_and(|value| !value.is_empty()));
+                variables.push(given.map(str::to_owned).ok_or_else(|| {
+                    wrong(format!(
+                        "{name} needs a sign-in. Run `claude setup-token`, and put what it prints in the variable CLAUDE_CODE_OAUTH_TOKEN"
+                    ))
+                })?);
             }
             "codex" => {
                 program.command = vec!["codex-acp".into()];
