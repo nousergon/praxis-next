@@ -6,28 +6,7 @@ use praxis::{
     workshop::{Program, Shop},
 };
 
-const WHOLE: &str = r#"
-level = "propose"
-
-[[repo]]
-name = "Owner/Name"
-check = "make check"
-
-[router]
-url = "http://localhost:4000/v1"
-key_env = "ROUTER_KEY"
-
-[agents.codex]
-family = "openai"
-
-[agents.deepseek]
-model = "deepseek-v4"
-family = "deepseek"
-
-[roles]
-write = ["deepseek", "codex"]
-review = ["codex", "deepseek"]
-"#;
+const WHOLE: &str = include_str!("../praxis.example.toml");
 
 fn shop(text: &str) -> Result<Shop<()>, Error> {
     let variable = |name: &str| (name != "MISSING").then(|| format!("the {name}"));

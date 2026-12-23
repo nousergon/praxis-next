@@ -1,0 +1,25 @@
+# observe lists the issues. propose opens reviewed pull requests. land also asks GitHub to merge them.
+level = "propose"
+
+[[repo]]
+name = "Owner/Name"
+check = "make check"
+
+# Only for agents with a `model`. Any address that speaks the OpenAI-compatible interface.
+[router]
+url = "http://localhost:4000/v1"
+key_env = "ROUTER_KEY"
+
+# Uses your own Codex sign-in.
+[agents.codex]
+family = "openai"
+
+# Any model the router knows. It runs in the open agent Pi.
+[agents.deepseek]
+model = "deepseek-v4"
+family = "deepseek"
+
+# Tried in this order. A review comes from another family of models, unless review_by is "any" or "off".
+[roles]
+write = ["deepseek", "codex"]
+review = ["codex", "deepseek"]

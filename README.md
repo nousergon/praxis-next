@@ -2,7 +2,7 @@
 
 Praxis runs any coding agent on your GitHub issues. One agent writes the change, another can review it, and your own checks decide what lands.
 
-**Status: being built. It can't work on issues yet.** What exists is the ledger, the record that every part writes to, and the loop, which so far runs only against a fake GitHub and fake agents.
+**Status: being built.** It works on an issue from a file, in a folder on your machine. Its GitHub side is written, but has not yet carried a real issue.
 
 ## What will make it different
 
@@ -10,12 +10,24 @@ Praxis runs any coding agent on your GitHub issues. One agent writes the change,
 - **Safe to leave running.** An agent reaches its own copy of the code and its model, and nothing else. A reviewer can't edit what it approves.
 - **Nothing gets lost.** Every step of every issue is one row in one file that only grows, and the rows must add up.
 
-## Use
+## Try it on your own code
 
-Needs [rustup](https://rustup.rs), `make` and a C compiler. The first `cargo` command installs the Rust version named in `rust-toolchain.toml`.
+This needs no GitHub account and changes nothing but one new branch. You need Linux or macOS, [rustup](https://rustup.rs), a C compiler, and one agent: `npm install -g @agentclientprotocol/codex-acp` for Codex.
 
-| Command                                  | What it does                                                    |
-| ---------------------------------------- | --------------------------------------------------------------- |
-| `cargo run -- verify --ledger praxis.db` | Prove that no item was lost, and count the items in each stage  |
-| `make check`                             | Format, lint, types and tests. CI runs the same command.        |
-| `make fix`                               | Fix format and simple lint findings                             |
+1. `cargo install --git https://github.com/nousergon/praxis-next praxis`
+2. Copy [`praxis.example.toml`](praxis.example.toml) to `praxis.toml`, and name your repository, its check and your agents.
+3. Write an issue in `issue.md`. The first line is the title, and a section named `Acceptance` says when it is done.
+4. `praxis try issue.md --code path/to/your/repository`
+
+You get a branch that passed your check, with the review printed above it, or the reason there is none.
+
+## Commands
+
+| Command         | What it does                                                                    |
+| --------------- | ------------------------------------------------------------------------------- |
+| `praxis try`    | Work on one issue from a file, without GitHub                                   |
+| `praxis scan`   | List the labelled issues, and what is wrong with those that can't be worked on  |
+| `praxis run`    | Work on labelled issues until stopped                                           |
+| `praxis verify` | Prove that no item was lost, and count the items in each stage                  |
+
+To work on Praxis itself, `make check` runs what CI runs and `make fix` repairs format and simple findings.
