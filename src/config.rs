@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use praxis_core::ItemId;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -204,6 +205,16 @@ impl Config {
             settings.trusted.clone(),
             self.folder.clone(),
         ))
+    }
+
+    /// An issue number in the first repository.
+    pub fn first(&self, number: u64) -> Result<ItemId, Error> {
+        let repo = self
+            .repo
+            .first()
+            .ok_or_else(|| wrong("the settings name no repository"))?;
+        let id = format!("{}#{number}", repo.name).parse();
+        id.map_err(|_| wrong(format!("{:?} is not owner/name", repo.name)))
     }
 
     pub fn settings(&self) -> Result<Settings, Error> {

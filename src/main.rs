@@ -4,14 +4,18 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 use clap::{Parser, Subcommand};
 use praxis::{
     config::{Config, Level},
-    engine::{Engine, Hub},
+    engine::{Engine, Hub, Next},
+    git::branch,
     ledger::{Ledger, Reader},
+    local::Local,
 };
+use praxis_core::Event;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use tracing::{Subscriber, error, info, info_span};
 use tracing_subscriber::fmt::MakeWriter;
@@ -34,6 +38,14 @@ enum Command {
     Scan,
     /// Work on labelled issues until stopped
     Run,
+    /// Work on one issue from a file, in a folder of code, without GitHub
+    Try {
+        /// The issue. Its first line is the title
+        issue: PathBuf,
+        /// A git repository. The finished change becomes a branch there
+        #[arg(long, default_value = ".")]
+        code: PathBuf,
+    },
     /// Prove that no item was lost, and count the items in each stage
     Verify,
 }
@@ -44,7 +56,8 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         .map_err(|error| format!("the settings {} can't be read: {error}", cli.config.display()))?;
     let config = Config::read(&text)?;
     let ledger = config.folder.join("ledger.db");
-    match cli.command {
+    match &cli.command {
+        Command::Try { issue, code } => attempt(&config, issue, code)?,
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
         Command::Verify => {
@@ -86,6 +99,39 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
     info!("working");
     engine.run(&stop)?;
     info!("stopped");
+    Ok(())
+}
+
+fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Error>> {
+    let text = fs::read_to_string(issue).map_err(|error| format!("{} can't be read: {error}", issue.display()))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let folder = config.folder.join("try");
+    // Every try starts from nothing, whatever the last one left.
+    if folder.exists() {
+        fs::remove_dir_all(&folder)?;
+    }
+    fs::create_dir_all(&folder)?;
+    let local = &Local::new(code.canonicalize()?, folder.clone(), &text);
+    let mut shop = config.shop(local, Arc::clone(&stop), variable)?;
+    shop.dir.clone_from(&folder);
+    let mut ledger = Ledger::open(&folder.join("ledger.db"))?;
+    let id = config.first(1)?;
+    let label = local.issue.label.clone().unwrap_or_default();
+    ledger.record(&id, &Event::Admitted { label, labels: vec![] })?;
+    let engine = Engine::new(ledger, local, shop, config.settings()?);
+    loop {
+        match engine.step(&id)? {
+            Next::Again => {}
+            Next::Finished => return Err("it stopped, for the reason above".into()),
+            Next::Later if engine.waits_to_land(&id)? => break,
+            Next::Later => std::thread::sleep(Duration::from_secs(5)),
+        }
+    }
+    println!(
+        "The change is on the branch {} in {}.",
+        branch(id.number()),
+        code.display()
+    );
     Ok(())
 }
 

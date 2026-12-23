@@ -1,0 +1,68 @@
+//! The program as a person runs it.
+
+use std::{fs, path::Path, process::Command};
+
+use tempfile::TempDir;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let who = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+    let output = Command::new("git").arg("-C").arg(dir).args(who).args(args).output();
+    String::from_utf8(output.unwrap().stdout).unwrap()
+}
+
+#[test]
+fn a_new_user_whose_first_try_shows_nothing() {
+    let dir = TempDir::new().unwrap();
+    let code = dir.path().join("code");
+    fs::create_dir(&code).unwrap();
+    git(&code, &["init", "-q", "-b", "main"]);
+    fs::write(code.join("a.txt"), "a\n").unwrap();
+    git(&code, &["add", "."]);
+    git(&code, &["commit", "-qm", "a"]);
+
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/agent");
+    let settings = format!(
+        r#"
+        folder = {:?}
+        [[repo]]
+        name = "o/r"
+        check = "test -f a.txt"
+        [agents.fake]
+        family = "x"
+        command = [{:?}]
+        env = ["ACT", "SAY"]
+        [roles]
+        write = ["fake"]
+        review = ["fake"]
+        review_by = "any"
+        [sandbox]
+        tools = [{:?}]
+        "#,
+        dir.path().join("data"),
+        tools.join("fake.sh"),
+        tools,
+    );
+    fs::write(dir.path().join("praxis.toml"), settings).unwrap();
+    fs::write(
+        dir.path().join("issue.md"),
+        "# Say more\n\n## Acceptance\nIt says more.",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_praxis"))
+        .current_dir(dir.path())
+        .args(["try", "issue.md", "--code", "code"])
+        .env("ACT", "echo more >> a.txt")
+        .env("SAY", r#"{\"verdict\":\"pass\"}"#)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(said.contains("Reviewed and passed by fake"), "{said}");
+    assert!(said.contains("on the branch praxis/1"), "{said}");
+    assert_eq!(git(&code, &["show", "praxis/1:a.txt"]), "a\nmore\n");
+}

@@ -310,6 +310,11 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         }
     }
 
+    /// Whether all that is left is for someone to merge it.
+    pub fn waits_to_land(&self, id: &ItemId) -> Result<bool, ledger::Error> {
+        Ok(self.item(id)?.is_some_and(|item| item.stage == Stage::Landing))
+    }
+
     fn advance(&self, id: &ItemId, item: &Item) -> Result<Next, Interrupted> {
         let issue = self.hub.issue(id)?;
         let pull = self.hub.pull(id)?;
@@ -614,11 +619,12 @@ fn introduce(id: &ItemId, item: &Item) -> String {
 }
 
 fn reviewed(item: &Item) -> String {
+    let writer = item.writer.as_deref().unwrap_or("an agent");
     match &item.review {
-        Some(Review::By(reviewer)) => format!(
-            "Written by {}. Reviewed and passed by {reviewer}, which did not write it.",
-            item.writer.as_deref().unwrap_or("an agent"),
-        ),
+        Some(Review::By(reviewer)) if reviewer == writer => {
+            format!("Written by {writer}. Reviewed and passed by {writer} too, in a new session.")
+        }
+        Some(Review::By(reviewer)) => format!("Written by {writer}. Reviewed and passed by {reviewer}."),
         Some(Review::Skipped(Unreviewed::Label)) => "Not reviewed. The issue's label says it needs none.".into(),
         None => "Not reviewed.".into(),
         Some(Review::Skipped(Unreviewed::Off)) => "Not reviewed. The settings turn review off.".into(),

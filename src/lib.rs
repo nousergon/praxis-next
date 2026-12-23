@@ -4,6 +4,7 @@ pub mod engine;
 pub mod git;
 pub mod github;
 pub mod ledger;
+pub mod local;
 pub mod pi;
 pub mod sandbox;
 pub mod workshop;
