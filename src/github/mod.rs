@@ -1,6 +1,7 @@
 //! GitHub: issues in, pull requests, comments and verdicts out.
 
 mod http;
+mod rules;
 mod sign_in;
 
 use std::{

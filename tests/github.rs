@@ -352,16 +352,54 @@ fn a_deleted_issue_that_stops_everything() {
     assert!(!(&setup.github).issue(&id()).unwrap().open);
 }
 
-#[test]
-fn a_verdict_that_someone_else_can_write_or_a_token_that_can_do_too_much() {
+fn app() -> App {
     let key = Command::new("openssl")
         .args(["genrsa", "-traditional", "2048"])
         .output()
         .unwrap();
-    let key = String::from_utf8(key.stdout).unwrap();
-    let app = App::new("42".into(), &key).unwrap();
+    App::new("42".into(), &String::from_utf8(key.stdout).unwrap()).unwrap()
+}
+
+#[test]
+fn a_repository_where_github_would_not_stop_a_bad_merge() {
+    let problems = |rules: Value, older: Value| {
+        let setup = Setup::new(
+            SignIn::App(app()),
+            Box::new(move |what, _| match what {
+                "GET /app" => (200, json!({ "id": 42 })),
+                "GET /repos/o/r/installation" => (200, json!({ "id": 5 })),
+                "POST /app/installations/5/access_tokens" => (201, json!({ "token": "short" })),
+                "GET /repos/o/r" => (200, json!({ "default_branch": "trunk" })),
+                "GET /repos/o/r/rules/branches/trunk?per_page=100" => (200, rules.clone()),
+                "GET /repos/o/r/branches/trunk" => (200, older.clone()),
+                other => panic!("{other}"),
+            }),
+        );
+        setup.github.unsafe_to_land("o/r", true).unwrap()
+    };
+    let rules = |checks: Value| json!([{ "type": "required_status_checks", "parameters": { "required_status_checks": checks } }]);
+    let test = json!({ "context": "test" });
+    let review = |app: u64| json!({ "context": VERDICT, "integration_id": app });
+
+    assert!(problems(rules(json!([test, review(42)])), json!({})).is_empty());
+    assert_eq!(problems(json!([]), json!({})).len(), 2);
+    assert!(problems(rules(json!([review(42)])), json!({}))[0].contains("no check of your own"));
+    // Anyone's check of that name would do, or another app's.
+    assert!(problems(rules(json!([test, { "context": VERDICT }])), json!({}))[0].contains("app only"));
+    assert!(problems(rules(json!([test, review(41)])), json!({}))[0].contains("app only"));
+
+    let older = json!({ "context": "test", "app_id": null });
+    let older = json!({ "protection": { "required_status_checks": { "checks": [older] } } });
+    let queue = json!({ "type": "merge_queue" });
+    let mut both = rules(json!([review(42)]));
+    both.as_array_mut().unwrap().push(queue);
+    assert!(problems(both, older)[0].contains("merge queue"));
+}
+
+#[test]
+fn a_verdict_that_someone_else_can_write_or_a_token_that_can_do_too_much() {
     let setup = Setup::new(
-        SignIn::App(app),
+        SignIn::App(app()),
         Box::new(|what, _| match what {
             "GET /repos/o/r/installation" => (200, json!({ "id": 5 })),
             "POST /app/installations/5/access_tokens" => (201, json!({ "token": "short" })),

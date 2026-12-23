@@ -8,6 +8,7 @@ One row per module. A new module adds its row.
 | `crates/praxis-core/src/item.rs`  | The stages, and what an item becomes after an event                                |
 | `crates/praxis-core/src/event.rs` | Everything that can happen to an item, with what the metrics need                  |
 | `crates/praxis-core/src/fault.rs` | Whose fault a failure is                                                           |
+| `src/installed.rs` | Where a program is installed, so its sandbox can read it |
 | `src/ledger.rs`, `src/ledger.sql` | The record of events in SQLite: one writer, rows only added, checked when opened   |
 | `src/metrics.rs` | Every number Praxis reports, computed from the ledger |
 | `src/engine.rs`                   | The loop: which step comes next, who does it, and doing it once even after a crash |
@@ -16,7 +17,7 @@ One row per module. A new module adds its row.
 | `src/pi.rs` | What only Pi needs: its settings files and its token count |
 | `src/config.rs` | The settings file, and what each known agent needs |
 | `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
-| `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `sign_in.rs` gets tokens |
+| `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `sign_in.rs` gets tokens, `rules.rs` decides whether it is safe to ask for a merge |
 | `src/local.rs` | A folder in place of GitHub, for `praxis try` |
 | `src/git.rs`                      | Our copy of the code, and taking a change out of a folder without trusting it |
 | `crates/praxis-core/src/verdict.rs` | The form a review must answer in |

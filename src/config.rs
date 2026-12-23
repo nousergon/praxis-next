@@ -226,6 +226,15 @@ impl Config {
         ))
     }
 
+    pub fn repos(&self) -> impl Iterator<Item = &str> {
+        self.repo.iter().map(|repo| repo.name.as_str())
+    }
+
+    /// Whether a change is normally reviewed.
+    pub fn reviews(&self) -> bool {
+        self.roles.review_by != ReviewBy::Off
+    }
+
     /// An issue number in the first repository.
     pub fn first(&self, number: u64) -> Result<ItemId, Error> {
         let repo = self

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use clap::{Parser, Subcommand};
@@ -15,6 +15,7 @@ use praxis::{
     ledger::{Ledger, Reader},
     local::Local,
     metrics::Metrics,
+    sandbox::Sandbox,
 };
 use praxis_core::Event;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -35,6 +36,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Check that everything Praxis needs is there and safe, and say how to fix what isn't
+    Doctor,
     /// List the labelled issues, and what is wrong with those that can't be worked on
     Scan,
     /// Work on labelled issues until stopped
@@ -68,6 +71,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
     let ledger = config.folder.join("ledger.db");
     match &cli.command {
         Command::Try { issue, code } => attempt(&config, issue, code)?,
+        Command::Doctor => doctor(&config)?,
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
         Command::Metrics { days, json } => {
@@ -92,6 +96,53 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
+    let mut healthy = true;
+    let mut say = |what: &str, problems: &[String]| {
+        healthy &= problems.is_empty();
+        println!("{} {what}", if problems.is_empty() { "ok " } else { "BAD" });
+        problems.iter().for_each(|problem| println!("      {problem}"));
+    };
+    let shop = config
+        .shop((), Arc::default(), variable)
+        .map_err(|error| error.to_string());
+    say("agents", shop.err().as_slice());
+
+    let room = config.folder.join("doctor");
+    fs::create_dir_all(&room)?;
+    let room = room.canonicalize()?;
+    let sandbox = Sandbox {
+        code: &room,
+        may_write: false,
+        home: &room,
+        tools: &[],
+        hosts: &[],
+        env: &[],
+    };
+    let ran = sandbox.run(std::process::Command::new("true"), Duration::from_secs(10));
+    say("sandbox", ran.map_err(|trouble| trouble.detail).err().as_slice());
+
+    match config.github(variable) {
+        Err(error) => say("GitHub", &[error.to_string()]),
+        Ok(github) => {
+            for repo in config.repos() {
+                // The rules for merging matter only if Praxis may ask for one.
+                let problems = if config.level == Level::Land {
+                    github.unsafe_to_land(repo, config.reviews())
+                } else {
+                    github.default_branch(repo).map(|_| vec![])
+                };
+                say(repo, &problems.unwrap_or_else(|trouble| vec![trouble.detail]));
+            }
+        }
+    }
+    if healthy {
+        Ok(())
+    } else {
+        Err("not ready, for the reasons above".into())
+    }
+}
+
 fn scan(config: &Config) -> Result<(), Box<dyn Error>> {
     let github = &config.github(variable)?;
     for (id, _) in github.ready().map_err(|trouble| trouble.detail)? {
@@ -113,6 +164,16 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
     let github = &config.github(variable)?;
+    if config.level == Level::Land {
+        for repo in config.repos() {
+            let problems = github
+                .unsafe_to_land(repo, config.reviews())
+                .map_err(|trouble| trouble.detail)?;
+            if let Some(problem) = problems.first() {
+                return Err(format!("{repo} is not safe to merge into: {problem}. `praxis doctor` says more").into());
+            }
+        }
+    }
     let shop = config.shop(github, Arc::clone(&stop), variable)?;
     fs::create_dir_all(&config.folder)?;
     let engine = Engine::new(Ledger::open(ledger)?, github, shop, config.settings()?);

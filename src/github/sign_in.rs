@@ -30,7 +30,7 @@ impl Purpose {
     fn permissions(self) -> Value {
         match self {
             Self::Read => {
-                json!({ "contents": "read", "issues": "read", "pull_requests": "read", "checks": "read", "actions": "read" })
+                json!({ "contents": "read", "issues": "read", "pull_requests": "read", "checks": "read", "statuses": "read", "actions": "read" })
             }
             Self::Push => json!({ "contents": "write" }),
             Self::Talk => json!({ "issues": "write", "pull_requests": "write", "contents": "read" }),
@@ -73,6 +73,13 @@ impl App {
         app["client_id"] == self.id || app["id"].as_u64().is_some_and(|id| id.to_string() == self.id)
     }
 
+    /// The number that GitHub's rules know us by.
+    pub(super) fn number(&self, http: &Http) -> Result<u64, Trouble> {
+        let app = http.get(&self.identity()?, "/app")?;
+        let missing = || trouble(Ours::Credential, "GitHub did not say which app this is".into());
+        app["id"].as_u64().ok_or_else(missing)
+    }
+
     fn token(&self, http: &Http, repo: &str, purpose: Purpose) -> Result<String, Trouble> {
         let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = (repo.to_owned(), purpose);
@@ -84,11 +91,11 @@ impl App {
         let app = self.identity()?;
         let place = http.get(&app, &format!("/repos/{repo}/installation"))?;
         let name = repo.split('/').next_back().unwrap_or_default();
-        let mut wanted = json!({ "repositories": [name], "permissions": purpose.permissions() });
-        // One question may be about an issue here and its change there.
-        if purpose == Purpose::Read {
-            wanted["repositories"].take();
-        }
+        let wanted = match purpose {
+            // One question may be about an issue here and its change there.
+            Purpose::Read => json!({ "permissions": purpose.permissions() }),
+            _ => json!({ "repositories": [name], "permissions": purpose.permissions() }),
+        };
         let made = http.post(
             &app,
             &format!("/app/installations/{}/access_tokens", place["id"]),

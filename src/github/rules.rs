@@ -1,0 +1,85 @@
+//! Whether GitHub's own rules hold back a change that Praxis asks it to merge.
+//! Praxis could have a fault too, so it may only ask where GitHub checks as well.
+
+use serde_json::Value;
+
+use super::{Github, SignIn, VERDICT, sign_in::Purpose};
+use crate::engine::Trouble;
+
+/// What a branch requires before a merge.
+struct Rules {
+    /// Each required check, and the app it has to come from, if that is set.
+    checks: Vec<(String, Option<u64>)>,
+    /// A required workflow is a check too.
+    workflows: bool,
+    queue: bool,
+}
+
+impl Github {
+    /// The branch that changes go into. Asking for it also shows that we can see the repository.
+    pub fn default_branch(&self, repo: &str) -> Result<String, Trouble> {
+        let about = self
+            .http
+            .get(&self.token(repo, Purpose::Read)?, &format!("/repos/{repo}"))?;
+        Ok(about["default_branch"].as_str().unwrap_or("main").to_owned())
+    }
+
+    /// What has to change on GitHub before Praxis may merge here. Nothing means it may.
+    pub fn unsafe_to_land(&self, repo: &str, reviewed: bool) -> Result<Vec<String>, Trouble> {
+        let token = self.token(repo, Purpose::Read)?;
+        let branch = &self.default_branch(repo)?;
+        // Rulesets are in one place and the older branch protection in another.
+        let rules = self
+            .http
+            .get(&token, &format!("/repos/{repo}/rules/branches/{branch}?per_page=100"))?;
+        let older = self.http.get(&token, &format!("/repos/{repo}/branches/{branch}"))?;
+        let rules = Rules::read(&rules, &older);
+
+        let mut problems = vec![];
+        if !rules.workflows && !rules.checks.iter().any(|(name, _)| name != VERDICT) {
+            problems.push(format!(
+                "GitHub requires no check of your own on {branch}. Require at least one"
+            ));
+        }
+        let app = match &self.sign_in {
+            SignIn::App(app) => Some(app.number(&self.http)?),
+            SignIn::Token(_) => None,
+        };
+        let ours = |(name, from): &(String, Option<u64>)| name == VERDICT && from.is_some() && *from == app;
+        if reviewed && !rules.checks.iter().any(ours) {
+            problems.push(format!(
+                "GitHub does not require the check \"{VERDICT}\" on {branch} from your Praxis app only. Add it to the rules, with the app as its source"
+            ));
+        }
+        if rules.queue {
+            problems.push(format!(
+                "{branch} has a merge queue, which Praxis can't use yet. Use level = \"propose\" there"
+            ));
+        }
+        Ok(problems)
+    }
+}
+
+impl Rules {
+    fn read(rules: &Value, older: &Value) -> Self {
+        let rules = rules.as_array().map(Vec::as_slice).unwrap_or_default();
+        let has = |kind: &str| rules.iter().any(|rule| rule["type"] == kind);
+        let newer = rules.iter().filter(|rule| rule["type"] == "required_status_checks");
+        let newer = newer.map(|rule| (&rule["parameters"]["required_status_checks"], "integration_id"));
+        let older = (&older["protection"]["required_status_checks"]["checks"], "app_id");
+        let mut checks = vec![];
+        for (list, app) in newer.chain([older]) {
+            for check in list.as_array().map(Vec::as_slice).unwrap_or_default() {
+                checks.push((
+                    check["context"].as_str().unwrap_or_default().to_owned(),
+                    check[app].as_u64(),
+                ));
+            }
+        }
+        Self {
+            checks,
+            workflows: has("workflows"),
+            queue: has("merge_queue"),
+        }
+    }
+}

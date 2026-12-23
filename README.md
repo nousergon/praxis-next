@@ -26,6 +26,7 @@ You get a branch that passed your check, with the review printed above it, or th
 | Command         | What it does                                                                    |
 | --------------- | ------------------------------------------------------------------------------- |
 | `praxis try`    | Work on one issue from a file, without GitHub                                   |
+| `praxis doctor` | Check that everything is there and safe, and say how to fix what isn't |
 | `praxis scan`   | List the labelled issues, and what is wrong with those that can't be worked on  |
 | `praxis run`    | Work on labelled issues until stopped                                           |
 | `praxis metrics` | Show what was done, how well and at what cost. `--json` is for other programs |
