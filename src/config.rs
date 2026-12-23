@@ -80,6 +80,8 @@ struct GithubSettings {
     key_file: Option<PathBuf>,
     /// The variable that holds a token, if there is no app.
     token_env: Option<String>,
+    /// A repository whose issues may ask for a change in any other, with a line like `Repo: owner/name`.
+    tracker: Option<String>,
     /// Accounts whose label counts although they have no access of their own, such as `name[bot]`.
     trusted: Vec<String>,
 }
@@ -215,7 +217,8 @@ impl Config {
         Ok(Github::new(
             "https://api.github.com",
             sign_in,
-            self.repo.iter().map(|repo| repo.name.clone()).collect(),
+            &self.repo.iter().map(|repo| repo.name.clone()).collect::<Vec<_>>(),
+            settings.tracker.as_deref(),
             self.ready_label.clone(),
             settings.trusted.clone(),
             self.folder.clone(),

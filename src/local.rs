@@ -67,7 +67,7 @@ impl Hub for &Local {
         Ok(self.head())
     }
     fn push(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
-        Repo::open(&self.folder, id.repo())?.push(&self.remote(id.repo())?, id.number(), head)?;
+        Repo::open(&self.folder, id.repo())?.push(&self.remote(id.repo())?, &id.key(), head)?;
         *self.head.lock().unwrap_or_else(PoisonError::into_inner) = Some(head.to_owned());
         Ok(())
     }

@@ -14,6 +14,7 @@ use std::{
 use praxis_core::{Draft, ItemId, Ours};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tracing::warn;
 
 pub use self::sign_in::{App, SignIn};
 use self::{
@@ -58,11 +59,11 @@ query($owner: String!, $name: String!, $label: String!, $after: String) {
 }";
 
 const ITEM: &str = "
-query($owner: String!, $name: String!, $number: Int!, $branch: String!, $ref: String!) {
+query($owner: String!, $name: String!, $trackerOwner: String!, $tracker: String!, $number: Int!, $branch: String!, $ref: String!) {
+  tracker: repository(owner: $trackerOwner, name: $tracker) { issue(number: $number) { ...issue } }
   repository(owner: $owner, name: $name) {
     squashMergeAllowed mergeCommitAllowed
     defaultBranchRef { name }
-    issue(number: $number) { ...issue }
     ref(qualifiedName: $ref) { target { oid } }
     pullRequests(headRefName: $branch, last: 20) { nodes {
       id number state headRefOid closedAt isCrossRepository
@@ -93,6 +94,8 @@ pub struct Github {
     http: Http,
     sign_in: SignIn,
     repos: Vec<String>,
+    /// A repository whose issues may ask for a change in any of `repos`.
+    tracker: Option<String>,
     ready_label: String,
     /// Accounts whose label counts although GitHub gives them no access of their own, such as bots.
     trusted: Vec<String>,
@@ -106,7 +109,8 @@ impl Github {
     pub fn new(
         api: &str,
         sign_in: SignIn,
-        repos: Vec<String>,
+        repos: &[String],
+        tracker: Option<&str>,
         ready_label: String,
         trusted: Vec<String>,
         folder: PathBuf,
@@ -114,7 +118,8 @@ impl Github {
         Self {
             http: Http::new(api),
             sign_in,
-            repos,
+            repos: repos.iter().map(|repo| repo.to_lowercase()).collect(),
+            tracker: tracker.map(str::to_lowercase),
             ready_label,
             trusted,
             folder,
@@ -129,19 +134,34 @@ impl Github {
     /// Everything about an item, in one question.
     fn look(&self, id: &ItemId) -> Result<Repository, Trouble> {
         let (owner, name) = id.repo().split_once('/').unwrap_or_default();
-        let branch = git::branch(id.number());
+        let (tracker_owner, tracker) = id.tracker().split_once('/').unwrap_or_default();
+        let branch = git::branch(&id.key());
         let variables = json!({
-            "owner": owner, "name": name, "number": id.number(),
-            "ref": format!("refs/heads/{branch}"), "branch": branch,
+            "owner": owner, "name": name, "trackerOwner": tracker_owner, "tracker": tracker,
+            "number": id.number(), "ref": format!("refs/heads/{branch}"), "branch": branch,
         });
-        self.ask(id.repo(), Purpose::Read, &format!("{ITEM}{ISSUE}"), &variables)
+        self.ask(id.repo(), &format!("{ITEM}{ISSUE}"), &variables)
     }
 
-    fn ask(&self, repo: &str, purpose: Purpose, query: &str, variables: &Value) -> Result<Repository, Trouble> {
-        let data = self.http.graphql(&self.token(repo, purpose)?, query, variables)?;
-        let answer: Option<Repository> = serde_json::from_value(data["repository"].clone())
-            .map_err(|error| trouble(Ours::Unreachable, format!("GitHub's answer makes no sense: {error}")))?;
-        answer.ok_or_else(|| trouble(Ours::Refused, format!("GitHub knows no repository {repo}")))
+    fn ask(&self, repo: &str, query: &str, variables: &Value) -> Result<Repository, Trouble> {
+        let mut data = self.http.graphql(&self.token(repo, Purpose::Read)?, query, variables)?;
+        // The issue may come from another repository than the rest.
+        if let Some(issue) = data.pointer_mut("/tracker/issue").map(Value::take) {
+            data["repository"]["issue"] = issue;
+        }
+        serde_json::from_value(data["repository"].take())
+            .map_err(|error| trouble(Ours::Unreachable, format!("GitHub's answer makes no sense: {error}")))
+    }
+
+    /// An issue asks for a change in its own repository. In the shared tracker, a line like `Repo: owner/name` says where.
+    fn id(&self, tracker: &str, issue: &IssueNode) -> Option<ItemId> {
+        let named = issue.body.lines().find_map(|line| line.trim().strip_prefix("Repo:"));
+        let repo = match named.filter(|_| self.tracker.as_deref() == Some(tracker)) {
+            Some(name) => name.trim().trim_matches('`').to_lowercase(),
+            None => tracker.to_owned(),
+        };
+        let id = format!("{tracker}#{}:{repo}", issue.number);
+        self.repos.contains(&repo).then(|| id.parse().ok()).flatten()
     }
 
     /// The pull request for this round of work. One that ended before the label was put on belongs to the last round.
@@ -234,19 +254,20 @@ impl Github {
 impl Hub for &Github {
     fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
         let mut ready = vec![];
-        for repo in &self.repos {
-            let (owner, name) = repo.split_once('/').unwrap_or_default();
+        let elsewhere = self.tracker.iter().filter(|tracker| !self.repos.contains(tracker));
+        for tracker in self.repos.iter().chain(elsewhere) {
+            let (owner, name) = tracker.split_once('/').unwrap_or_default();
             let mut after = None;
             loop {
                 let variables = json!({ "owner": owner, "name": name, "label": self.ready_label, "after": after });
-                let at = self.ask(repo, Purpose::Read, &format!("{READY}{ISSUE}"), &variables)?;
-                let Some(issues) = at.issues else { break };
+                let Some(issues) = self.ask(tracker, &format!("{READY}{ISSUE}"), &variables)?.issues else {
+                    break;
+                };
                 for issue in issues.nodes {
-                    let id = format!("{repo}#{}", issue.number).parse();
-                    ready.push((
-                        id.map_err(|_| trouble(Ours::Refused, format!("{repo} is no name")))?,
-                        issue,
-                    ));
+                    match self.id(tracker, &issue) {
+                        Some(id) => ready.push((id, self.describe(issue, None))),
+                        None => warn!(tracker, issue = issue.number, "names no repository in the settings"),
+                    }
                 }
                 after = issues.page_info.end_cursor;
                 if !issues.page_info.has_next_page {
@@ -254,10 +275,7 @@ impl Hub for &Github {
                 }
             }
         }
-        Ok(ready
-            .into_iter()
-            .map(|(id, issue)| (id, self.describe(issue, None)))
-            .collect())
+        Ok(ready)
     }
 
     fn issue(&self, id: &ItemId) -> Result<Issue, Trouble> {
@@ -266,7 +284,7 @@ impl Hub for &Github {
         let Some(issue) = issue else {
             return Ok(Issue::default());
         };
-        let problem = self.problem(id.repo(), &issue)?;
+        let problem = self.problem(id.tracker(), &issue)?;
         Ok(self.describe(issue, problem))
     }
 
@@ -280,7 +298,7 @@ impl Hub for &Github {
             token: Some(self.token(id.repo(), Purpose::Push)?),
             ..address(id.repo())
         };
-        repo.push(&remote, id.number(), head)
+        repo.push(&remote, &id.key(), head)
     }
 
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble> {
@@ -303,7 +321,7 @@ impl Hub for &Github {
 
     fn open_pull(&self, id: &ItemId, title: &str, text: &str) -> Result<(), Trouble> {
         let base = self.look(id)?.default_branch_ref.map(|branch| branch.name);
-        let pull = json!({ "title": title, "body": text, "head": git::branch(id.number()), "base": base });
+        let pull = json!({ "title": title, "body": text, "head": git::branch(&id.key()), "base": base });
         let token = self.token(id.repo(), Purpose::Talk)?;
         self.http
             .post(&token, &format!("/repos/{}/pulls", id.repo()), &pull)
@@ -411,11 +429,11 @@ impl Hub for &Github {
     }
 
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble> {
-        let token = self.token(id.repo(), Purpose::Read)?;
+        let token = self.token(id.tracker(), Purpose::Read)?;
         for page in 1.. {
             let path = format!(
                 "/repos/{}/issues/{}/comments?per_page=100&page={page}",
-                id.repo(),
+                id.tracker(),
                 id.number()
             );
             let answer = self.http.get(&token, &path)?;
@@ -435,8 +453,8 @@ impl Hub for &Github {
     }
 
     fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble> {
-        let token = self.token(id.repo(), Purpose::Talk)?;
-        let path = format!("/repos/{}/issues/{}/comments", id.repo(), id.number());
+        let token = self.token(id.tracker(), Purpose::Talk)?;
+        let path = format!("/repos/{}/issues/{}/comments", id.tracker(), id.number());
         let body = format!("{text}\n\n{}", hidden(mark));
         self.http.post(&token, &path, &json!({ "body": body })).map(drop)
     }
@@ -596,7 +614,8 @@ mod tests {
         let github = &Github::new(
             api,
             sign_in,
-            vec![repo.clone()],
+            &[repo.clone()],
+            None,
             "ready".into(),
             vec![],
             "unused".into(),

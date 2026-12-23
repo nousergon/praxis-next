@@ -60,8 +60,8 @@ impl Repo {
     }
 
     /// Pushes exactly this commit. It never overwrites what someone else pushed.
-    pub fn push(&self, remote: &Remote, number: u64, commit: &str) -> Result<(), Trouble> {
-        let target = format!("{commit}:refs/heads/{}", branch(number));
+    pub fn push(&self, remote: &Remote, key: &str, commit: &str) -> Result<(), Trouble> {
+        let target = format!("{commit}:refs/heads/{}", branch(key));
         let mut command = self.command(["push", "--quiet", &remote.url, &target]);
         sign_in(&mut command, remote);
         output(command).map(drop).map_err(|error| Trouble {
@@ -73,9 +73,9 @@ impl Repo {
     /// Where the next draft of an issue starts: the last draft with the newest
     /// code merged in. If the two conflict, the new code wins and the draft is
     /// written again on top, so the branch only ever moves forward.
-    pub fn start(&self, number: u64, default: &str) -> Result<String, Trouble> {
-        let pushed = self.find(&format!("refs/praxis/pushed/{number}"))?;
-        let ours = self.find(&draft_ref(number))?;
+    pub fn start(&self, key: &str, default: &str) -> Result<String, Trouble> {
+        let pushed = self.find(&format!("refs/praxis/pushed/{key}"))?;
+        let ours = self.find(&draft_ref(key))?;
         let last = match (pushed, ours) {
             (Some(pushed), Some(ours)) if self.contains(&ours, &pushed)? => Some(ours),
             (Some(pushed), _) => Some(pushed),
@@ -111,8 +111,8 @@ impl Repo {
     }
 
     /// Commits what a folder holds now, on top of `parent`. `None` if nothing changed.
-    pub fn commit(&self, number: u64, parent: &str, from: &Path, message: &str) -> Result<Option<String>, Trouble> {
-        let index = self.dir.join(format!("index-{number}"));
+    pub fn commit(&self, key: &str, parent: &str, from: &Path, message: &str) -> Result<Option<String>, Trouble> {
+        let index = self.dir.join(format!("index-{}", key.replace('/', "-")));
         let at = |args: &[&str]| {
             let mut command = self.command(args.iter().copied());
             command.env("GIT_INDEX_FILE", &index).env("GIT_WORK_TREE", from);
@@ -127,7 +127,7 @@ impl Repo {
             return Ok(None);
         }
         let head = self.git(["commit-tree", &tree, "-p", parent, "-m", message])?;
-        self.git(["update-ref", &draft_ref(number), &head])?;
+        self.git(["update-ref", &draft_ref(key), &head])?;
         Ok(Some(head))
     }
 
@@ -201,12 +201,12 @@ impl Repo {
 }
 
 /// The branch for an issue's pull request.
-pub fn branch(number: u64) -> String {
-    format!("praxis/{number}")
+pub fn branch(key: &str) -> String {
+    format!("praxis/{key}")
 }
 
-fn draft_ref(number: u64) -> String {
-    format!("refs/praxis/draft/{number}")
+fn draft_ref(key: &str) -> String {
+    format!("refs/praxis/draft/{key}")
 }
 
 /// Git with none of the machine's settings, so it does the same everywhere.

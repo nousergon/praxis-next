@@ -51,7 +51,8 @@ impl Setup {
         let github = Github::new(
             &format!("http://{}", server.server_addr()),
             sign_in,
-            vec!["o/r".into()],
+            &["o/r".into(), "o/other".into()],
+            Some("o/r"),
             "ready".into(),
             vec!["sorter[bot]".into()],
             folder.path().into(),
@@ -73,10 +74,13 @@ impl Setup {
                 "POST /graphql" => {
                     let repository = json!({
                         "squashMergeAllowed": true, "mergeCommitAllowed": true,
-                        "defaultBranchRef": { "name": "main" }, "issue": issue, "ref": null,
+                        "defaultBranchRef": { "name": "main" }, "ref": null,
                         "pullRequests": { "nodes": pulls },
                     });
-                    (200, json!({ "data": { "repository": repository } }))
+                    (
+                        200,
+                        json!({ "data": { "tracker": { "issue": issue }, "repository": repository } }),
+                    )
                 }
                 "GET /repos/o/r/collaborators/owner/permission" => (200, json!({ "permission": "admin" })),
                 _ => (200, json!({ "permission": "read" })),
@@ -258,6 +262,11 @@ fn trouble_that_is_blamed_on_the_wrong_thing() {
         ),
         (
             200,
+            json!({ "errors": [{ "type": "NOT_FOUND", "path": ["tracker"], "message": "no" }] }),
+            Ours::Refused,
+        ),
+        (
+            200,
             json!({ "errors": [{ "type": "NOT_FOUND", "path": ["repository"], "message": "no" }] }),
             Ours::Refused,
         ),
@@ -282,10 +291,10 @@ fn a_deleted_issue_that_stops_everything() {
     let setup = Setup::new(
         SignIn::Token("t".into()),
         Box::new(|_, _| {
-            let error = json!([{ "type": "NOT_FOUND", "path": ["repository", "issue"], "message": "no" }]);
+            let error = json!([{ "type": "NOT_FOUND", "path": ["tracker", "issue"], "message": "no" }]);
             (
                 200,
-                json!({ "data": { "repository": { "issue": null } }, "errors": error }),
+                json!({ "data": { "tracker": { "issue": null }, "repository": {} }, "errors": error }),
             )
         }),
     );
@@ -330,4 +339,28 @@ fn a_verdict_that_someone_else_can_write_or_a_token_that_can_do_too_much() {
         tokens[1],
         json!({ "repositories": ["r"], "permissions": { "checks": "write" } })
     );
+}
+
+#[test]
+fn an_issue_that_changes_the_wrong_repository() {
+    let from = |body: &'static str| {
+        let setup = Setup::new(
+            SignIn::Token("t".into()),
+            Box::new(move |_, asked| {
+                let mut nodes = vec![];
+                if asked["variables"]["name"] == "r" {
+                    let mut issue = issue(user("owner"), json!([]), &[]);
+                    issue["body"] = body.into();
+                    nodes.push(issue);
+                }
+                let issues = json!({ "nodes": nodes, "pageInfo": { "hasNextPage": false, "endCursor": null } });
+                (200, json!({ "data": { "repository": { "issues": issues } } }))
+            }),
+        );
+        let ready = (&setup.github).ready().unwrap();
+        ready.into_iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(from("Fix it"), ["o/r#7"]);
+    assert_eq!(from("Repo: O/Other\n\nFix it"), ["o/r#7:o/other"]);
+    assert!(from("Repo: o/unknown").is_empty());
 }

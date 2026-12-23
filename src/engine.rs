@@ -637,7 +637,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 fn introduce(id: &ItemId, item: &Item) -> String {
     let writer = item.writer.as_deref().unwrap_or("an agent");
     format!(
-        "Closes #{}\n\nWritten by {writer}, through Praxis. The review is on the commit.",
+        "Closes {}#{}\n\nWritten by {writer}, through Praxis. The review is on the commit.",
+        id.tracker(),
         id.number()
     )
 }

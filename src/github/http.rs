@@ -61,9 +61,10 @@ impl Http {
         let mut answer = self.post(token, "/graphql", &json!({ "query": query, "variables": variables }))?;
         // It answers part of a question and lists what it couldn't. A missing issue is one of those.
         let errors = answer["errors"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let real = errors
-            .iter()
-            .find(|error| error["type"] != "NOT_FOUND" || error["path"] == json!(["repository"]));
+        let real = errors.iter().find(|error| {
+            let deep = error["path"].as_array().is_some_and(|path| path.len() > 1);
+            error["type"] != "NOT_FOUND" || !deep
+        });
         if let Some(error) = real {
             let what = match error["type"].as_str() {
                 Some("RATE_LIMITED") => Ours::Unreachable,

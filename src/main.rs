@@ -129,7 +129,7 @@ fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Err
     }
     println!(
         "The change is on the branch {} in {}.",
-        branch(id.number()),
+        branch(&id.key()),
         code.display()
     );
     Ok(())

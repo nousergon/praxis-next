@@ -4,11 +4,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Action, Event, Fault, MergedBy, Ours, Unreviewed};
 
-/// One issue in one repository, written `owner/name#12`.
+/// One issue, written `owner/name#12`. If it asks for a change in another
+/// repository than its own, that one follows: `owner/name#12:owner/other`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId {
-    repo: String,
+    tracker: String,
     number: u64,
+    repo: String,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -16,12 +18,26 @@ pub struct ItemId {
 pub struct NotAnItemId(String);
 
 impl ItemId {
+    /// The repository that changes.
     pub fn repo(&self) -> &str {
         &self.repo
     }
 
+    /// The repository that holds the issue.
+    pub fn tracker(&self) -> &str {
+        &self.tracker
+    }
+
     pub fn number(&self) -> u64 {
         self.number
+    }
+
+    /// A short name for branches and folders, never the same for two issues that change one repository.
+    pub fn key(&self) -> String {
+        if self.tracker == self.repo {
+            return self.number.to_string();
+        }
+        format!("{}/{}", self.tracker, self.number)
     }
 }
 
@@ -30,30 +46,41 @@ impl FromStr for ItemId {
 
     fn from_str(text: &str) -> Result<Self, NotAnItemId> {
         let bad = || NotAnItemId(text.to_owned());
-        let (repo, number) = text.split_once('#').ok_or_else(bad)?;
-        let (owner, name) = repo.split_once('/').ok_or_else(bad)?;
-        let plain = |part: &str| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        };
+        let (tracker, rest) = text.split_once('#').ok_or_else(bad)?;
+        let (number, repo) = rest.split_once(':').unwrap_or((rest, tracker));
         let canonical =
             number.starts_with(|c: char| matches!(c, '1'..='9')) && number.chars().all(|c| c.is_ascii_digit());
-        if !plain(owner) || !plain(name) || !canonical {
+        if !is_repo(tracker) || !is_repo(repo) || !canonical {
             return Err(bad());
         }
         // GitHub ignores case in names, so two spellings must not become two items.
         Ok(Self {
-            repo: repo.to_ascii_lowercase(),
+            tracker: tracker.to_ascii_lowercase(),
             number: number.parse().map_err(|_| bad())?,
+            repo: repo.to_ascii_lowercase(),
         })
     }
 }
 
+/// Whether a text is `owner/name`. The parts become folders, so `..` is no name.
+fn is_repo(text: &str) -> bool {
+    let plain = |part: &str| {
+        part.chars().any(|c| c != '.')
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    text.split_once('/')
+        .is_some_and(|(owner, name)| plain(owner) && plain(name))
+}
+
 impl fmt::Display for ItemId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}#{}", self.repo, self.number)
+        write!(f, "{}#{}", self.tracker, self.number)?;
+        if self.repo == self.tracker {
+            return Ok(());
+        }
+        write!(f, ":{}", self.repo)
     }
 }
 
@@ -483,5 +510,16 @@ mod tests {
                 item = Some(next);
             }
         }
+    }
+
+    #[test]
+    fn two_issues_that_share_a_branch() {
+        let id = |text: &str| text.parse::<ItemId>().unwrap();
+        let (own, other) = (id("o/r#7"), id("o/tracker#7:O/R"));
+        assert_eq!((own.repo(), other.repo()), ("o/r", "o/r"));
+        assert_ne!(own.key(), other.key());
+        assert_eq!(other.to_string().parse(), Ok(other));
+        assert_eq!(id("o/r#7:o/r"), own);
+        assert!("o/r#7:../x".parse::<ItemId>().is_err());
     }
 }

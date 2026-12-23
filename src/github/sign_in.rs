@@ -84,7 +84,11 @@ impl App {
         let app = self.identity()?;
         let place = http.get(&app, &format!("/repos/{repo}/installation"))?;
         let name = repo.split('/').next_back().unwrap_or_default();
-        let wanted = json!({ "repositories": [name], "permissions": purpose.permissions() });
+        let mut wanted = json!({ "repositories": [name], "permissions": purpose.permissions() });
+        // One question may be about an issue here and its change there.
+        if purpose == Purpose::Read {
+            wanted["repositories"].take();
+        }
         let made = http.post(
             &app,
             &format!("/app/installations/{}/access_tokens", place["id"]),

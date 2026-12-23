@@ -96,7 +96,7 @@ impl<S: Source> Workshop for Shop<S> {
         let start = || -> Result<_, Failure> {
             let (repo, default) = self.update(id)?;
             self.prove_base(id, &repo, &default)?;
-            let base = repo.start(id.number(), &default)?;
+            let base = repo.start(&id.key(), &default)?;
             let room = Room::new(&self.dir, id, "write")?;
             repo.check_out(&base, &room.code)?;
             Ok((repo, default, base, room))
@@ -109,8 +109,8 @@ impl<S: Source> Workshop for Shop<S> {
         let prompt = writing(issue, findings);
         let (work, answer) = self.ask(Role::Writer, writer, &room, prompt);
         let result = answer.and_then(|_| {
-            let message = format!("{}\n\nFor #{}", issue.title, id.number());
-            match repo.commit(id.number(), &base, &room.code, &message)? {
+            let message = format!("{}\n\nFor {}#{}", issue.title, id.tracker(), id.number());
+            match repo.commit(&id.key(), &base, &room.code, &message)? {
                 Some(head) => Ok(repo.change(&default, head)?),
                 None => Err(Failure {
                     fault: Fault::Draft(Draft::Empty),
@@ -376,7 +376,7 @@ impl Room {
         let root = dir
             .join("rooms")
             .join(id.repo())
-            .join(format!("{}-{step}", id.number()));
+            .join(format!("{}-{step}", id.key().replace('/', "-")));
         // One may be left from before a crash.
         match fs::remove_dir_all(&root) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(no_room(error)),
