@@ -614,7 +614,7 @@ mod tests {
         let github = &Github::new(
             api,
             sign_in,
-            &[repo.clone()],
+            std::slice::from_ref(&repo),
             None,
             "ready".into(),
             vec![],
