@@ -21,7 +21,7 @@ use tracing::{field::debug, info, warn};
 
 use crate::{
     alert::Alerts,
-    ledger::{self, Ledger},
+    ledger::{self, Ledger, Waiting},
 };
 
 /// How long an agent that failed us rests at first, and how often an unmerged pull request is looked at.
@@ -151,6 +151,8 @@ pub enum ReviewBy {
 pub struct Settings {
     /// The repositories to change. An item of any other waits until its repository is back.
     pub repos: Vec<String>,
+    /// The most urgent first.
+    pub priority_labels: Vec<String>,
     /// Tried in order.
     pub writers: Vec<Agent>,
     pub reviewers: Vec<Agent>,
@@ -256,9 +258,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     fn work(&self, queue: &Queue, stop: &AtomicBool) -> Result<(), ledger::Error> {
         while !stop.load(Ordering::Relaxed) {
-            let mut unfinished = self.ledger().unfinished()?;
-            unfinished.retain(|id| self.settings.repos.iter().any(|repo| repo == id.repo()));
-            let Some(id) = queue.take(unfinished) else {
+            let unfinished = self.ledger().unfinished()?;
+            let Some(id) = queue.take(self.in_order(unfinished)) else {
                 queue.wait(stop, Duration::from_secs(1));
                 continue;
             };
@@ -267,6 +268,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             next?;
         }
         Ok(())
+    }
+
+    /// What has begun is finished first. Then the most urgent, then the oldest.
+    fn in_order(&self, mut items: Vec<Waiting>) -> Vec<ItemId> {
+        items.retain(|item| self.settings.repos.iter().any(|repo| repo == item.id.repo()));
+        let urgent = &self.settings.priority_labels;
+        items.sort_by_key(|item| {
+            let place = urgent.iter().position(|label| item.labels.contains(label));
+            (item.stage == Stage::Ready, place.unwrap_or(urgent.len()))
+        });
+        items.into_iter().map(|item| item.id).collect()
     }
 
     /// Takes in every issue that was labelled since the last look.

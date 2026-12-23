@@ -13,7 +13,7 @@ use praxis::{
     config::{Config, Level},
     engine::{Engine, Hub, Next},
     git::branch,
-    ledger::{Ledger, Reader},
+    ledger::{Ledger, Reader, Waiting},
     local::Local,
     metrics::Metrics,
     sandbox::Sandbox,
@@ -105,7 +105,7 @@ const STUCK: Duration = Duration::from_secs(10 * 60);
 
 fn status(ledger: &Path) -> Result<(), Box<dyn Error>> {
     let reader = Reader::open(ledger)?;
-    for id in reader.unfinished()? {
+    for Waiting { id, .. } in reader.unfinished()? {
         let Some(item) = reader.item(&id)? else { continue };
         let writer = item
             .writer

@@ -21,6 +21,14 @@ pub struct Entry {
     pub after: Item,
 }
 
+/// An item that is not finished, with the labels its issue had when it was taken.
+#[derive(Debug, Clone)]
+pub struct Waiting {
+    pub id: ItemId,
+    pub stage: Stage,
+    pub labels: Vec<String>,
+}
+
 /// Raised by one with every change to `ledger.sql`, together with the step that upgrades an older file.
 const FORMAT: i64 = 1;
 
@@ -88,25 +96,26 @@ impl Reader {
     }
 
     /// The items Praxis still has work on, oldest first.
-    pub fn unfinished(&self) -> Result<Vec<ItemId>, Error> {
+    pub fn unfinished(&self) -> Result<Vec<Waiting>, Error> {
         let mut latest = self.0.prepare_cached(
-            "SELECT item, to_stage FROM entry AS e
+            "SELECT item, to_stage, (
+                 SELECT event ->> 'labels' FROM entry
+                 WHERE item = e.item AND kind IN ('admitted', 'relabelled') ORDER BY seq DESC LIMIT 1
+             ) FROM entry AS e
              WHERE seq = (SELECT max(seq) FROM entry WHERE item = e.item)
              ORDER BY (SELECT min(id) FROM entry WHERE item = e.item)",
         )?;
-        let rows: Vec<(String, String)> = latest
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        let open = |name: &str| {
-            Stage::ALL
-                .iter()
-                .any(|stage| stage.name() == name && stage.unfinished())
-        };
-        Ok(rows
-            .iter()
-            .filter(|(_, stage)| open(stage))
-            .filter_map(|(item, _)| item.parse().ok())
-            .collect())
+        let mut rows = latest.query([])?;
+        let mut waiting = vec![];
+        while let Some(row) = rows.next()? {
+            let (item, stage, labels): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let stage = Stage::ALL.into_iter().find(|known| known.name() == stage);
+            if let (Ok(id), Some(stage)) = (item.parse(), stage.filter(|stage| stage.unfinished())) {
+                let labels = serde_json::from_str(&labels)?;
+                waiting.push(Waiting { id, stage, labels });
+            }
+        }
+        Ok(waiting)
     }
 
     /// What went wrong last, in words. They can hold what an outside program said, so they never go into the log.

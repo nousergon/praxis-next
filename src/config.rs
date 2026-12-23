@@ -58,6 +58,9 @@ pub struct Config {
     pub level: Level,
     #[serde(default = "ready")]
     ready_label: String,
+    /// Labels that put an issue ahead of others, the most urgent first.
+    #[serde(default)]
+    priority_labels: Vec<String>,
     /// Where Praxis keeps its ledger and its copies of the code.
     #[serde(default = "folder")]
     pub folder: PathBuf,
@@ -273,6 +276,7 @@ impl Config {
             names.iter().map(agent).collect::<Result<Vec<_>, Error>>()
         };
         Ok(Settings {
+            priority_labels: self.priority_labels.clone(),
             repos: self.repo.iter().map(|repo| repo.name.to_lowercase()).collect(),
             writers: agents(&self.roles.write)?,
             reviewers: agents(&self.roles.review)?,

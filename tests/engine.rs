@@ -30,6 +30,8 @@ struct State {
     issues: BTreeMap<ItemId, Issue>,
     branch: BTreeMap<ItemId, String>,
     pulls: BTreeMap<ItemId, Pull>,
+    /// Items whose pull request was opened, in order.
+    opened: Vec<ItemId>,
     verdicts: BTreeSet<String>,
     merging: BTreeSet<String>,
     comments: Vec<String>,
@@ -115,6 +117,7 @@ impl Hub for &World {
     }
     fn open_pull(&self, id: &ItemId, _: &str, _: &str) -> Result<(), Trouble> {
         self.change("open pull".into(), |s| {
+            s.opened.push(id.clone());
             let head = s.branch[id].clone();
             s.pulls.insert(
                 id.clone(),
@@ -227,6 +230,7 @@ fn settings() -> Settings {
     let agents = vec![agent("one", "red"), agent("two", "blue"), agent("three", "green")];
     Settings {
         repos: vec!["acme/app".into()],
+        priority_labels: vec!["P0".into(), "P1".into()],
         writers: agents[..2].to_vec(),
         reviewers: agents,
         review_by: ReviewBy::OtherFamily,
@@ -631,4 +635,41 @@ fn a_person_who_is_needed_hears_nothing_or_hears_it_all_the_time() {
         reader.join().unwrap()
     });
     assert_eq!(told, ["fault_credential two", "fault_agent_stopped one"]);
+}
+
+#[test]
+fn an_urgent_issue_waits_behind_the_others_or_begun_work_is_left_lying() {
+    let mut setup = Setup::new();
+    setup.settings.parallel = 1;
+    let issue = setup.world.state().issues.remove(&id()).unwrap();
+    let mut ledger = Ledger::open(&setup.dir.path().join("praxis.db")).unwrap();
+    for (number, label) in [(1, "none"), (2, "P1"), (3, "P0"), (4, "none")] {
+        let id: ItemId = format!("acme/app#{number}").parse().unwrap();
+        let labels = vec![label.to_owned()];
+        ledger
+            .record(
+                &id,
+                &Event::Admitted {
+                    label: "1".into(),
+                    labels,
+                },
+            )
+            .unwrap();
+        if number == 4 {
+            ledger.record(&id, &Event::Started { writer: "one".into() }).unwrap();
+        }
+        setup.world.state().issues.insert(id, issue.clone());
+    }
+    drop(ledger);
+    let (engine, stop) = (setup.engine(), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| engine.run(&stop));
+        while !run.is_finished() && setup.world.state().opened.len() < 4 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::Relaxed);
+        run.join().unwrap().unwrap();
+    });
+    let opened: Vec<_> = setup.world.state().opened.iter().map(ItemId::number).collect();
+    assert_eq!(opened, [4, 3, 2, 1]);
 }
