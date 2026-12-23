@@ -4,7 +4,6 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
-    time::Duration,
 };
 
 use clap::{Parser, Subcommand};
@@ -114,7 +113,8 @@ fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Err
     let local = &Local::new(code.canonicalize()?, folder.clone(), &text);
     let mut shop = config.shop(local, Arc::clone(&stop), variable)?;
     shop.dir.clone_from(&folder);
-    let mut ledger = Ledger::open(&folder.join("ledger.db"))?;
+    let records = folder.join("ledger.db");
+    let mut ledger = Ledger::open(&records)?;
     let id = config.first(1)?;
     let label = local.issue.label.clone().unwrap_or_default();
     ledger.record(&id, &Event::Admitted { label, labels: vec![] })?;
@@ -122,10 +122,16 @@ fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Err
     loop {
         match engine.step(&id)? {
             Next::Again => {}
-            Next::Finished => return Err("it stopped, for the reason above".into()),
-            Next::Later if engine.waits_to_land(&id)? => break,
-            Next::Later => std::thread::sleep(Duration::from_secs(5)),
+            Next::Finished => break,
+            // Whoever tries it is watching: end now, instead of waiting for an agent to recover.
+            Next::Later => break,
         }
+    }
+    if !engine.waits_to_land(&id)? {
+        if let Some(why) = Reader::open(&records)?.last_failure(&id)? {
+            println!("{why}");
+        }
+        return Err("there is no finished change".into());
     }
     println!(
         "The change is on the branch {} in {}.",

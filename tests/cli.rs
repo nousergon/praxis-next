@@ -1,6 +1,10 @@
 //! The program as a person runs it.
 
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
 
 use tempfile::TempDir;
 
@@ -10,8 +14,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.unwrap().stdout).unwrap()
 }
 
-#[test]
-fn a_new_user_whose_first_try_shows_nothing() {
+/// Runs `praxis try` on a small repository, with a made-up agent that does as told.
+fn attempt(agent: &str) -> (TempDir, Output) {
     let dir = TempDir::new().unwrap();
     let code = dir.path().join("code");
     fs::create_dir(&code).unwrap();
@@ -39,7 +43,7 @@ fn a_new_user_whose_first_try_shows_nothing() {
         tools = [{:?}]
         "#,
         dir.path().join("data"),
-        tools.join("fake.sh"),
+        tools.join(agent),
         tools,
     );
     fs::write(dir.path().join("praxis.toml"), settings).unwrap();
@@ -56,6 +60,12 @@ fn a_new_user_whose_first_try_shows_nothing() {
         .env("SAY", r#"{\"verdict\":\"pass\"}"#)
         .output()
         .unwrap();
+    (dir, output)
+}
+
+#[test]
+fn a_new_user_whose_first_try_shows_nothing() {
+    let (dir, output) = attempt("fake.sh");
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -64,5 +74,13 @@ fn a_new_user_whose_first_try_shows_nothing() {
     );
     assert!(said.contains("Reviewed and passed by fake"), "{said}");
     assert!(said.contains("on the branch praxis/1"), "{said}");
-    assert_eq!(git(&code, &["show", "praxis/1:a.txt"]), "a\nmore\n");
+    assert_eq!(git(&dir.path().join("code"), &["show", "praxis/1:a.txt"]), "a\nmore\n");
+}
+
+#[test]
+fn a_try_that_waits_for_ever_for_a_broken_agent() {
+    let (_dir, output) = attempt("missing.sh");
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("sandbox could not start"), "{said}");
 }

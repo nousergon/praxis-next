@@ -17,7 +17,7 @@ use praxis_core::{
     Verdict, Work,
 };
 use serde::Deserialize;
-use tracing::{info, warn};
+use tracing::{field::debug, info, warn};
 
 use crate::ledger::{self, Ledger};
 
@@ -623,8 +623,13 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     fn record(&self, id: &ItemId, event: &Event) -> Result<Item, ledger::Error> {
         let item = self.ledger().record(id, event)?;
         // What agents and other services said stays in the ledger. Logs get copied to more places.
-        let kind = serde_json::to_value(event).map(|event| event["kind"].clone());
-        info!(item = %id, stage = item.stage.name(), kind = %kind.unwrap_or_default(), "recorded");
+        let kind = serde_json::to_value(event).unwrap_or_default();
+        let fault = if let Event::Failed { fault, .. } = event {
+            Some(debug(fault))
+        } else {
+            None
+        };
+        info!(item = %id, stage = item.stage.name(), kind = kind["kind"].as_str(), fault, "recorded");
         Ok(item)
     }
 

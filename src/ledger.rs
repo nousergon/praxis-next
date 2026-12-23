@@ -9,7 +9,7 @@ use std::{
 };
 
 use praxis_core::{Event, Illegal, Item, ItemId, Stage};
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
 /// Raised by one with every change to `ledger.sql`, together with the step that upgrades an older file.
 const FORMAT: i64 = 1;
@@ -85,6 +85,16 @@ impl Reader {
             .filter(|(_, stage)| open(stage))
             .filter_map(|(item, _)| item.parse().ok())
             .collect())
+    }
+
+    /// What went wrong last, in words. They can hold what an outside program said, so they never go into the log.
+    pub fn last_failure(&self, id: &ItemId) -> Result<Option<String>, Error> {
+        let failure = self.0.query_row(
+            "SELECT event ->> 'detail' FROM entry WHERE item = ?1 AND kind = 'failed' ORDER BY seq DESC LIMIT 1",
+            [id.to_string()],
+            |row| row.get(0),
+        );
+        Ok(failure.optional()?)
     }
 
     /// What an agent used lately: millionths of a dollar, and tokens. It counts only what the agent reported.
