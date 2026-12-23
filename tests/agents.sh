@@ -26,6 +26,8 @@ env = ["ANTHROPIC_API_KEY"]
 write = ["$agent"]
 review = ["$agent"]
 review_by = "any"
+[limits]
+write_minutes = 1
 END
     HOME=$work/home ANTHROPIC_API_KEY=made-up PATH=$work/agents/node_modules/.bin:$PATH \
         "$praxis" --config "$work/$agent.toml" try "$work/issue.md" --code "$work/code" > "$work/said" 2>&1 || true

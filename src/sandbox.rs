@@ -19,6 +19,13 @@ use crate::engine::Trouble;
 /// How much of a command's output is kept.
 const OUTPUT: usize = 4 << 20;
 
+/// The sandbox closes the service that macOS keeps its trusted certificates in. The same list is also a file.
+const CERTIFICATES: Option<(&str, &str)> = if cfg!(target_os = "macos") {
+    Some(("SSL_CERT_FILE", "/etc/ssl/cert.pem"))
+} else {
+    None
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Host {
     pub name: String,
@@ -74,8 +81,10 @@ impl Sandbox<'_> {
         command
             .current_dir(self.code)
             .env("HOME", self.home)
-            // The shared one is closed, so what an agent leaves there is its own.
+            // The shared one is closed, so what an agent leaves there is its own. Claude Code has another name for it.
             .env("TMPDIR", self.home)
+            .env("CLAUDE_CODE_TMPDIR", self.home)
+            .envs(CERTIFICATES)
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
