@@ -12,8 +12,8 @@ use std::{
 
 use praxis::{
     engine::{
-        Agent, Change, Engine, Failure, Hub, Issue, Next, Pull, PullState, ReviewBy, Session, Settings, Trouble,
-        Workshop,
+        Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Pull, PullState, ReviewBy, Session, Settings,
+        Trouble, Workshop,
     },
     ledger::Ledger,
 };
@@ -41,7 +41,7 @@ struct State {
     reviews: Vec<Result<Verdict, Failure>>,
     writes: Vec<Failure>,
     held: Vec<String>,
-    blocked: Vec<(Draft, String)>,
+    blocked: Vec<Blocked>,
     /// Crash at this call to the outside, before it or after it.
     fuse: Option<(u32, bool)>,
 }
@@ -139,7 +139,7 @@ impl Hub for &World {
             s.merging.insert(head.into());
         })
     }
-    fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<(Draft, String)>, Trouble> {
+    fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<Blocked>, Trouble> {
         Ok(self.call(|s| s.blocked.pop()))
     }
     fn has_comment(&self, _: &ItemId, mark: &str) -> Result<bool, Trouble> {
@@ -151,6 +151,9 @@ impl Hub for &World {
 }
 
 impl Workshop for &World {
+    fn catch_up(&self, _: &ItemId, head: &str) -> Result<String, Failure> {
+        Ok(self.call(|_| format!("{head}+")))
+    }
     fn held(&self, _: &ItemId, _: &str) -> Result<Vec<String>, Failure> {
         Ok(self.call(|s| s.held.clone()))
     }
@@ -478,7 +481,7 @@ fn many_items_at_once_get_mixed_up() {
 #[test]
 fn a_change_that_can_never_merge_waits_forever() {
     let setup = Setup::new();
-    setup.world.state().blocked = vec![(Draft::CheckFailed, "lint failed".into())];
+    setup.world.state().blocked = vec![Blocked::Draft(Draft::CheckFailed, "lint failed".into())];
     setup.drive();
     let state = setup.world.state();
     assert!(
@@ -546,4 +549,27 @@ fn an_item_of_a_former_repository_is_worked_on() {
         stop.store(true, Ordering::Relaxed);
         run.join().unwrap().unwrap();
     });
+}
+
+#[test]
+fn a_repository_that_wants_the_newest_code_waits_for_ever_or_pays_for_the_review_again() {
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![Blocked::Behind];
+    setup.drive();
+    let state = setup.world.state();
+    assert_eq!(
+        state.changes,
+        [
+            "push c1",
+            "open pull",
+            "verdict c1",
+            "merge c1",
+            "push c1+",
+            "verdict c1+",
+            "merge c1+"
+        ]
+    );
+    assert_eq!(state.asked.len(), 2, "{:?}", state.asked);
+    drop(state);
+    assert_eq!(setup.item().stage, Stage::Landed);
 }

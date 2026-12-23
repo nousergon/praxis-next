@@ -7,7 +7,7 @@ use std::{
 };
 
 use praxis::{
-    engine::{Hub, PullState},
+    engine::{Blocked, Hub, PullState},
     github::{App, Github, SignIn, VERDICT},
 };
 use praxis_core::{Draft, Issue, ItemId, Ours};
@@ -222,11 +222,11 @@ fn a_merge_of_something_other_than_the_checked_commit() {
 
 #[test]
 fn a_change_that_can_not_merge_looks_like_one_that_waits() {
-    let blocked = |mergeable: &str, required: bool| {
+    let blocked = |mergeable: &str, state: &str, required: bool| {
         let check = json!({ "name": "lint", "conclusion": "FAILURE", "databaseId": 3, "required": required });
         let checks = json!({ "contexts": { "nodes": [check] } });
         let commits = json!({ "nodes": [{ "commit": { "oid": "c9", "statusCheckRollup": checks } }] });
-        let node = json!({ "mergeable": mergeable, "commits": commits });
+        let node = json!({ "mergeable": mergeable, "mergeStateStatus": state, "commits": commits });
         let setup = Setup::new(
             SignIn::Token("t".into()),
             Box::new(move |what, body| match what {
@@ -240,11 +240,37 @@ fn a_change_that_can_not_merge_looks_like_one_that_waits() {
         );
         (&setup.github).blocked(&id(), "c9").unwrap()
     };
-    assert_eq!(blocked("CONFLICTING", false).unwrap().0, Draft::Conflict);
-    let (what, detail) = blocked("MERGEABLE", true).unwrap();
+    let Some(Blocked::Draft(what, _)) = blocked("CONFLICTING", "DIRTY", false) else {
+        panic!("a conflict was missed")
+    };
+    assert_eq!(what, Draft::Conflict);
+    let Some(Blocked::Draft(what, detail)) = blocked("MERGEABLE", "BEHIND", true) else {
+        panic!("a failed check was missed")
+    };
     assert_eq!(what, Draft::CheckFailed);
     assert!(detail.contains("lint") && detail.contains("unused import"), "{detail}");
-    assert_eq!(blocked("MERGEABLE", false), None);
+    assert_eq!(blocked("MERGEABLE", "BEHIND", false), Some(Blocked::Behind));
+    assert_eq!(blocked("MERGEABLE", "BLOCKED", false), None);
+}
+
+#[test]
+fn a_new_draft_that_merges_because_the_last_one_was_allowed_to() {
+    let setup = Setup::new(
+        SignIn::Token("t".into()),
+        Box::new(|_, body| {
+            if body["query"].as_str().unwrap().contains("disablePullRequestAutoMerge") {
+                return (502, json!({}));
+            }
+            let mut waiting = pull(9, "OPEN", None, false);
+            waiting["autoMergeRequest"] = json!({ "enabledAt": "2026-01-01T00:00:00Z" });
+            let pulls = json!({ "nodes": [waiting] });
+            (200, json!({ "data": { "repository": { "pullRequests": pulls } } }))
+        }),
+    );
+    // While GitHub would still merge whatever arrives, nothing is pushed.
+    let refused = (&setup.github).push(&id(), "c10").unwrap_err();
+    assert_eq!(refused.what, Ours::Unreachable);
+    assert!(refused.detail.contains("graphql"), "{}", refused.detail);
 }
 
 #[test]

@@ -84,16 +84,28 @@ impl Repo {
         let Some(last) = last else {
             return Ok(default.to_owned());
         };
-        if self.contains(&last, default)? {
-            return Ok(last);
+        match self.catch_up(key, &last, default)? {
+            Some(merged) => Ok(merged),
+            None => self.join(&format!("{default}^{{tree}}"), &last, default),
         }
-        let merged = self.command(["merge-tree", "--write-tree", "--name-only", &last, default]);
-        let tree = match output(merged) {
-            Ok(tree) => tree,
-            Err(_) => self.git(["rev-parse", &format!("{default}^{{tree}}")])?,
+    }
+
+    /// An issue's commit with the newest code merged in, or `None` if the two conflict.
+    pub fn catch_up(&self, key: &str, commit: &str, default: &str) -> Result<Option<String>, Trouble> {
+        if self.contains(commit, default)? {
+            return Ok(Some(commit.to_owned()));
+        }
+        let Ok(tree) = self.git(["merge-tree", "--write-tree", "--name-only", commit, default]) else {
+            return Ok(None);
         };
+        let merged = self.join(&tree, commit, default)?;
+        self.git(["update-ref", &draft_ref(key), &merged])?;
+        Ok(Some(merged))
+    }
+
+    fn join(&self, tree: &str, commit: &str, default: &str) -> Result<String, Trouble> {
         let message = "Merge the latest code";
-        self.git(["commit-tree", &tree, "-p", &last, "-p", default, "-m", message])
+        self.git(["commit-tree", tree, "-p", commit, "-p", default, "-m", message])
     }
 
     /// Fills an empty folder with one commit and some history. The folder

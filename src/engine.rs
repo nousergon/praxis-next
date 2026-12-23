@@ -94,7 +94,7 @@ pub trait Hub: Sync {
     fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
 
     /// What keeps this commit from ever merging, if anything does.
-    fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<(Draft, String)>, Trouble>;
+    fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble>;
 
     /// `mark` is hidden in the comment and finds it again.
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble>;
@@ -119,6 +119,8 @@ pub trait Workshop: Sync {
     fn write(&self, id: &ItemId, issue: &Issue, writer: &str, findings: Option<&str>) -> Session<Change>;
     fn check(&self, id: &ItemId, head: &str) -> Result<(), Failure>;
     fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str) -> Session<Verdict>;
+    /// The same change with the newest code merged into it.
+    fn catch_up(&self, id: &ItemId, head: &str) -> Result<String, Failure>;
     /// The files in a change that only a person may merge.
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure>;
 }
@@ -155,6 +157,14 @@ pub struct Settings {
     pub land: bool,
     /// Items worked on at the same time.
     pub parallel: usize,
+}
+
+/// Why GitHub will not merge a change, however long we wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blocked {
+    Draft(Draft, String),
+    /// It lacks the newest code, and the repository's rules ask for that.
+    Behind,
 }
 
 /// What to do with an item after a step.
@@ -418,11 +428,22 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         || self.hub.request_merge(id, head),
                     )?;
                 }
-                if let Some((what, detail)) = self.hub.blocked(id, head)? {
-                    let fault = Fault::Draft(what);
-                    return Err(Interrupted::Failed(Failure { fault, detail }, None));
+                match self.hub.blocked(id, head)? {
+                    Some(Blocked::Draft(what, detail)) => {
+                        let fault = Fault::Draft(what);
+                        Err(Interrupted::Failed(Failure { fault, detail }, None))
+                    }
+                    Some(Blocked::Behind) if self.settings.land && held.is_empty() => {
+                        let newer = self.workshop.catch_up(id, head);
+                        let newer = newer.map_err(|failure| Interrupted::Failed(failure, None))?;
+                        if newer == head {
+                            return Ok(Next::Later);
+                        }
+                        self.record(id, &Event::CaughtUp { head: newer })?;
+                        Ok(Next::Again)
+                    }
+                    _ => Ok(Next::Later),
                 }
-                Ok(Next::Later)
             }
             Stage::Landed | Stage::Stopped | Stage::Withdrawn => Ok(Next::Finished),
         }
@@ -471,6 +492,15 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     }
 
     fn review(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str) -> Result<Next, Interrupted> {
+        if let Some(review) = &item.review {
+            let head = head.to_owned();
+            let still = match review.clone() {
+                Review::By(by) => Event::Approved { head, by },
+                Review::Skipped(why) => Event::ReviewSkipped { head, why },
+            };
+            self.record(id, &still)?;
+            return Ok(Next::Again);
+        }
         if let Some(why) = self.skips_review(issue) {
             self.record(
                 id,

@@ -147,7 +147,7 @@ pub struct Item {
     pub findings: Option<String>,
     /// Reviewers that gave no usable verdict on `head`.
     pub no_verdict: Vec<String>,
-    /// How `head` got past review.
+    /// How `head` got past review, or the same change before the newest code was merged into it.
     pub review: Option<Review>,
     /// Something Praxis meant to do on GitHub and hasn't confirmed.
     pub pending: Option<Action>,
@@ -203,6 +203,11 @@ impl Item {
             (Stage::Drafting, Event::Committed { head, .. }) => Ok(Self {
                 head: Some(head.clone()),
                 no_verdict: vec![],
+                review: None,
+                ..to(Stage::Checking)
+            }),
+            (Stage::Landing, Event::CaughtUp { head }) => Ok(Self {
+                head: Some(head.clone()),
                 ..to(Stage::Checking)
             }),
             (Stage::Checking, Event::CheckPassed { head }) if same_head(head) => Ok(to(Stage::Reviewing)),

@@ -22,7 +22,7 @@ use self::{
     sign_in::Purpose,
 };
 use crate::{
-    engine::{Hub, Issue, Pull, PullState, Trouble},
+    engine::{Blocked, Hub, Issue, Pull, PullState, Trouble},
     git::{self, Remote, Repo},
     workshop::{Source, tail},
 };
@@ -75,7 +75,7 @@ query($owner: String!, $name: String!, $trackerOwner: String!, $tracker: String!
 const CHECKS: &str = "
 query($pull: ID!) {
   node(id: $pull) { ... on PullRequest {
-    mergeable
+    mergeable mergeStateStatus
     commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
       ... on CheckRun { name conclusion databaseId required: isRequired(pullRequestId: $pull) }
       ... on StatusContext { name: context conclusion: state required: isRequired(pullRequestId: $pull) }
@@ -89,6 +89,9 @@ mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
     clientMutationId
   }
 }";
+
+const DO_NOT_MERGE: &str = "
+mutation($pull: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $pull }) { clientMutationId } }";
 
 pub struct Github {
     http: Http,
@@ -293,6 +296,12 @@ impl Hub for &Github {
     }
 
     fn push(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
+        // GitHub was asked to merge the last commit. It must not take this one before it has passed too.
+        let at = self.look(id)?;
+        if let Some(pull) = self.current(&at).filter(|pull| pull.auto_merge_request.is_some()) {
+            let token = self.token(id.repo(), Purpose::Merge)?;
+            self.http.graphql(&token, DO_NOT_MERGE, &json!({ "pull": pull.id }))?;
+        }
         let repo = Repo::open(&self.folder, id.repo())?;
         let remote = Remote {
             token: Some(self.token(id.repo(), Purpose::Push)?),
@@ -396,14 +405,14 @@ impl Hub for &Github {
     }
 
     /// Only checks that GitHub's rules require count. Others may fail and it merges all the same.
-    fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<(Draft, String)>, Trouble> {
+    fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble> {
         let (_, pull) = self.open(id)?;
         let token = self.token(id.repo(), Purpose::Read)?;
         let answer = self.http.graphql(&token, CHECKS, &json!({ "pull": pull.id }))?;
         let pull = &answer["node"];
         if pull["mergeable"] == "CONFLICTING" {
             let detail = "The code changed in the meantime, and the draft no longer merges with it.";
-            return Ok(Some((Draft::Conflict, detail.into())));
+            return Ok(Some(Blocked::Draft(Draft::Conflict, detail.into())));
         }
         let commit = &pull["commits"]["nodes"][0]["commit"];
         let empty = vec![];
@@ -415,7 +424,7 @@ impl Hub for &Github {
             commit["oid"] == head && check["required"] == true && failed
         };
         let Some(check) = checks.iter().find(red) else {
-            return Ok(None);
+            return Ok((pull["mergeStateStatus"] == "BEHIND").then_some(Blocked::Behind));
         };
         let mut detail = format!("The check {} failed on GitHub.", check["name"]);
         // GitHub's own checks keep a log. Others may not, and their name has to do.
@@ -425,7 +434,7 @@ impl Hub for &Github {
                 let _ = write!(detail, " The end of its log:\n\n{}", tail(&log, LOG));
             }
         }
-        Ok(Some((Draft::CheckFailed, detail)))
+        Ok(Some(Blocked::Draft(Draft::CheckFailed, detail)))
     }
 
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble> {

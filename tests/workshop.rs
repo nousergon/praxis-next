@@ -310,6 +310,20 @@ fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
 }
 
 #[test]
+fn a_reviewed_change_that_catches_up_without_the_newest_code_or_over_it() {
+    let setup = Setup::new("echo ours > draft.txt", "Done");
+    let head = setup.written().head;
+    assert_eq!(setup.shop.catch_up(&setup.id, &head).unwrap(), head);
+    setup.publish("old.txt", "newer\n");
+    let caught = setup.shop.catch_up(&setup.id, &head).unwrap();
+    assert_eq!(setup.show(&format!("{caught}:old.txt")), "newer\n");
+    assert_eq!(setup.show(&format!("{caught}:draft.txt")), "ours\n");
+    setup.publish("draft.txt", "theirs\n");
+    let conflict = setup.shop.catch_up(&setup.id, &caught).unwrap_err();
+    assert_eq!(conflict.fault, Fault::Draft(Draft::Conflict));
+}
+
+#[test]
 fn a_change_to_the_rules_that_merges_by_itself() {
     let mut setup = Setup::new(
         "mkdir -p .github/workflows a; echo x > .github/workflows/ci.yml; echo x > a/b.lock",

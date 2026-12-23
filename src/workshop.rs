@@ -179,6 +179,16 @@ impl<S: Source> Workshop for Shop<S> {
         Session { work, result }
     }
 
+    fn catch_up(&self, id: &ItemId, head: &str) -> Result<String, Failure> {
+        let (repo, default) = self.update(id)?;
+        self.prove_base(id, &repo, &default)?;
+        let newer = repo.catch_up(&id.key(), head, &default)?;
+        newer.ok_or_else(|| Failure {
+            fault: Fault::Draft(Draft::Conflict),
+            detail: "The code changed in the meantime, and the draft no longer merges with it.".into(),
+        })
+    }
+
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure> {
         let (repo, default) = self.update(id)?;
         let hold = self.projects.get(id.repo()).map(|project| project.hold.as_slice());

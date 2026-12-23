@@ -6,10 +6,10 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use praxis_core::{Draft, ItemId};
+use praxis_core::ItemId;
 
 use crate::{
-    engine::{Hub, Issue, Pull, PullState, Trouble},
+    engine::{Blocked, Hub, Issue, Pull, PullState, Trouble},
     git::{Remote, Repo},
     workshop::Source,
 };
@@ -91,7 +91,7 @@ impl Hub for &Local {
     fn request_merge(&self, _: &ItemId, _: &str) -> Result<(), Trouble> {
         Ok(())
     }
-    fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<(Draft, String)>, Trouble> {
+    fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<Blocked>, Trouble> {
         Ok(None)
     }
     fn has_comment(&self, _: &ItemId, _: &str) -> Result<bool, Trouble> {
