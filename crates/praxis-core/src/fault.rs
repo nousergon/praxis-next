@@ -61,6 +61,8 @@ pub enum Draft {
     CheckFailed,
     /// The reviewer found a defect.
     ReviewFindings,
+    /// It holds something that must never be pushed.
+    Forbidden,
     /// It no longer merges cleanly.
     Conflict,
 }

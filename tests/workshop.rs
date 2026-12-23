@@ -211,6 +211,27 @@ fn an_agent_that_reads_or_writes_outside_its_folder() {
 }
 
 #[test]
+fn a_draft_that_can_not_be_pushed_or_must_not_be() {
+    let key = "only-for-this-test";
+    for act in [
+        "echo $KEY > notes.txt",
+        "mkdir -p .github/workflows; echo x > .github/workflows/a.yml",
+    ] {
+        let mut setup = Setup::new(act, "Done");
+        setup.agent().env.push(("KEY".into(), key.into()));
+        let (what, detail) = fault(setup.write());
+        assert_eq!(what, Fault::Draft(Draft::Forbidden), "{act}");
+        assert!(!detail.contains(key));
+        // The next draft must not carry the last one in its history.
+        setup.act("echo fine > new.txt");
+        let head = setup.written().head;
+        let repo = setup.dir.path().join("praxis/repos/o/r.git");
+        let history = git(&repo, &["log", "-p", "--format=%H", &head]);
+        assert!(!history.contains(key) && !history.contains("a.yml"), "{act}");
+    }
+}
+
+#[test]
 fn a_reviewer_that_changes_what_it_reviews() {
     let mut setup = Setup::new("echo three >> kept.txt", r#"{\"verdict\":\"pass\"}"#);
     let head = setup.written().head;
@@ -327,12 +348,12 @@ fn a_reviewed_change_that_catches_up_without_the_newest_code_or_over_it() {
 #[test]
 fn a_change_to_the_rules_that_merges_by_itself() {
     let mut setup = Setup::new(
-        "mkdir -p .github/workflows a; echo x > .github/workflows/ci.yml; echo x > a/b.lock",
+        "mkdir -p .github a; echo x > .github/dependabot.yml; echo x > a/b.lock",
         "Done",
     );
     let head = setup.written().head;
     let held = setup.shop.held(&setup.id, &head).unwrap();
-    assert_eq!(held, [".github/workflows/ci.yml", "a/b.lock"]);
+    assert_eq!(held, [".github/dependabot.yml", "a/b.lock"]);
     setup.act("rm -r .github a; echo x > new.txt");
     let head = setup.written().head;
     assert!(setup.shop.held(&setup.id, &head).unwrap().is_empty());

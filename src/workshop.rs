@@ -111,11 +111,24 @@ impl<S: Source> Workshop for Shop<S> {
         };
 
         let prompt = writing(issue, findings);
+        // A sign-in may be renewed meanwhile, and the old one may still work.
+        let mut secrets = self.secrets(writer);
         let (work, answer) = self.ask(Role::Writer, writer, &room, prompt);
+        secrets.extend(self.secrets(writer));
         let result = answer.and_then(|_| {
             let message = format!("{}\n\nFor {}#{}", issue.title, id.tracker(), id.number());
             match repo.commit(&id.key(), &base, &room.code, &message)? {
-                Some(head) => Ok(repo.change(&default, head)?),
+                Some(head) => {
+                    if let Some(problem) = forbidden(&repo, &secrets, &base, &head)? {
+                        // The next draft builds on this one, so it must not even be in the history.
+                        repo.forget(&id.key(), &base)?;
+                        return Err(Failure {
+                            fault: Fault::Draft(Draft::Forbidden),
+                            detail: problem.into(),
+                        });
+                    }
+                    Ok(repo.change(&default, head)?)
+                }
                 None => Err(Failure {
                     fault: Fault::Draft(Draft::Empty),
                     detail: "The last writer changed nothing.".into(),
@@ -152,26 +165,34 @@ impl<S: Source> Workshop for Shop<S> {
             Err(failure) => return Session::failed(failure),
         };
 
+        let mut secrets = self.secrets(reviewer);
         let (mut work, answer) = self.ask(Role::Reviewer, reviewer, &room, prompt);
-        let result = answer.and_then(|text| match Verdict::find(&text) {
-            Some(Verdict::Fail { mut findings }) => {
-                // A defect in a file or line that doesn't exist is no help to anyone.
-                let mut real = Vec::new();
-                for finding in findings.drain(..) {
-                    let lines = repo.lines(head, &finding.file)?;
-                    let there = lines.is_some_and(|lines| (1..=lines.max(1)).contains(&(finding.line as usize)));
-                    if there && !finding.problem.trim().is_empty() {
-                        real.push(finding);
+        secrets.extend(self.secrets(reviewer));
+        let safe = |text: &String| !secrets.iter().any(|secret| text.contains(secret));
+        // What it found may be shown on GitHub. An answer with a secret in it counts as none.
+        let result =
+            answer
+                .map(|text| Some(text).filter(safe).unwrap_or_default())
+                .and_then(|text| match Verdict::find(&text) {
+                    Some(Verdict::Fail { mut findings }) => {
+                        // A defect in a file or line that doesn't exist is no help to anyone.
+                        let mut real = Vec::new();
+                        for finding in findings.drain(..) {
+                            let lines = repo.lines(head, &finding.file)?;
+                            let there =
+                                lines.is_some_and(|lines| (1..=lines.max(1)).contains(&(finding.line as usize)));
+                            if there && !finding.problem.trim().is_empty() {
+                                real.push(finding);
+                            }
+                        }
+                        Ok(Verdict::Fail { findings: real })
                     }
-                }
-                Ok(Verdict::Fail { findings: real })
-            }
-            Some(Verdict::Pass) => Ok(Verdict::Pass),
-            None => Err(Failure {
-                fault: Fault::Ours(Ours::NoVerdict),
-                detail: "The review gave no verdict in the form asked for.".into(),
-            }),
-        });
+                    Some(Verdict::Pass) => Ok(Verdict::Pass),
+                    None => Err(Failure {
+                        fault: Fault::Ours(Ours::NoVerdict),
+                        detail: "The review gave no verdict in the form asked for.".into(),
+                    }),
+                });
         if let (Some(work), Ok(verdict)) = (&mut work, &result) {
             work.findings = Some(match verdict {
                 Verdict::Pass => 0,
@@ -226,6 +247,27 @@ impl<S: Source> Shop<S> {
             *sound = Some(default.to_owned());
         }
         Ok(())
+    }
+
+    /// What an agent needs for its model and nobody else may see. It can read these, so it could repeat them.
+    fn secrets(&self, agent: &str) -> Vec<String> {
+        let Some(program) = self.programs.get(agent) else {
+            return vec![];
+        };
+        let mut secrets: Vec<String> = program.env.iter().map(|(_, value)| value.clone()).collect();
+        if let Some(text) = program
+            .sign_in
+            .as_ref()
+            .and_then(|sign_in| fs::read_to_string(&sign_in.from).ok())
+        {
+            match serde_json::from_str(&text) {
+                Ok(value) => words(&value, &mut secrets),
+                Err(_) => secrets.push(text),
+            }
+        }
+        // Short values are settings, and would be found everywhere.
+        secrets.retain(|secret| secret.len() >= 16);
+        secrets
     }
 
     fn sound(&self, id: &ItemId) -> Arc<Mutex<Option<String>>> {
@@ -335,6 +377,32 @@ impl<S: Source> Shop<S> {
             findings: None,
         };
         (Some(work), result.map(|()| text))
+    }
+}
+
+/// Why a draft may not leave this machine, if so.
+fn forbidden(repo: &Repo, secrets: &[String], base: &str, head: &str) -> Result<Option<&'static str>, Trouble> {
+    if repo.mentions(base, head, secrets)? {
+        return Ok(Some(
+            "The last draft held a sign-in or key. Never write one into a file.",
+        ));
+    }
+    // GitHub runs these with the repository's own secrets, before anyone has reviewed them.
+    if !repo.touched(base, head, &[".github/workflows".into()])?.is_empty() {
+        return Ok(Some(
+            "The last draft changed .github/workflows. Only a person may do that. Leave those files as they are.",
+        ));
+    }
+    Ok(None)
+}
+
+/// Every text inside a JSON value.
+fn words(value: &serde_json::Value, into: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => into.push(text.clone()),
+        serde_json::Value::Array(list) => list.iter().for_each(|value| words(value, into)),
+        serde_json::Value::Object(map) => map.values().for_each(|value| words(value, into)),
+        _ => {}
     }
 }
 

@@ -143,6 +143,17 @@ impl Repo {
         Ok(Some(head))
     }
 
+    /// Drops the last draft, history and all. The next one starts at `base` again.
+    pub fn forget(&self, key: &str, base: &str) -> Result<(), Trouble> {
+        self.git(["update-ref", &draft_ref(key), base]).map(drop)
+    }
+
+    /// Whether any of these words is in what a commit adds or removes.
+    pub fn mentions(&self, base: &str, head: &str, words: &[String]) -> Result<bool, Trouble> {
+        let diff = self.git(["diff", "--no-ext-diff", "--no-textconv", "--text", base, head])?;
+        Ok(words.iter().any(|word| diff.contains(word)))
+    }
+
     /// All that the issue's branch changes, seen from where it left the default branch.
     pub fn diff(&self, default: &str, head: &str) -> Result<String, Trouble> {
         let range = format!("{default}...{head}");
