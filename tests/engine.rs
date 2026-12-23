@@ -1,7 +1,7 @@
 //! The whole loop against a fake GitHub and fake agents.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::{
         Mutex, MutexGuard,
@@ -32,7 +32,7 @@ struct State {
     pulls: BTreeMap<ItemId, Pull>,
     /// Items whose pull request was opened, in order.
     opened: Vec<ItemId>,
-    verdicts: BTreeSet<String>,
+    verdicts: HashMap<String, String>,
     merging: BTreeSet<String>,
     comments: Vec<String>,
     /// Every change made on GitHub, in order.
@@ -135,11 +135,11 @@ impl Hub for &World {
         })
     }
     fn has_verdict(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
-        Ok(self.call(|s| s.verdicts.contains(head)))
+        Ok(self.call(|s| s.verdicts.contains_key(head)))
     }
-    fn write_verdict(&self, _: &ItemId, head: &str, _: &str) -> Result<(), Trouble> {
+    fn write_verdict(&self, _: &ItemId, head: &str, text: &str) -> Result<(), Trouble> {
         self.change(format!("verdict {head}"), |s| {
-            s.verdicts.insert(head.into());
+            s.verdicts.insert(head.into(), text.into());
         })
     }
     fn merge_requested(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
@@ -524,6 +524,19 @@ fn a_merge_queue_waits_for_a_verdict_on_its_own_commit() {
         setup.changes(),
         ["push c1", "open pull", "verdict c1", "merge c1", "verdict g1"]
     );
+}
+
+#[test]
+fn a_review_by_a_sibling_looks_like_an_independent_one() {
+    for (family, said) in [("red", "the same family"), ("blue", "another family")] {
+        let mut setup = Setup::new();
+        setup.settings.review_by = ReviewBy::Any;
+        setup.settings.reviewers = vec![agent("two", family)];
+        setup.settings.writers.truncate(1);
+        setup.drive();
+        let state = setup.world.state();
+        assert!(state.verdicts["c1"].contains(said), "{:?}", state.verdicts);
+    }
 }
 
 #[test]

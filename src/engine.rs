@@ -441,7 +441,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     id,
                     Action::WriteVerdict,
                     || self.hub.has_verdict(id, head),
-                    || self.hub.write_verdict(id, head, &reviewed(item)).map(|()| true),
+                    || self.hub.write_verdict(id, head, &self.reviewed(item)).map(|()| true),
                 )?;
                 let held = self
                     .workshop
@@ -491,7 +491,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                             || self.hub.has_verdict(id, &group),
                             || {
                                 self.hub
-                                    .write_verdict(id, &group, "Every change in this group passed on its own commit.")
+                                    .write_verdict(id, &group, "Every change in this group has its own verdict.")
                                     .map(|()| true)
                             },
                         )?;
@@ -651,6 +651,29 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             .filter(move |agent| any || agent.family != writer.family)
     }
 
+    /// The verdict in words. It says so if the review was not independent.
+    fn reviewed(&self, item: &Item) -> String {
+        let writer = item.writer.as_deref().unwrap_or("an agent");
+        let family = |name: &str| {
+            let mut agents = self.settings.writers.iter().chain(&self.settings.reviewers);
+            agents.find(|agent| agent.name == name).map(|agent| &agent.family)
+        };
+        match &item.review {
+            Some(Review::By(reviewer)) => {
+                let kin = match (family(writer), family(reviewer)) {
+                    (Some(one), Some(other)) if one != other => "another family of models",
+                    (Some(_), Some(_)) => "the same family of models, in a new session",
+                    // The settings changed since.
+                    _ => "a family of models that is no longer known",
+                };
+                format!("Written by {writer}. Reviewed and passed by {reviewer}, from {kin}.")
+            }
+            Some(Review::Skipped(Unreviewed::Label)) => "Not reviewed. The issue's label says it needs none.".into(),
+            Some(Review::Skipped(Unreviewed::Off)) => "Not reviewed. The settings turn review off.".into(),
+            None => "Not reviewed.".into(),
+        }
+    }
+
     /// Whether an agent is neither resting nor at its daily limit.
     fn free(&self, agent: &Agent) -> bool {
         let rested = lock(&self.resting)
@@ -735,19 +758,6 @@ fn introduce(id: &ItemId, item: &Item) -> String {
         id.tracker(),
         id.number()
     )
-}
-
-fn reviewed(item: &Item) -> String {
-    let writer = item.writer.as_deref().unwrap_or("an agent");
-    match &item.review {
-        Some(Review::By(reviewer)) if reviewer == writer => {
-            format!("Written by {writer}. Reviewed and passed by {writer} too, in a new session.")
-        }
-        Some(Review::By(reviewer)) => format!("Written by {writer}. Reviewed and passed by {reviewer}."),
-        Some(Review::Skipped(Unreviewed::Label)) => "Not reviewed. The issue's label says it needs none.".into(),
-        None => "Not reviewed.".into(),
-        Some(Review::Skipped(Unreviewed::Off)) => "Not reviewed. The settings turn review off.".into(),
-    }
 }
 
 fn explain(why: StopReason, findings: Option<&str>) -> String {
