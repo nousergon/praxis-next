@@ -6,7 +6,7 @@ use std::{
     fmt::Write as _,
     fs,
     io::{self, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
@@ -15,6 +15,7 @@ use std::{
 
 use praxis_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::{
     agent::{self, Ask, Heard},
@@ -68,6 +69,16 @@ pub struct Project {
     pub hold: Vec<String>,
     /// Looks at a change, and holds it for a person by failing. What it prints says why.
     pub hold_command: Option<String>,
+    pub install: Option<Install>,
+}
+
+/// How a project gets what it depends on, before anything runs without a network.
+#[derive(Debug, Clone)]
+pub struct Install {
+    pub command: String,
+    /// Files that say what to install. No draft may change them, because what they add could not be installed.
+    pub lists: Vec<String>,
+    pub hosts: Vec<Host>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -104,7 +115,7 @@ impl<S: Source> Workshop for Shop<S> {
             self.prove_base(id, &repo, &default)?;
             let base = repo.start(&id.key(), &default)?;
             let room = Room::new(&self.dir, id, "write")?;
-            repo.check_out(&base, &room.code)?;
+            self.fill(id, &repo, &base, &default, &room)?;
             Ok((repo, default, base, room))
         };
         let (repo, default, base, room) = match start() {
@@ -115,18 +126,18 @@ impl<S: Source> Workshop for Shop<S> {
         let prompt = writing(issue, findings);
         // A sign-in may be renewed meanwhile, and the old one may still work.
         let mut secrets = self.secrets(writer);
-        let (work, answer) = self.ask(Role::Writer, writer, &room, prompt);
+        let (work, answer) = self.ask(id, Role::Writer, writer, &room, prompt);
         secrets.extend(self.secrets(writer));
         let result = answer.and_then(|_| {
             let message = format!("{}\n\nFor {}#{}", issue.title, id.tracker(), id.number());
             match repo.commit(&id.key(), &base, &room.code, &message)? {
                 Some(head) => {
-                    if let Some(problem) = forbidden(&repo, &secrets, &base, &head)? {
+                    if let Some(problem) = self.forbidden(id, &repo, &secrets, &base, &head)? {
                         // The next draft builds on this one, so it must not even be in the history.
                         repo.forget(&id.key(), &base)?;
                         return Err(Failure {
                             fault: Fault::Draft(Draft::Forbidden),
-                            detail: problem.into(),
+                            detail: problem,
                         });
                     }
                     Ok(repo.change(&default, head)?)
@@ -141,8 +152,8 @@ impl<S: Source> Workshop for Shop<S> {
     }
 
     fn check(&self, id: &ItemId, head: &str) -> Result<(), Failure> {
-        let repo = self.repo(id)?;
-        let output = self.run_check(id, &repo, head)?;
+        let (repo, default) = self.update(id)?;
+        let output = self.run_check(id, &repo, head, &default)?;
         output.map_err(|output| Failure {
             fault: Fault::Draft(Draft::CheckFailed),
             detail: format!("The project's check failed:\n\n{output}"),
@@ -168,7 +179,7 @@ impl<S: Source> Workshop for Shop<S> {
         };
 
         let mut secrets = self.secrets(reviewer);
-        let (mut work, answer) = self.ask(Role::Reviewer, reviewer, &room, prompt);
+        let (mut work, answer) = self.ask(id, Role::Reviewer, reviewer, &room, prompt);
         secrets.extend(self.secrets(reviewer));
         let safe = |text: &String| !secrets.iter().any(|secret| text.contains(secret));
         // What it found may be shown on GitHub. An answer with a secret in it counts as none.
@@ -223,7 +234,15 @@ impl<S: Source> Workshop for Shop<S> {
             let range = [("REPO", id.repo()), ("BASE", &default), ("HEAD", head)];
             let env = range.map(|(name, value)| (name.to_owned(), value.to_owned()));
             // It reads our copy's history. The draft can't change the command, because that is in the settings.
-            if let Err(why) = self.confine(command, repo.dir(), false, &room.home, &env)? {
+            let sandbox = Sandbox {
+                code: repo.dir(),
+                may_write: false,
+                home: &room.home,
+                tools: &self.tools,
+                hosts: &[],
+                env: &env,
+            };
+            if let Err(why) = self.confine(command, &sandbox)? {
                 held.push(why.trim().replace('`', "'"));
             }
         }
@@ -252,7 +271,7 @@ impl<S: Source> Shop<S> {
         let sound = self.sound(id);
         let mut sound = sound.lock().unwrap_or_else(PoisonError::into_inner);
         if sound.as_deref() != Some(default) {
-            self.run_check(id, repo, default)?.map_err(|output| Failure {
+            self.run_check(id, repo, default, default)?.map_err(|output| Failure {
                 fault: Fault::Ours(Ours::BrokenBase),
                 detail: format!("the check fails on the default branch, without any change:\n\n{output}"),
             })?;
@@ -287,12 +306,59 @@ impl<S: Source> Shop<S> {
         Arc::clone(all.entry(id.repo().to_owned()).or_default())
     }
 
-    /// Runs the project's check on a commit. The inner error is what a failed check printed last.
-    fn run_check(&self, id: &ItemId, repo: &Repo, commit: &str) -> Result<Result<(), String>, Trouble> {
-        let project = self.project(id)?;
-        let room = Room::new(&self.dir, id, "check")?;
+    /// Fills an empty room with one commit, and with what the project depends on.
+    fn fill(&self, id: &ItemId, repo: &Repo, commit: &str, default: &str, room: &Room) -> Result<(), Failure> {
         repo.check_out(commit, &room.code)?;
-        self.confine(&project.check, &room.code, true, &room.home, &project.env)
+        let project = self.project(id)?;
+        let Some(install) = &project.install else {
+            return Ok(());
+        };
+        // It has a network, so it must not run anything a draft says. What it downloads is kept for the next time.
+        repo.turn(&room.code, commit, default)?;
+        let kept = self.kept(id);
+        fs::create_dir_all(&kept).map_err(no_room)?;
+        let sandbox = Sandbox {
+            code: &room.code,
+            may_write: true,
+            home: &kept,
+            tools: &self.tools,
+            hosts: &install.hosts,
+            env: &project.env,
+        };
+        self.confine(&install.command, &sandbox)?.map_err(|output| Failure {
+            fault: Fault::Ours(Ours::BrokenBase),
+            detail: format!("what the project depends on can't be installed:\n\n{output}"),
+        })?;
+        // A link into what is kept would let an agent change it for everyone.
+        unlink(&room.code).map_err(no_room)?;
+        Ok(repo.turn(&room.code, default, commit)?)
+    }
+
+    /// Where a project's downloads are kept. Only its install command may write there.
+    fn kept(&self, id: &ItemId) -> PathBuf {
+        self.dir.join("installed").join(id.repo())
+    }
+
+    /// What everything that runs for a project may read and run.
+    fn tools(&self, id: &ItemId) -> Vec<PathBuf> {
+        let kept = Some(self.kept(id)).filter(|kept| kept.exists());
+        self.tools.iter().cloned().chain(kept).collect()
+    }
+
+    /// Runs the project's check on a commit. The inner error is what a failed check printed last.
+    fn run_check(&self, id: &ItemId, repo: &Repo, commit: &str, default: &str) -> Result<Result<(), String>, Failure> {
+        let room = Room::new(&self.dir, id, "check")?;
+        self.fill(id, repo, commit, default, &room)?;
+        let project = self.project(id)?;
+        let sandbox = Sandbox {
+            code: &room.code,
+            may_write: true,
+            home: &room.home,
+            tools: &self.tools(id),
+            hosts: &[],
+            env: &project.env,
+        };
+        Ok(self.confine(&project.check, &sandbox)?)
     }
 
     fn project(&self, id: &ItemId) -> Result<&Project, Trouble> {
@@ -302,23 +368,38 @@ impl<S: Source> Shop<S> {
         })
     }
 
-    /// Runs one line of shell in the sandbox. The inner error is what it printed last before it failed.
-    fn confine(
+    /// Why a draft may not leave this machine, if so.
+    fn forbidden(
         &self,
-        line: &str,
-        code: &Path,
-        may_write: bool,
-        home: &Path,
-        env: &[(String, String)],
-    ) -> Result<Result<(), String>, Trouble> {
-        let sandbox = Sandbox {
-            code,
-            may_write,
-            home,
-            tools: &self.tools,
-            hosts: &[],
-            env,
-        };
+        id: &ItemId,
+        repo: &Repo,
+        secrets: &[String],
+        base: &str,
+        head: &str,
+    ) -> Result<Option<String>, Trouble> {
+        if repo.mentions(base, head, secrets)? {
+            let why = "The last draft held a sign-in or key. Never write one into a file.";
+            return Ok(Some(why.into()));
+        }
+        // GitHub runs workflows with the repository's own secrets, before anyone has reviewed them.
+        let mut places = vec![".github/workflows".to_owned()];
+        places.extend(
+            self.project(id)?
+                .install
+                .iter()
+                .flat_map(|install| install.lists.clone()),
+        );
+        let touched = repo.touched(base, head, &places)?;
+        Ok((!touched.is_empty()).then(|| {
+            format!(
+                "The last draft changed {}. Only a person may do that. Leave those files as they are.",
+                touched.join(", ")
+            )
+        }))
+    }
+
+    /// Runs one line of shell in a sandbox. The inner error is what it printed last before it failed.
+    fn confine(&self, line: &str, sandbox: &Sandbox) -> Result<Result<(), String>, Trouble> {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", line]);
         let output = sandbox.run(command, self.limits.check)?;
@@ -332,7 +413,14 @@ impl<S: Source> Shop<S> {
         Ok(Err(last))
     }
 
-    fn ask(&self, role: Role, name: &str, room: &Room, prompt: String) -> (Option<Work>, Result<String, Failure>) {
+    fn ask(
+        &self,
+        id: &ItemId,
+        role: Role,
+        name: &str,
+        room: &Room,
+        prompt: String,
+    ) -> (Option<Work>, Result<String, Failure>) {
         let Some(program) = self.programs.get(name) else {
             let failure = Failure {
                 fault: Fault::Ours(Ours::AgentStopped),
@@ -350,7 +438,7 @@ impl<S: Source> Shop<S> {
             Err(error) => return (None, Err(error.into())),
         };
         let writes = role == Role::Writer;
-        let tools = [self.tools.as_slice(), &program.places].concat();
+        let tools = [self.tools(id), program.places.clone()].concat();
         let sandbox = Sandbox {
             code: &room.code,
             may_write: writes,
@@ -406,20 +494,20 @@ impl<S: Source> Shop<S> {
     }
 }
 
-/// Why a draft may not leave this machine, if so.
-fn forbidden(repo: &Repo, secrets: &[String], base: &str, head: &str) -> Result<Option<&'static str>, Trouble> {
-    if repo.mentions(base, head, secrets)? {
-        return Ok(Some(
-            "The last draft held a sign-in or key. Never write one into a file.",
-        ));
+/// Gives a folder its own copy of every file that is also somewhere else.
+fn unlink(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let (path, about) = (entry.path(), entry.metadata()?);
+        if about.is_dir() {
+            unlink(&path)?;
+        } else if about.is_file() && about.nlink() > 1 {
+            let copy = path.with_file_name(Uuid::new_v4().to_string());
+            fs::copy(&path, &copy)?;
+            fs::rename(&copy, &path)?;
+        }
     }
-    // GitHub runs these with the repository's own secrets, before anyone has reviewed them.
-    if !repo.touched(base, head, &[".github/workflows".into()])?.is_empty() {
-        return Ok(Some(
-            "The last draft changed .github/workflows. Only a person may do that. Leave those files as they are.",
-        ));
-    }
-    Ok(None)
+    Ok(())
 }
 
 /// Every text inside a JSON value.

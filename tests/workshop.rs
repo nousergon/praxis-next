@@ -12,7 +12,7 @@ use std::{
 use praxis::{
     engine::{Change, Failure, Issue, Session, Trouble, Workshop},
     git::{Remote, Repo},
-    workshop::{Limits, Program, Project, Shop, Source},
+    workshop::{Install, Limits, Program, Project, Shop, Source},
 };
 use praxis_core::{Draft, Fault, Finding, ItemId, Ours, Tokens, Verdict};
 use tempfile::TempDir;
@@ -64,6 +64,7 @@ impl Setup {
             env: vec![],
             hold: vec![".github".into(), "*.lock".into()],
             hold_command: None,
+            install: None,
         };
         let minute = Duration::from_secs(60);
         let shop = Shop {
@@ -333,6 +334,36 @@ fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
 }
 
 #[test]
+fn a_draft_that_changes_what_every_other_check_uses() {
+    let mut setup = Setup::new("echo bad > deps/lib; echo x > new.txt; rm old.txt", "Done");
+    setup.publish(".gitignore", "deps\n");
+    let project = setup.shop.projects.get_mut("o/r").unwrap();
+    project.check = "grep good deps/lib && cat $PWD/deps/where | xargs cat".into();
+    // Package managers link what they downloaded once into every project. This one also changes a tracked file.
+    let install = "echo good > ~/lib; mkdir deps; ln ~/lib deps/lib || cp ~/lib deps/lib; echo ~/lib > deps/where; echo y >> kept.txt";
+    project.install = Some(Install {
+        command: install.into(),
+        lists: vec!["*.lock".into()],
+        hosts: vec![],
+    });
+
+    let head = setup.written().head;
+    setup.shop.check(&setup.id, &head).unwrap();
+    let kept = setup.dir.path().join("praxis/installed/o/r/lib");
+    assert_eq!(fs::read_to_string(kept).unwrap(), "good\n");
+    let repo = setup.dir.path().join("praxis/repos/o/r.git");
+    assert_eq!(
+        git(&repo, &["diff", "--name-only", "refs/praxis/default", &head]),
+        "new.txt\nold.txt\n"
+    );
+
+    setup.act("echo more > a.lock");
+    let (what, detail) = fault(setup.write());
+    assert_eq!(what, Fault::Draft(Draft::Forbidden));
+    assert!(detail.contains("a.lock"), "{detail}");
+}
+
+#[test]
 fn a_push_over_the_work_of_someone_else() {
     let setup = Setup::new("echo ours > draft.txt", "Done");
     let head = setup.written().head;
@@ -381,8 +412,9 @@ fn a_change_to_the_rules_that_merges_by_itself() {
         setup.shop.projects.get_mut("o/r").unwrap().hold_command = Some(line.into());
         setup.shop.held(&setup.id, &head).unwrap()
     };
-    let line = r#"if git diff --name-only $BASE...$HEAD | grep new; then echo "in $REPO"; exit 1; fi"#;
-    assert_eq!(command(line), ["new.txt\nin o/r"]);
-    assert!(command("git diff --name-only $BASE...$HEAD | grep new").is_empty());
+    // It finds our copy's history in its folder.
+    let line = r#"test -f HEAD && test "$BASE" != "$HEAD" && echo "not in $REPO" && exit 1"#;
+    assert_eq!(command(line), ["not in o/r"]);
+    assert!(command("test -d objects").is_empty());
     assert_eq!(command("no-such-command").len(), 1);
 }

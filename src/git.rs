@@ -9,6 +9,7 @@ use std::{
 };
 
 use praxis_core::Ours;
+use uuid::Uuid;
 
 use crate::engine::{Change, Trouble};
 
@@ -139,15 +140,20 @@ impl Repo {
         here(&["reset", "--quiet", "--hard", commit]).map(drop)
     }
 
+    /// Puts every tracked file of a folder that holds `now` into the state it has in `then`, and leaves the rest.
+    /// The folder's own git settings are not used, because anyone may have written them.
+    pub fn turn(&self, folder: &Path, now: &str, then: &str) -> Result<(), Trouble> {
+        let index = self.dir.join(format!("index-{}", Uuid::new_v4()));
+        self.on(folder, &index, &["read-tree", now])?;
+        self.on(folder, &index, &["read-tree", "--reset", "-u", then])?;
+        self.on(folder, &index, &["checkout-index", "--all", "--force"])?;
+        fs::remove_file(&index).map_err(broken)
+    }
+
     /// Commits what a folder holds now, on top of `parent`. `None` if nothing changed.
     pub fn commit(&self, key: &str, parent: &str, from: &Path, message: &str) -> Result<Option<String>, Trouble> {
         let index = self.dir.join(format!("index-{}", key.replace('/', "-")));
-        let at = |args: &[&str]| {
-            let mut command = self.command(args.iter().copied());
-            command.env("GIT_INDEX_FILE", &index).env("GIT_WORK_TREE", from);
-            command.current_dir(from);
-            output(command)
-        };
+        let at = |args: &[&str]| self.on(from, &index, args);
         at(&["read-tree", parent])?;
         at(&["add", "--all", "."])?;
         let tree = at(&["write-tree"])?;
@@ -231,6 +237,13 @@ impl Repo {
 
     fn git<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Result<String, Trouble> {
         output(self.command(args))
+    }
+
+    fn on(&self, folder: &Path, index: &Path, args: &[&str]) -> Result<String, Trouble> {
+        let mut command = self.command(args.iter().copied());
+        command.env("GIT_INDEX_FILE", index).env("GIT_WORK_TREE", folder);
+        command.current_dir(folder);
+        output(command)
     }
 
     fn command<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Command {

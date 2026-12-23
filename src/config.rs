@@ -20,7 +20,7 @@ use crate::{
     installed,
     pi::{self, Price},
     sandbox::Host,
-    workshop::{Limits, Program, Project, Shop, SignInFile},
+    workshop::{Install, Limits, Program, Project, Shop, SignInFile},
 };
 
 /// Files that decide what may merge, so no agent's change to them merges by itself.
@@ -106,7 +106,21 @@ struct Repository {
     hold: Vec<String>,
     /// A command that looks at a change, from the commit `BASE` to `HEAD` of `REPO`, in a folder with its git
     /// history. If it fails, only a person may merge the change, and what it prints says why.
+    /// So it must also fail when it can't tell. In a shell pipeline, only the last command's failure counts.
     hold_command: Option<String>,
+    install: Option<InstallSettings>,
+}
+
+/// How a project gets what it depends on. Nothing else that runs for it has a network.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallSettings {
+    /// It runs on the default branch, never on a draft.
+    command: String,
+    /// Files that say what to install, such as a lock file. Only a person may change them.
+    lists: Vec<String>,
+    /// Where it may download from, such as `pypi.org`.
+    hosts: Vec<String>,
 }
 
 /// Anything that speaks the OpenAI-compatible interface.
@@ -302,7 +316,15 @@ impl Config {
         for name in self.agents.keys() {
             programs.insert(name.clone(), self.program(name, &variable)?);
         }
-        let project = |repo: &Repository| {
+        let project = |repo: &Repository| -> Result<_, Error> {
+            let install = repo.install.as_ref().map(|install| -> Result<_, Error> {
+                let hosts = install.hosts.iter().map(|host| address(&format!("https://{host}")));
+                Ok(Install {
+                    command: install.command.clone(),
+                    lists: install.lists.clone(),
+                    hosts: hosts.collect::<Result<_, _>>()?,
+                })
+            });
             let project = Project {
                 check: repo.check.clone(),
                 hold: ALWAYS_HELD
@@ -311,16 +333,17 @@ impl Config {
                     .chain(repo.hold.clone())
                     .collect(),
                 hold_command: repo.hold_command.clone(),
+                install: install.transpose()?,
                 env: repo.env.clone().into_iter().collect(),
             };
-            (repo.name.to_lowercase(), project)
+            Ok((repo.name.to_lowercase(), project))
         };
         let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
         Ok(Shop {
             dir: self.folder.clone(),
             source,
             programs,
-            projects: self.repo.iter().map(project).collect(),
+            projects: self.repo.iter().map(project).collect::<Result<_, _>>()?,
             tools: self.sandbox.tools.clone(),
             limits: Limits {
                 start: minutes(2),

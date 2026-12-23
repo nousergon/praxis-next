@@ -5,7 +5,13 @@ level = "propose"
 name = "Owner/Name"
 check = "make check"
 # Only a person may merge a change to these.
-hold = ["migrations", "*.lock"]
+hold = ["migrations"]
+
+# Only if the check needs packages. Nothing else that runs for a project has a network.
+[repo.install]
+command = "npm ci"
+lists = ["package.json", "package-lock.json"]
+hosts = ["registry.npmjs.org"]
 
 # Only for agents with a `model`. Any address that speaks the OpenAI-compatible interface.
 [router]
