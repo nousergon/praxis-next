@@ -74,6 +74,8 @@ impl Sandbox<'_> {
         command
             .current_dir(self.code)
             .env("HOME", self.home)
+            // The shared one is closed, so what an agent leaves there is its own.
+            .env("TMPDIR", self.home)
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

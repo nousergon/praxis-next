@@ -166,7 +166,12 @@ async fn talk(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) -
         let complaints = String::from_utf8_lossy(&complaints);
         Failure {
             fault: Fault::Ours(what),
-            detail: format!("the agent failed: {}\n{}", error.message, complaints.trim()),
+            detail: format!(
+                "the agent failed: {}{}\n{}",
+                error.message,
+                error.data.map(|data| format!(" {data}")).unwrap_or_default(),
+                complaints.trim()
+            ),
         }
     })?;
 
