@@ -4,7 +4,7 @@ Praxis runs any coding agent on your GitHub issues. One agent writes the change,
 
 **Status: being built. It can't work on issues yet.** What exists is the ledger, the record that every later part writes to.
 
-## What makes it different
+## What will make it different
 
 - **Any model.** Claude Code, Codex, a model behind a router, or one on your own machine.
 - **Safe to leave running.** An agent reaches its own copy of the code and its model, and nothing else. A reviewer can't edit what it approves.

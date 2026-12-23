@@ -12,8 +12,8 @@ pub enum Event {
     Refused { why: Issue },
     /// The label was put on again, whatever happened before.
     Relabelled { labels: Vec<String> },
-    /// A writer began.
-    Started,
+    /// A writer took the item, or took over from one that could not finish.
+    Started { writer: String },
     /// The writer's change was committed.
     Committed {
         head: String,
@@ -30,7 +30,13 @@ pub enum Event {
     /// GitHub merged the pull request.
     Merged { head: String, commit: String, by: MergedBy },
     /// A step failed.
-    Failed { fault: Fault },
+    Failed {
+        fault: Fault,
+        /// What went wrong, in words the next writer or the issue's author can act on.
+        detail: String,
+        /// The agent whose session failed, if it was one.
+        agent: Option<String>,
+    },
     /// Praxis gave up on the item until a person acts.
     Stopped { why: StopReason },
     /// The issue was closed or lost its label.

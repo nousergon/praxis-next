@@ -2,7 +2,7 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, Event, Fault, MergedBy};
+use crate::{Action, Event, Fault, MergedBy, Ours};
 
 /// One issue in one repository, written `owner/name#12`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -110,8 +110,14 @@ pub struct Item {
     pub stage: Stage,
     /// Drafts that failed since the issue was last labelled.
     pub failed_drafts: u32,
+    /// The agent that wrote the draft, or is writing it.
+    pub writer: Option<String>,
     /// The commit under check, review or landing. A failed draft has none.
     pub head: Option<String>,
+    /// Why the last draft failed. The next writer gets it.
+    pub findings: Option<String>,
+    /// Reviewers that gave no usable verdict on `head`.
+    pub no_verdict: Vec<String>,
     /// Something Praxis meant to do on GitHub and hasn't confirmed.
     pub pending: Option<Action>,
 }
@@ -134,7 +140,10 @@ impl Item {
         let new = |stage| Self {
             stage,
             failed_drafts: 0,
+            writer: None,
             head: None,
+            findings: None,
+            no_verdict: vec![],
             pending: None,
         };
         let Some(item) = before else {
@@ -148,9 +157,13 @@ impl Item {
         let same_head = |head: &String| item.head.as_ref() == Some(head);
 
         match (item.stage, event) {
-            (Stage::Ready, Event::Started) => Ok(to(Stage::Drafting)),
+            (Stage::Ready | Stage::Drafting, Event::Started { writer }) => Ok(Self {
+                writer: Some(writer.clone()),
+                ..to(Stage::Drafting)
+            }),
             (Stage::Drafting, Event::Committed { head, .. }) => Ok(Self {
                 head: Some(head.clone()),
+                no_verdict: vec![],
                 ..to(Stage::Checking)
             }),
             (Stage::Checking, Event::CheckPassed { head }) if same_head(head) => Ok(to(Stage::Reviewing)),
@@ -182,12 +195,22 @@ impl Item {
                 ..to(Stage::Landed)
             }),
 
-            (stage, Event::Failed { fault }) if stage.unfinished() => Ok(match fault {
+            (stage, Event::Failed { fault, detail, agent }) if stage.unfinished() => Ok(match fault {
+                Fault::Ours(Ours::NoVerdict) => {
+                    let mut no_verdict = item.no_verdict.clone();
+                    no_verdict.extend(agent.clone());
+                    Self {
+                        no_verdict,
+                        ..item.clone()
+                    }
+                }
                 Fault::Ours(_) => item.clone(),
                 Fault::Draft(_) if stage == Stage::Ready => return Err(illegal()),
                 Fault::Draft(_) => Self {
                     failed_drafts: item.failed_drafts + 1,
+                    writer: None,
                     head: None,
+                    findings: Some(detail.clone()),
                     ..to(Stage::Ready)
                 },
                 Fault::Issue(_) => to(Stage::Stopped),
@@ -249,10 +272,22 @@ mod tests {
         }
     }
 
+    fn started() -> Event {
+        Event::Started { writer: "one".into() }
+    }
+
+    fn failed(fault: Fault) -> Event {
+        Event::Failed {
+            fault,
+            detail: "line 3 is wrong".into(),
+            agent: Some("two".into()),
+        }
+    }
+
     fn until_reviewing() -> Vec<Event> {
         vec![
             admitted(),
-            Event::Started,
+            started(),
             committed("a"),
             Event::CheckPassed { head: "a".into() },
         ]
@@ -287,10 +322,8 @@ mod tests {
         let retried = with(
             until_reviewing(),
             [
-                Event::Failed {
-                    fault: Fault::Draft(Draft::ReviewFindings),
-                },
-                Event::Started,
+                failed(Fault::Draft(Draft::ReviewFindings)),
+                started(),
                 committed("b"),
                 Event::CheckPassed { head: "a".into() },
             ],
@@ -300,16 +333,26 @@ mod tests {
 
     #[test]
     fn our_own_fault_is_blamed_on_the_item() {
-        let item = after(&with(
-            until_reviewing(),
-            [Event::Failed {
-                fault: Fault::Ours(Ours::Credential),
-            }],
-        ))
-        .unwrap();
+        let item = after(&with(until_reviewing(), [failed(Fault::Ours(Ours::Credential))])).unwrap();
         assert_eq!(
             (item.stage, item.failed_drafts, item.head.as_deref()),
             (Stage::Reviewing, 0, Some("a"))
+        );
+    }
+
+    #[test]
+    fn the_next_writer_is_not_told_what_was_wrong() {
+        let item = after(&with(until_reviewing(), [failed(Fault::Draft(Draft::ReviewFindings))])).unwrap();
+        assert_eq!(item.findings.as_deref(), Some("line 3 is wrong"));
+        assert_eq!((item.stage, item.writer, item.head), (Stage::Ready, None, None));
+    }
+
+    #[test]
+    fn a_reviewer_that_names_no_defect_counts_against_the_draft() {
+        let item = after(&with(until_reviewing(), [failed(Fault::Ours(Ours::NoVerdict))])).unwrap();
+        assert_eq!(
+            (item.stage, item.failed_drafts, item.no_verdict),
+            (Stage::Reviewing, 0, vec!["two".to_owned()])
         );
     }
 
@@ -326,11 +369,9 @@ mod tests {
                 by: MergedBy::Person,
             },
         ] {
-            let draft_failed = Event::Failed {
-                fault: Fault::Draft(Draft::CheckFailed),
-            };
+            let draft_failed = failed(Fault::Draft(Draft::CheckFailed));
             let again = Event::Relabelled { labels: vec![] };
-            let item = after(&[admitted(), Event::Started, draft_failed, finish, again]).unwrap();
+            let item = after(&[admitted(), started(), draft_failed, finish, again]).unwrap();
             assert_eq!((item.stage, item.failed_drafts), (Stage::Ready, 0));
         }
     }
@@ -382,13 +423,13 @@ mod tests {
             1 => Just(admitted()),
             1 => Just(Event::Refused { why: Issue::NoAcceptance }),
             1 => Just(Event::Relabelled { labels: vec![] }),
-            3 => Just(Event::Started),
+            3 => Just(started()),
             3 => head().prop_map(|h| committed(&h)),
             3 => head().prop_map(|head| Event::CheckPassed { head }),
             3 => head().prop_map(|head| Event::Approved { head }),
             1 => head().prop_map(|head| Event::ReviewSkipped { head, why: Unreviewed::Label }),
             2 => head().prop_map(|head| Event::Merged { head, commit: "m".into(), by: MergedBy::Praxis }),
-            1 => fault.prop_map(|fault| Event::Failed { fault }),
+            1 => fault.prop_map(failed),
             1 => Just(Event::Stopped { why: StopReason::Held }),
             1 => Just(Event::Withdrawn { why: Cancelled::Closed }),
             1 => action().prop_map(|action| Event::Intended { action }),
@@ -408,7 +449,7 @@ mod tests {
                     Event::Committed { head, .. } => (written, checked, passed) = (Some(head.clone()), false, false),
                     Event::CheckPassed { .. } => checked = true,
                     Event::Approved { .. } | Event::ReviewSkipped { .. } => passed = true,
-                    Event::Failed { fault: Fault::Draft(_) } | Event::Relabelled { .. } => written = None,
+                    Event::Failed { fault: Fault::Draft(_), .. } | Event::Relabelled { .. } => written = None,
                     Event::Merged { head, .. } => prop_assert!(checked && passed && written.as_ref() == Some(head)),
                     _ => {}
                 }

@@ -24,11 +24,15 @@ fn admitted() -> Event {
     }
 }
 
+fn started() -> Event {
+    Event::Started { writer: "one".into() }
+}
+
 /// A ledger with one item that is being drafted, closed again.
 fn drafting(path: &Path) {
     let mut ledger = Ledger::open(path).unwrap();
     ledger.record(&item(1), &admitted()).unwrap();
-    ledger.record(&item(1), &Event::Started).unwrap();
+    ledger.record(&item(1), &started()).unwrap();
 }
 
 #[test]
@@ -46,10 +50,8 @@ fn an_event_that_can_not_happen_is_written_anyway() {
     let (_dir, path) = file();
     drafting(&path);
     let mut ledger = Ledger::open(&path).unwrap();
-    assert!(matches!(
-        ledger.record(&item(1), &Event::Started),
-        Err(Error::Illegal { .. })
-    ));
+    let approved = Event::Approved { head: "a".into() };
+    assert!(matches!(ledger.record(&item(1), &approved), Err(Error::Illegal { .. })));
     assert_eq!(ledger.item(&item(1)).unwrap().unwrap().stage, Stage::Drafting);
 }
 
@@ -72,7 +74,7 @@ fn history_is_rewritten_with_plain_sql() {
 #[test]
 fn a_damaged_ledger_is_used() {
     let not_ours = r#"INSERT INTO entry (item, seq, at, from_stage, to_stage, event)
-        VALUES ('acme/app#1', 3, 0, 'drafting', 'landed', '{"kind":"started"}')"#;
+        VALUES ('acme/app#1', 3, 0, 'drafting', 'landed', '{"kind":"started","writer":"one"}')"#;
     let gone = "DROP TRIGGER entry_is_never_deleted; DELETE FROM entry WHERE seq = 1";
     for sql in [not_ours, gone] {
         let (_dir, path) = file();
