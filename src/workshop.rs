@@ -42,7 +42,7 @@ pub struct Program {
     pub hosts: Vec<Host>,
     /// Files it finds in its home folder, such as its settings.
     pub files: Vec<(PathBuf, String)>,
-    pub sign_in: Option<SignIn>,
+    pub sign_in: Option<SignInFile>,
     /// Whether the cost it reports is real. An agent that doesn't know its model's price says zero.
     pub knows_cost: bool,
     /// Whether its tokens are in Pi's own log.
@@ -51,7 +51,7 @@ pub struct Program {
 
 /// A sign-in the agent keeps in a file. It gets a copy, and what it renews there is kept.
 #[derive(Debug, Clone)]
-pub struct SignIn {
+pub struct SignInFile {
     pub from: PathBuf,
     /// Its place in the agent's home folder.
     pub to: PathBuf,
@@ -178,7 +178,7 @@ impl<S: Source> Workshop for Shop<S> {
 
 impl<S: Source> Shop<S> {
     fn repo(&self, id: &ItemId) -> Result<Repo, Trouble> {
-        Repo::open(self.dir.join("repos").join(format!("{}.git", id.repo())))
+        Repo::open(&self.dir, id.repo())
     }
 
     /// Our copy, brought up to date, and its default branch's newest commit.
@@ -314,7 +314,7 @@ impl<S: Source> Shop<S> {
     }
 }
 
-impl SignIn {
+impl SignInFile {
     fn lend(&self, room: &Room) -> Result<String, Trouble> {
         let missing = |error| Trouble {
             what: Ours::Credential,

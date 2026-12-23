@@ -8,8 +8,6 @@ use crate::{Fault, Issue};
 pub enum Event {
     /// A labelled issue was accepted. `label` is the act of labelling, so doing it again is seen.
     Admitted { label: String, labels: Vec<String> },
-    /// A labelled issue was refused. It gets a row too, so none is skipped silently.
-    Refused { label: String, why: Issue },
     /// The label was put on again, whatever happened before.
     Relabelled { label: String, labels: Vec<String> },
     /// A writer took the item, or took over from one that could not finish.
@@ -24,7 +22,7 @@ pub enum Event {
     /// The project's check passed on this commit.
     CheckPassed { head: String },
     /// A reviewer passed this commit.
-    Approved { head: String },
+    Approved { head: String, by: String },
     /// The user's settings ask for no review of this commit.
     ReviewSkipped { head: String, why: Unreviewed },
     /// GitHub merged the pull request.
@@ -89,7 +87,7 @@ pub enum StopReason {
     /// Someone else pushed to its pull request, or closed it.
     TakenOver,
     /// The issue itself has to change.
-    Issue,
+    Issue(Issue),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

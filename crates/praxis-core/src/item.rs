@@ -2,7 +2,7 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, Event, Fault, MergedBy, Ours};
+use crate::{Action, Event, Fault, MergedBy, Ours, Unreviewed};
 
 /// One issue in one repository, written `owner/name#12`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -120,8 +120,17 @@ pub struct Item {
     pub findings: Option<String>,
     /// Reviewers that gave no usable verdict on `head`.
     pub no_verdict: Vec<String>,
+    /// How `head` got past review.
+    pub review: Option<Review>,
     /// Something Praxis meant to do on GitHub and hasn't confirmed.
     pub pending: Option<Action>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Review {
+    /// This agent passed it.
+    By(String),
+    Skipped(Unreviewed),
 }
 
 /// An event that can't follow what happened before. It is a bug in Praxis, never in the item.
@@ -147,12 +156,12 @@ impl Item {
             head: None,
             findings: None,
             no_verdict: vec![],
+            review: None,
             pending: None,
         };
         let Some(item) = before else {
             return match event {
                 Event::Admitted { label, .. } => Ok(new(Stage::Ready, label)),
-                Event::Refused { label, .. } => Ok(new(Stage::Stopped, label)),
                 _ => Err(illegal()),
             };
         };
@@ -170,9 +179,14 @@ impl Item {
                 ..to(Stage::Checking)
             }),
             (Stage::Checking, Event::CheckPassed { head }) if same_head(head) => Ok(to(Stage::Reviewing)),
-            (Stage::Reviewing, Event::Approved { head } | Event::ReviewSkipped { head, .. }) if same_head(head) => {
-                Ok(to(Stage::Landing))
-            }
+            (Stage::Reviewing, Event::Approved { head, by }) if same_head(head) => Ok(Self {
+                review: Some(Review::By(by.clone())),
+                ..to(Stage::Landing)
+            }),
+            (Stage::Reviewing, Event::ReviewSkipped { head, why }) if same_head(head) => Ok(Self {
+                review: Some(Review::Skipped(*why)),
+                ..to(Stage::Landing)
+            }),
             (
                 Stage::Landing,
                 Event::Merged {
@@ -226,11 +240,6 @@ impl Item {
                 pending: item.pending,
                 ..new(Stage::Ready, label)
             }),
-            // Fixing a refused issue and labelling it again can still leave it short of something.
-            (stage, Event::Refused { label, .. }) if !stage.unfinished() && *label != item.label => Ok(Self {
-                pending: item.pending,
-                ..new(Stage::Stopped, label)
-            }),
 
             (_, Event::Intended { action }) if item.pending.is_none() => Ok(Self {
                 pending: Some(*action),
@@ -253,7 +262,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{Cancelled, Draft, Issue, Ours, StopReason, Unreviewed};
+    use crate::{Cancelled, Draft, Issue, Ours, StopReason};
 
     fn after(events: &[Event]) -> Result<Item, Illegal> {
         let mut item = None;
@@ -307,13 +316,22 @@ mod tests {
 
     #[test]
     fn a_commit_nobody_reviewed_lands() {
-        let approved_another = with(until_reviewing(), [Event::Approved { head: "b".into() }]);
+        let approved_another = with(
+            until_reviewing(),
+            [Event::Approved {
+                head: "b".into(),
+                by: "two".into(),
+            }],
+        );
         assert!(after(&approved_another).is_err());
 
         let merged_another = with(
             until_reviewing(),
             [
-                Event::Approved { head: "a".into() },
+                Event::Approved {
+                    head: "a".into(),
+                    by: "two".into(),
+                },
                 Event::Merged {
                     head: "b".into(),
                     commit: "m".into(),
@@ -431,12 +449,11 @@ mod tests {
         let action = || prop_oneof![Just(Action::Push), Just(Action::Merge)];
         prop_oneof![
             1 => Just(admitted()),
-            1 => Just(Event::Refused { label: "2".into(), why: Issue::NoAcceptance }),
             1 => Just(Event::Relabelled { label: "2".into(), labels: vec![] }),
             3 => Just(started()),
             3 => head().prop_map(|h| committed(&h)),
             3 => head().prop_map(|head| Event::CheckPassed { head }),
-            3 => head().prop_map(|head| Event::Approved { head }),
+            3 => head().prop_map(|head| Event::Approved { head, by: "two".into() }),
             1 => head().prop_map(|head| Event::ReviewSkipped { head, why: Unreviewed::Label }),
             2 => head().prop_map(|head| Event::Merged { head, commit: "m".into(), by: MergedBy::Praxis }),
             1 => fault.prop_map(failed),

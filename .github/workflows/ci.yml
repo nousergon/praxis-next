@@ -19,6 +19,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      issues: read # the live test
+      pull-requests: read
+      statuses: read
       security-events: write # the secret scan reports to code scanning
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,5 +30,9 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: make check
+      - name: GitHub still understands our questions
+        run: cargo test --locked --quiet --test github -- --ignored
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - name: No secrets or deployment facts
         uses: nousergon/nousergon-lib/.github/actions/gitleaks@098827c97d5261cd4cae8338224763164c4ea0b4

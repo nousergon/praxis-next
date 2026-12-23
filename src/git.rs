@@ -28,9 +28,11 @@ pub struct Repo {
 }
 
 impl Repo {
-    /// Creates our copy, or finds it.
-    pub fn open(dir: PathBuf) -> Result<Self, Trouble> {
-        let repo = Self { dir };
+    /// Creates our copy of a repository, or finds it.
+    pub fn open(folder: &Path, name: &str) -> Result<Self, Trouble> {
+        let repo = Self {
+            dir: folder.join("repos").join(format!("{name}.git")),
+        };
         if !repo.dir.join("HEAD").exists() {
             fs::create_dir_all(&repo.dir).map_err(broken)?;
             repo.git(["init", "--bare", "--quiet"])?;

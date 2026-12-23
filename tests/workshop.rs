@@ -126,6 +126,7 @@ fn issue() -> Issue {
         labels: vec![],
         open: true,
         label: None,
+        problem: None,
     }
 }
 

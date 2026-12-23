@@ -13,7 +13,8 @@ use std::{
 };
 
 use praxis_core::{
-    Action, Cancelled, Draft, Event, Fault, Item, ItemId, MergedBy, Ours, Stage, StopReason, Unreviewed, Verdict, Work,
+    Action, Cancelled, Draft, Event, Fault, Item, ItemId, MergedBy, Ours, Review, Stage, StopReason, Unreviewed,
+    Verdict, Work,
 };
 use serde::Deserialize;
 use tracing::{info, warn};
@@ -46,7 +47,7 @@ impl From<Trouble> for Failure {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Issue {
     pub title: String,
     pub body: String,
@@ -54,6 +55,8 @@ pub struct Issue {
     pub open: bool,
     /// The latest act of putting the ready label on. `None` if the label is off.
     pub label: Option<String>,
+    /// Why it can't be worked on as it is.
+    pub problem: Option<praxis_core::Issue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,10 +83,10 @@ pub trait Hub: Sync {
     fn push(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
 
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble>;
-    fn open_pull(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
+    fn open_pull(&self, id: &ItemId, title: &str, text: &str) -> Result<(), Trouble>;
 
     fn has_verdict(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
-    fn write_verdict(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
+    fn write_verdict(&self, id: &ItemId, head: &str, text: &str) -> Result<(), Trouble>;
 
     fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
@@ -262,7 +265,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         if !item.stage.unfinished() {
             return Ok(Next::Finished);
         }
-        match self.advance(id, &item) {
+        let result = match self.advance(id, &item) {
+            Err(Interrupted::Failed(
+                Failure {
+                    fault: Fault::Issue(why),
+                    ..
+                },
+                _,
+            )) => self.stop(id, &item, StopReason::Issue(why)),
+            result => result,
+        };
+        match result {
             Ok(next) => Ok(next),
             Err(Interrupted::Ledger(error)) => Err(error),
             Err(Interrupted::Failed(failure, agent)) => {
@@ -317,6 +330,18 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return Ok(Next::Finished);
         }
 
+        // Once the change is reviewed, new words in the issue no longer matter.
+        if let Some(why) = issue.problem.filter(|_| item.stage != Stage::Landing) {
+            let fault = Fault::Issue(why);
+            return Err(Interrupted::Failed(
+                Failure {
+                    fault,
+                    detail: String::new(),
+                },
+                None,
+            ));
+        }
+
         let head = item.head.as_deref().unwrap_or_default();
         match item.stage {
             Stage::Ready | Stage::Drafting => self.draft(id, item, &issue),
@@ -341,7 +366,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     id,
                     Action::OpenPullRequest,
                     || Ok(self.hub.pull(id)?.is_some()),
-                    || self.hub.open_pull(id, head),
+                    || self.hub.open_pull(id, &issue.title, &introduce(id, item)),
                 )?;
                 self.review(id, item, &issue, head)
             }
@@ -353,7 +378,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     id,
                     Action::WriteVerdict,
                     || self.hub.has_verdict(id, head),
-                    || self.hub.write_verdict(id, head),
+                    || self.hub.write_verdict(id, head, &reviewed(item)),
                 )?;
                 if self.settings.land {
                     self.once(
@@ -455,7 +480,13 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         };
         match self.finish(id, &reviewer.name, session)? {
             Verdict::Pass => {
-                self.record(id, &Event::Approved { head: head.to_owned() })?;
+                self.record(
+                    id,
+                    &Event::Approved {
+                        head: head.to_owned(),
+                        by: reviewer.name.clone(),
+                    },
+                )?;
                 Ok(Next::Again)
             }
             Verdict::Fail { findings } if findings.is_empty() => failed(
@@ -566,6 +597,27 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     }
 }
 
+/// What a pull request says about itself.
+fn introduce(id: &ItemId, item: &Item) -> String {
+    let writer = item.writer.as_deref().unwrap_or("an agent");
+    format!(
+        "Closes #{}\n\nWritten by {writer}, through Praxis. The review is on the commit.",
+        id.number()
+    )
+}
+
+fn reviewed(item: &Item) -> String {
+    match &item.review {
+        Some(Review::By(reviewer)) => format!(
+            "Written by {}. Reviewed and passed by {reviewer}, which did not write it.",
+            item.writer.as_deref().unwrap_or("an agent"),
+        ),
+        Some(Review::Skipped(Unreviewed::Label)) => "Not reviewed. The issue's label says it needs none.".into(),
+        None => "Not reviewed.".into(),
+        Some(Review::Skipped(Unreviewed::Off)) => "Not reviewed. The settings turn review off.".into(),
+    }
+}
+
 fn explain(why: StopReason, findings: Option<&str>) -> String {
     let (what, next) = match why {
         StopReason::OutOfAttempts => ("every draft failed", "Make the issue clearer or smaller"),
@@ -579,7 +631,7 @@ fn explain(why: StopReason, findings: Option<&str>) -> String {
             "Review the pull request yourself",
         ),
         StopReason::TakenOver => ("someone else changed or closed its pull request", "Finish it by hand"),
-        StopReason::Issue => ("the issue can't be worked on as written", "Change the issue"),
+        StopReason::Issue(why) => (why.words(), "Correct that"),
     };
     let last = findings
         .map(|text| format!("\n\nThe last problem:\n\n{text}"))

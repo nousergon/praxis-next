@@ -15,6 +15,7 @@ One row per module. A new module adds its row.
 | `src/pi.rs` | What only Pi needs: its settings files and its token count |
 | `src/config.rs` | The settings file, and what each known agent needs |
 | `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
+| `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `sign_in.rs` gets tokens |
 | `src/git.rs`                      | Our copy of the code, and taking a change out of a folder without trusting it |
 | `crates/praxis-core/src/verdict.rs` | The form a review must answer in |
 | `src/main.rs`                     | The command line. Answers go to standard output, one JSON log line per key step to standard error |

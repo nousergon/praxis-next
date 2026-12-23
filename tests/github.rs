@@ -1,0 +1,334 @@
+//! What Praxis asks GitHub and makes of the answers, against a stand-in server.
+
+use std::{
+    process::Command,
+    sync::{Arc, Mutex},
+    thread::JoinHandle,
+};
+
+use praxis::{
+    engine::{Hub, PullState},
+    github::{App, Github, SignIn, VERDICT},
+};
+use praxis_core::{Issue, ItemId, Ours};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tiny_http::{Header, Response, Server};
+
+/// `POST /path {body}` for each request, newest last.
+type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+type Answer = Box<dyn Fn(&str, &Value) -> (u16, Value) + Send>;
+
+struct Setup {
+    github: Github,
+    asked: Asked,
+    server: Arc<Server>,
+    thread: Option<JoinHandle<()>>,
+    _folder: TempDir,
+}
+
+impl Setup {
+    fn new(sign_in: SignIn, answer: Answer) -> Self {
+        let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
+        let asked = Asked::default();
+        let thread = std::thread::spawn({
+            let (server, asked) = (Arc::clone(&server), Arc::clone(&asked));
+            move || {
+                for mut request in server.incoming_requests() {
+                    let body = serde_json::from_reader(request.as_reader()).unwrap_or_default();
+                    let what = format!("{} {}", request.method(), request.url());
+                    let (status, mut reply) = answer(&what, &body);
+                    asked.lock().unwrap().push((what, body));
+                    let mut response = Response::from_string(reply.to_string()).with_status_code(status);
+                    if let Some(left) = reply["left"].take().as_str() {
+                        response.add_header(Header::from_bytes("x-ratelimit-remaining", left).unwrap());
+                    }
+                    request.respond(response).unwrap();
+                }
+            }
+        });
+        let folder = TempDir::new().unwrap();
+        let github = Github::new(
+            &format!("http://{}", server.server_addr()),
+            sign_in,
+            vec!["o/r".into()],
+            "ready".into(),
+            vec!["sorter[bot]".into()],
+            folder.path().into(),
+        );
+        Self {
+            github,
+            asked,
+            server,
+            thread: Some(thread),
+            _folder: folder,
+        }
+    }
+
+    /// GitHub in which `owner` may change the repository and nobody else may.
+    fn with(issue: Value, pulls: Value) -> Self {
+        Self::new(
+            SignIn::Token("t".into()),
+            Box::new(move |what, _| match what {
+                "POST /graphql" => {
+                    let repository = json!({
+                        "squashMergeAllowed": true, "mergeCommitAllowed": true,
+                        "defaultBranchRef": { "name": "main" }, "issue": issue, "ref": null,
+                        "pullRequests": { "nodes": pulls },
+                    });
+                    (200, json!({ "data": { "repository": repository } }))
+                }
+                "GET /repos/o/r/collaborators/owner/permission" => (200, json!({ "permission": "admin" })),
+                _ => (200, json!({ "permission": "read" })),
+            }),
+        )
+    }
+
+    fn requests(&self, path: &str) -> Vec<Value> {
+        let asked = self.asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|(what, _)| what == path)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        self.server.unblock();
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+fn id() -> ItemId {
+    "o/r#7".parse().unwrap()
+}
+
+fn user(login: &str) -> Value {
+    json!({ "login": login, "__typename": "User" })
+}
+
+/// An issue labelled on day 5.
+fn issue(labelled_by: Value, edits: Value, renames: &[Value]) -> Value {
+    let mut events = vec![json!({
+        "__typename": "LabeledEvent", "id": "L1", "createdAt": "2026-01-05T00:00:00Z",
+        "label": { "name": "Ready" }, "actor": labelled_by,
+    })];
+    events.extend_from_slice(renames);
+    json!({
+        "number": 7, "title": "t", "body": "## Acceptance\nit works", "state": "OPEN",
+        "labels": { "nodes": [{ "name": "Ready" }] },
+        "userContentEdits": { "nodes": edits },
+        "timelineItems": { "nodes": events },
+    })
+}
+
+fn pull(number: u64, state: &str, ended: Option<&str>, fork: bool) -> Value {
+    json!({
+        "id": format!("P{number}"), "number": number, "state": state, "headRefOid": format!("c{number}"),
+        "closedAt": ended, "isCrossRepository": fork,
+        "mergeCommit": (state == "MERGED").then(|| json!({ "oid": "m" })),
+        "autoMergeRequest": null, "mergeQueueEntry": null,
+    })
+}
+
+#[test]
+fn a_stranger_who_gets_their_words_to_an_agent() {
+    let edit = |day: u32, by: Value| json!([{ "editedAt": format!("2026-01-0{day}T00:00:00Z"), "editor": by }]);
+    let rename = json!({
+        "__typename": "RenamedTitleEvent", "createdAt": "2026-01-06T00:00:00Z", "actor": user("stranger"),
+    });
+    let bot = |login: &str| json!({ "login": login, "__typename": "Bot" });
+    for (issue, problem) in [
+        (issue(user("owner"), json!([]), &[]), None),
+        (issue(user("stranger"), json!([]), &[]), Some(Issue::LabelledByStranger)),
+        (issue(Value::Null, json!([]), &[]), Some(Issue::LabelledByStranger)),
+        (issue(bot("sorter"), json!([]), &[]), None),
+        (issue(bot("other"), json!([]), &[]), Some(Issue::LabelledByStranger)),
+        // Someone with the bot's name but not its kind.
+        (issue(user("sorter"), json!([]), &[]), Some(Issue::LabelledByStranger)),
+        (issue(user("owner"), edit(4, user("stranger")), &[]), None),
+        (
+            issue(user("owner"), edit(6, user("stranger")), &[]),
+            Some(Issue::ChangedAfterLabel),
+        ),
+        (issue(user("owner"), edit(6, user("owner")), &[]), None),
+        (
+            issue(user("owner"), json!([]), &[rename]),
+            Some(Issue::ChangedAfterLabel),
+        ),
+    ] {
+        let setup = Setup::with(issue.clone(), json!([]));
+        assert_eq!((&setup.github).issue(&id()).unwrap().problem, problem, "{issue}");
+    }
+}
+
+#[test]
+fn a_pull_request_that_is_not_ours_or_not_from_this_round() {
+    let labelled = || issue(user("owner"), json!([]), &[]);
+    let found = |pulls| (&Setup::with(labelled(), pulls).github).pull(&id()).unwrap();
+
+    assert!(found(json!([pull(1, "OPEN", None, true)])).is_none(), "a fork's");
+    let last_round = json!([
+        pull(1, "CLOSED", Some("2026-01-04T00:00:00Z"), false),
+        pull(2, "MERGED", Some("2026-01-04T00:00:00Z"), false),
+    ]);
+    assert!(found(last_round).is_none());
+
+    let now = found(json!([
+        pull(3, "MERGED", Some("2026-01-06T00:00:00Z"), false),
+        pull(4, "OPEN", None, true)
+    ]));
+    let now = now.unwrap();
+    assert_eq!(
+        (now.head.as_str(), now.state),
+        ("c3", PullState::Merged { commit: "m".into() })
+    );
+}
+
+#[test]
+fn a_merge_of_something_other_than_the_checked_commit() {
+    let setup = Setup::new(
+        SignIn::Token("t".into()),
+        Box::new(|what, body| match what {
+            "POST /graphql" if body["query"].as_str().unwrap().contains("mutation") => (
+                200,
+                json!({ "errors": [{ "type": "UNPROCESSABLE", "message": "in clean status" }] }),
+            ),
+            "POST /graphql" => {
+                let pulls = json!({ "nodes": [pull(9, "OPEN", None, false)] });
+                (
+                    200,
+                    json!({ "data": { "repository": { "squashMergeAllowed": true, "pullRequests": pulls } } }),
+                )
+            }
+            _ => (200, json!({})),
+        }),
+    );
+    (&setup.github).request_merge(&id(), "c9").unwrap();
+    let asked = setup.requests("POST /graphql");
+    assert_eq!(
+        asked.last().unwrap()["variables"],
+        json!({ "pull": "P9", "head": "c9", "method": "SQUASH" })
+    );
+    let merged = setup.requests("PUT /repos/o/r/pulls/9/merge");
+    assert_eq!(merged, [json!({ "sha": "c9", "merge_method": "squash" })]);
+}
+
+#[test]
+fn trouble_that_is_blamed_on_the_wrong_thing() {
+    for (status, reply, what) in [
+        (401, json!({ "message": "Bad credentials" }), Ours::Credential),
+        (403, json!({ "message": "Resource not accessible" }), Ours::Credential),
+        (403, json!({ "message": "rate limit", "left": "0" }), Ours::Unreachable),
+        (502, json!({}), Ours::Unreachable),
+        (422, json!({ "message": "Validation Failed" }), Ours::Refused),
+        (
+            200,
+            json!({ "errors": [{ "type": "RATE_LIMITED", "message": "wait" }] }),
+            Ours::Unreachable,
+        ),
+        (
+            200,
+            json!({ "errors": [{ "type": "NOT_FOUND", "path": ["repository"], "message": "no" }] }),
+            Ours::Refused,
+        ),
+    ] {
+        let setup = Setup::new(
+            SignIn::Token("t".into()),
+            Box::new({
+                let reply = reply.clone();
+                move |_, _| (status, reply.clone())
+            }),
+        );
+        assert_eq!(
+            (&setup.github).pushed(&id()).unwrap_err().what,
+            what,
+            "{status} {reply}"
+        );
+    }
+}
+
+#[test]
+fn a_deleted_issue_that_stops_everything() {
+    let setup = Setup::new(
+        SignIn::Token("t".into()),
+        Box::new(|_, _| {
+            let error = json!([{ "type": "NOT_FOUND", "path": ["repository", "issue"], "message": "no" }]);
+            (
+                200,
+                json!({ "data": { "repository": { "issue": null } }, "errors": error }),
+            )
+        }),
+    );
+    assert!(!(&setup.github).issue(&id()).unwrap().open);
+}
+
+#[test]
+fn a_verdict_that_someone_else_can_write_or_a_token_that_can_do_too_much() {
+    let key = Command::new("openssl")
+        .args(["genrsa", "-traditional", "2048"])
+        .output()
+        .unwrap();
+    let key = String::from_utf8(key.stdout).unwrap();
+    let app = App::new("42".into(), &key).unwrap();
+    let setup = Setup::new(
+        SignIn::App(app),
+        Box::new(|what, _| match what {
+            "GET /repos/o/r/installation" => (200, json!({ "id": 5 })),
+            "POST /app/installations/5/access_tokens" => (201, json!({ "token": "short" })),
+            _ if what.contains("/commits/fake/") => {
+                let run = json!({ "name": VERDICT, "conclusion": "success", "app": { "id": 41, "client_id": "x" } });
+                (200, json!({ "check_runs": [run] }))
+            }
+            _ => {
+                let run = json!({ "name": VERDICT, "conclusion": "success", "app": { "id": 42, "client_id": "y" } });
+                (200, json!({ "check_runs": [run] }))
+            }
+        }),
+    );
+    assert!(!(&setup.github).has_verdict(&id(), "fake").unwrap());
+    assert!((&setup.github).has_verdict(&id(), "real").unwrap());
+    (&setup.github).write_verdict(&id(), "real", "Good").unwrap();
+    let written = &setup.requests("POST /repos/o/r/check-runs")[0];
+    assert_eq!(
+        (&written["name"], &written["head_sha"]),
+        (&json!(VERDICT), &json!("real"))
+    );
+
+    let tokens = setup.requests("POST /app/installations/5/access_tokens");
+    assert_eq!(tokens.len(), 2, "tokens are made again for every request");
+    assert_eq!(
+        tokens[1],
+        json!({ "repositories": ["r"], "permissions": { "checks": "write" } })
+    );
+}
+
+/// Real questions to the real GitHub, which refuses a word it doesn't know. CI runs it, with a token that can only read.
+#[test]
+#[ignore = "needs GITHUB_TOKEN and GITHUB_REPOSITORY"]
+fn a_question_that_github_does_not_understand() {
+    let variable = |name| std::env::var(name).unwrap();
+    let repo = variable("GITHUB_REPOSITORY");
+    let github = &Github::new(
+        "https://api.github.com",
+        SignIn::Token(variable("GITHUB_TOKEN")),
+        vec![repo.clone()],
+        "ready".into(),
+        vec![],
+        "unused".into(),
+    );
+    let missing: ItemId = format!("{repo}#999999").parse().unwrap();
+    github.ready().unwrap();
+    assert!(!github.issue(&missing).unwrap().open);
+    assert!(github.pull(&missing).unwrap().is_none());
+    assert!(github.pushed(&missing).unwrap().is_none());
+    assert!(
+        !github
+            .has_comment(&"nousergon/praxis-next#1".parse().unwrap(), "none")
+            .unwrap()
+    );
+    let head = variable("GITHUB_SHA");
+    assert!(!github.has_verdict(&missing, &head).unwrap());
+}

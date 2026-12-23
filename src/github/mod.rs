@@ -1,0 +1,534 @@
+//! GitHub: issues in, pull requests, comments and verdicts out.
+
+mod http;
+mod sign_in;
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use praxis_core::{ItemId, Ours};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub use self::sign_in::{App, SignIn};
+use self::{
+    http::{Http, trouble},
+    sign_in::Purpose,
+};
+use crate::{
+    engine::{Hub, Issue, Pull, PullState, Trouble},
+    git::{self, Remote, Repo},
+    workshop::Source,
+};
+
+/// The name of our verdict on a commit. GitHub's rules can require it.
+pub const VERDICT: &str = "Praxis review";
+
+/// How long an answer about someone's access is believed.
+const BELIEVED: Duration = Duration::from_secs(600);
+
+const ISSUE: &str = "
+fragment issue on Issue {
+  number title body state
+  labels(first: 100) { nodes { name } }
+  userContentEdits(first: 50) { nodes { editedAt editor { login __typename } } }
+  timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes {
+    __typename
+    ... on LabeledEvent { id createdAt label { name } actor { login __typename } }
+    ... on RenamedTitleEvent { createdAt actor { login __typename } }
+  } }
+}";
+
+const READY: &str = "
+query($owner: String!, $name: String!, $label: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issues(labels: [$label], states: OPEN, first: 100, after: $after) {
+      nodes { ...issue }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}";
+
+const ITEM: &str = "
+query($owner: String!, $name: String!, $number: Int!, $branch: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) {
+    squashMergeAllowed mergeCommitAllowed
+    defaultBranchRef { name }
+    issue(number: $number) { ...issue }
+    ref(qualifiedName: $ref) { target { oid } }
+    pullRequests(headRefName: $branch, last: 20) { nodes {
+      id number state headRefOid closedAt isCrossRepository
+      mergeCommit { oid } autoMergeRequest { enabledAt } mergeQueueEntry { id }
+    } }
+  }
+}";
+
+const MERGE: &str = "
+mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $pull, expectedHeadOid: $head, mergeMethod: $method }) {
+    clientMutationId
+  }
+}";
+
+pub struct Github {
+    http: Http,
+    sign_in: SignIn,
+    repos: Vec<String>,
+    ready_label: String,
+    /// Accounts whose label counts although GitHub gives them no access of their own, such as bots.
+    trusted: Vec<String>,
+    /// Where our copies of the code are.
+    folder: PathBuf,
+    access: Mutex<HashMap<(String, String), (bool, Instant)>>,
+}
+
+impl Github {
+    /// `api` is `https://api.github.com`, except in a test.
+    pub fn new(
+        api: &str,
+        sign_in: SignIn,
+        repos: Vec<String>,
+        ready_label: String,
+        trusted: Vec<String>,
+        folder: PathBuf,
+    ) -> Self {
+        Self {
+            http: Http::new(api),
+            sign_in,
+            repos,
+            ready_label,
+            trusted,
+            folder,
+            access: Mutex::default(),
+        }
+    }
+
+    fn token(&self, repo: &str, purpose: Purpose) -> Result<String, Trouble> {
+        self.sign_in.token(&self.http, repo, purpose)
+    }
+
+    /// Everything about an item, in one question.
+    fn look(&self, id: &ItemId) -> Result<Repository, Trouble> {
+        let (owner, name) = id.repo().split_once('/').unwrap_or_default();
+        let branch = git::branch(id.number());
+        let variables = json!({
+            "owner": owner, "name": name, "number": id.number(),
+            "ref": format!("refs/heads/{branch}"), "branch": branch,
+        });
+        self.ask(id.repo(), Purpose::Read, &format!("{ITEM}{ISSUE}"), &variables)
+    }
+
+    fn ask(&self, repo: &str, purpose: Purpose, query: &str, variables: &Value) -> Result<Repository, Trouble> {
+        let data = self.http.graphql(&self.token(repo, purpose)?, query, variables)?;
+        let answer: Option<Repository> = serde_json::from_value(data["repository"].clone())
+            .map_err(|error| trouble(Ours::Unreachable, format!("GitHub's answer makes no sense: {error}")))?;
+        answer.ok_or_else(|| trouble(Ours::Refused, format!("GitHub knows no repository {repo}")))
+    }
+
+    /// The pull request for this round of work. One that ended before the label was put on belongs to the last round.
+    fn current<'a>(&self, at: &'a Repository) -> Option<&'a PullNode> {
+        let label = at.issue.as_ref().and_then(|issue| issue.label(&self.ready_label));
+        let since = label.map(|label| label.created_at.as_str()).unwrap_or_default();
+        let pulls = at.pull_requests.as_ref()?;
+        pulls.nodes.iter().rev().find(|pull| {
+            // Anyone can use our branch's name in their own fork.
+            !pull.is_cross_repository && (pull.state == "OPEN" || pull.closed_at.as_deref() >= Some(since))
+        })
+    }
+
+    fn open(&self, id: &ItemId) -> Result<(Repository, PullNode), Trouble> {
+        let at = self.look(id)?;
+        let pull = self.current(&at).cloned();
+        let pull = pull.ok_or_else(|| trouble(Ours::Refused, format!("{id} has no pull request")))?;
+        Ok((at, pull))
+    }
+
+    fn problem(&self, repo: &str, issue: &IssueNode) -> Result<Option<praxis_core::Issue>, Trouble> {
+        let Some(label) = issue.label(&self.ready_label) else {
+            return Ok(None);
+        };
+        if !self.may_change(repo, label.actor.as_ref())? {
+            return Ok(Some(praxis_core::Issue::LabelledByStranger));
+        }
+        let edits = issue.user_content_edits.nodes.iter();
+        let edits = edits.map(|edit| (&edit.edited_at, &edit.editor));
+        let renames = issue
+            .timeline_items
+            .nodes
+            .iter()
+            .filter(|event| event.is("RenamedTitleEvent"));
+        for (at, by) in edits.chain(renames.map(|event| (&event.created_at, &event.actor))) {
+            if *at > label.created_at && !self.may_change(repo, by.as_ref())? {
+                return Ok(Some(praxis_core::Issue::ChangedAfterLabel));
+            }
+        }
+        Ok(praxis_core::Issue::missing_from(&issue.body))
+    }
+
+    /// Whether this account may change the repository anyway.
+    fn may_change(&self, repo: &str, who: Option<&Actor>) -> Result<bool, Trouble> {
+        let Some(who) = who else { return Ok(false) };
+        let bot = who.kind == "Bot";
+        let login = if bot {
+            format!("{}[bot]", who.login)
+        } else {
+            who.login.clone()
+        };
+        if self.trusted.iter().any(|name| name.eq_ignore_ascii_case(&login)) {
+            return Ok(true);
+        }
+        if bot {
+            return Ok(false);
+        }
+        let entry = (repo.to_owned(), login);
+        let known = |access: &HashMap<_, (bool, Instant)>| {
+            let (may, asked) = access.get(&entry)?;
+            (asked.elapsed() < BELIEVED).then_some(*may)
+        };
+        if let Some(may) = known(&self.access.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return Ok(may);
+        }
+        let token = self.token(repo, Purpose::Read)?;
+        let answer = self
+            .http
+            .get(&token, &format!("/repos/{repo}/collaborators/{}/permission", entry.1))?;
+        let may = matches!(answer["permission"].as_str(), Some("admin" | "write"));
+        let mut access = self.access.lock().unwrap_or_else(PoisonError::into_inner);
+        access.insert(entry, (may, Instant::now()));
+        Ok(may)
+    }
+
+    fn describe(&self, node: IssueNode, problem: Option<praxis_core::Issue>) -> Issue {
+        Issue {
+            label: node
+                .label(&self.ready_label)
+                .map(|event| format!("{} {}", event.created_at, event.id)),
+            title: node.title,
+            body: node.body,
+            labels: node.labels.nodes.into_iter().map(|label| label.name).collect(),
+            open: node.state == "OPEN",
+            problem,
+        }
+    }
+}
+
+impl Hub for &Github {
+    fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
+        let mut ready = vec![];
+        for repo in &self.repos {
+            let (owner, name) = repo.split_once('/').unwrap_or_default();
+            let mut after = None;
+            loop {
+                let variables = json!({ "owner": owner, "name": name, "label": self.ready_label, "after": after });
+                let at = self.ask(repo, Purpose::Read, &format!("{READY}{ISSUE}"), &variables)?;
+                let Some(issues) = at.issues else { break };
+                for issue in issues.nodes {
+                    let id = format!("{repo}#{}", issue.number).parse();
+                    ready.push((
+                        id.map_err(|_| trouble(Ours::Refused, format!("{repo} is no name")))?,
+                        issue,
+                    ));
+                }
+                after = issues.page_info.end_cursor;
+                if !issues.page_info.has_next_page {
+                    break;
+                }
+            }
+        }
+        Ok(ready
+            .into_iter()
+            .map(|(id, issue)| (id, self.describe(issue, None)))
+            .collect())
+    }
+
+    fn issue(&self, id: &ItemId) -> Result<Issue, Trouble> {
+        let issue = self.look(id)?.issue;
+        // A deleted or moved issue is as good as closed.
+        let Some(issue) = issue else {
+            return Ok(Issue::default());
+        };
+        let problem = self.problem(id.repo(), &issue)?;
+        Ok(self.describe(issue, problem))
+    }
+
+    fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble> {
+        Ok(self.look(id)?.branch.map(|branch| branch.target.oid))
+    }
+
+    fn push(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
+        let repo = Repo::open(&self.folder, id.repo())?;
+        let remote = Remote {
+            token: Some(self.token(id.repo(), Purpose::Push)?),
+            ..address(id.repo())
+        };
+        repo.push(&remote, id.number(), head)
+    }
+
+    fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble> {
+        let at = self.look(id)?;
+        let Some(pull) = self.current(&at) else {
+            return Ok(None);
+        };
+        let state = match (pull.state.as_str(), &pull.merge_commit) {
+            ("OPEN", _) => PullState::Open,
+            ("MERGED", Some(commit)) => PullState::Merged {
+                commit: commit.oid.clone(),
+            },
+            _ => PullState::Closed,
+        };
+        Ok(Some(Pull {
+            head: pull.head_ref_oid.clone(),
+            state,
+        }))
+    }
+
+    fn open_pull(&self, id: &ItemId, title: &str, text: &str) -> Result<(), Trouble> {
+        let base = self.look(id)?.default_branch_ref.map(|branch| branch.name);
+        let pull = json!({ "title": title, "body": text, "head": git::branch(id.number()), "base": base });
+        let token = self.token(id.repo(), Purpose::Talk)?;
+        self.http
+            .post(&token, &format!("/repos/{}/pulls", id.repo()), &pull)
+            .map(drop)
+    }
+
+    fn has_verdict(&self, id: &ItemId, head: &str) -> Result<bool, Trouble> {
+        let token = self.token(id.repo(), Purpose::Read)?;
+        let commit = format!("/repos/{}/commits/{head}", id.repo());
+        let (path, list) = match &self.sign_in {
+            SignIn::App(_) => ("check-runs?per_page=100&filter=latest", "check_runs"),
+            SignIn::Token(_) => ("status?per_page=100", "statuses"),
+        };
+        let answer = self.http.get(&token, &format!("{commit}/{path}"))?;
+        let empty = vec![];
+        let passed = |entry: &Value| match &self.sign_in {
+            // Another app may use the same name.
+            SignIn::App(app) => entry["name"] == VERDICT && entry["conclusion"] == "success" && app.is(&entry["app"]),
+            SignIn::Token(_) => entry["context"] == VERDICT && entry["state"] == "success",
+        };
+        Ok(answer[list].as_array().unwrap_or(&empty).iter().any(passed))
+    }
+
+    fn write_verdict(&self, id: &ItemId, head: &str, text: &str) -> Result<(), Trouble> {
+        let token = self.token(id.repo(), Purpose::Verdict)?;
+        let repo = format!("/repos/{}", id.repo());
+        let (path, verdict) = match &self.sign_in {
+            SignIn::App(_) => (
+                format!("{repo}/check-runs"),
+                json!({
+                    "name": VERDICT, "head_sha": head, "status": "completed", "conclusion": "success",
+                    "output": { "title": VERDICT, "summary": text },
+                }),
+            ),
+            SignIn::Token(_) => (
+                format!("{repo}/statuses/{head}"),
+                json!({ "context": VERDICT, "state": "success", "description": shorten(text, 140) }),
+            ),
+        };
+        self.http.post(&token, &path, &verdict).map(drop)
+    }
+
+    fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble> {
+        let (_, pull) = self.open(id)?;
+        Ok(pull.head_ref_oid == head && (pull.auto_merge_request.is_some() || pull.merge_queue_entry.is_some()))
+    }
+
+    /// GitHub merges once everything it requires has passed. If nothing is
+    /// left to wait for it refuses to wait, so then it is asked to merge now.
+    fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
+        let (at, pull) = self.open(id)?;
+        let method = match at {
+            Repository {
+                squash_merge_allowed: Some(true),
+                ..
+            } => "squash",
+            Repository {
+                merge_commit_allowed: Some(true),
+                ..
+            } => "merge",
+            _ => "rebase",
+        };
+        let token = self.token(id.repo(), Purpose::Merge)?;
+        let wanted = json!({ "pull": pull.id, "head": head, "method": method.to_uppercase() });
+        if self.http.graphql(&token, MERGE, &wanted).is_ok() {
+            return Ok(());
+        }
+        let path = format!("/repos/{}/pulls/{}/merge", id.repo(), pull.number);
+        self.http
+            .put(&token, &path, &json!({ "sha": head, "merge_method": method }))
+            .map(drop)
+    }
+
+    fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble> {
+        let token = self.token(id.repo(), Purpose::Read)?;
+        for page in 1.. {
+            let path = format!(
+                "/repos/{}/issues/{}/comments?per_page=100&page={page}",
+                id.repo(),
+                id.number()
+            );
+            let answer = self.http.get(&token, &path)?;
+            let comments = answer.as_array().map(Vec::as_slice).unwrap_or_default();
+            if comments.iter().any(|comment| {
+                comment["body"]
+                    .as_str()
+                    .is_some_and(|body| body.contains(&hidden(mark)))
+            }) {
+                return Ok(true);
+            }
+            if comments.len() < 100 {
+                break;
+            }
+        }
+        Ok(false)
+    }
+
+    fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble> {
+        let token = self.token(id.repo(), Purpose::Talk)?;
+        let path = format!("/repos/{}/issues/{}/comments", id.repo(), id.number());
+        let body = format!("{text}\n\n{}", hidden(mark));
+        self.http.post(&token, &path, &json!({ "body": body })).map(drop)
+    }
+}
+
+impl Source for &Github {
+    fn remote(&self, repo: &str) -> Result<Remote, Trouble> {
+        Ok(Remote {
+            token: Some(self.token(repo, Purpose::Read)?),
+            ..address(repo)
+        })
+    }
+}
+
+fn address(repo: &str) -> Remote {
+    Remote {
+        url: format!("https://github.com/{repo}.git"),
+        token: None,
+    }
+}
+
+fn hidden(mark: &str) -> String {
+    format!("<!-- praxis {mark} -->")
+}
+
+fn shorten(text: &str, most: usize) -> String {
+    text.chars().take(most).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    squash_merge_allowed: Option<bool>,
+    merge_commit_allowed: Option<bool>,
+    default_branch_ref: Option<Name>,
+    issue: Option<IssueNode>,
+    issues: Option<Page>,
+    #[serde(rename = "ref")]
+    branch: Option<Branch>,
+    pull_requests: Option<Nodes<PullNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page {
+    nodes: Vec<IssueNode>,
+    page_info: PageInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Name {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Branch {
+    target: Commit,
+}
+
+#[derive(Clone, Deserialize)]
+struct Commit {
+    oid: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullNode {
+    id: String,
+    number: u64,
+    state: String,
+    head_ref_oid: String,
+    closed_at: Option<String>,
+    is_cross_repository: bool,
+    merge_commit: Option<Commit>,
+    auto_merge_request: Option<Value>,
+    merge_queue_entry: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueNode {
+    number: u64,
+    title: String,
+    body: String,
+    state: String,
+    labels: Nodes<Name>,
+    user_content_edits: Nodes<Edit>,
+    timeline_items: Nodes<Happened>,
+}
+
+#[derive(Deserialize)]
+struct Actor {
+    login: String,
+    #[serde(rename = "__typename")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Edit {
+    edited_at: String,
+    editor: Option<Actor>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Happened {
+    #[serde(rename = "__typename")]
+    kind: String,
+    #[serde(default)]
+    id: String,
+    created_at: String,
+    label: Option<Name>,
+    actor: Option<Actor>,
+}
+
+impl Happened {
+    fn is(&self, kind: &str) -> bool {
+        self.kind == kind
+    }
+}
+
+impl IssueNode {
+    /// The latest act of putting a label on, if it is still on.
+    fn label(&self, name: &str) -> Option<&Happened> {
+        let on = |label: &Name| label.name.eq_ignore_ascii_case(name);
+        self.labels.nodes.iter().find(|label| on(label))?;
+        let mut events = self.timeline_items.nodes.iter().rev();
+        events.find(|event| event.is("LabeledEvent") && event.label.as_ref().is_some_and(on))
+    }
+}

@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    fs,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -13,9 +14,10 @@ use thiserror::Error;
 
 use crate::{
     engine::{Agent, ReviewBy, Settings},
+    github::{App, Github, SignIn},
     pi::{self, Price},
     sandbox::Host,
-    workshop::{Limits, Program, Project, Shop, SignIn},
+    workshop::{Limits, Program, Project, Shop, SignInFile},
 };
 
 #[derive(Debug, Error)]
@@ -43,10 +45,12 @@ pub struct Config {
     #[serde(default = "observe")]
     pub level: Level,
     #[serde(default = "ready")]
-    pub ready_label: String,
+    ready_label: String,
     /// Where Praxis keeps its ledger and its copies of the code.
     #[serde(default = "folder")]
     pub folder: PathBuf,
+    #[serde(default)]
+    github: GithubSettings,
     repo: Vec<Repository>,
     router: Option<Router>,
     agents: BTreeMap<String, AgentSettings>,
@@ -55,6 +59,19 @@ pub struct Config {
     limits: LimitSettings,
     #[serde(default)]
     sandbox: SandboxSettings,
+}
+
+/// How to sign in: with an app, or with one token for everything.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct GithubSettings {
+    app_id: Option<String>,
+    /// The app's private key file.
+    key_file: Option<PathBuf>,
+    /// The variable that holds a token, if there is no app.
+    token_env: Option<String>,
+    /// Accounts whose label counts although they have no access of their own, such as `name[bot]`.
+    trusted: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,8 +176,34 @@ impl Config {
         Ok(config)
     }
 
-    pub fn repos(&self) -> impl Iterator<Item = &str> {
-        self.repo.iter().map(|repo| repo.name.as_str())
+    /// `variable` reads Praxis's own environment.
+    pub fn github(&self, variable: impl Fn(&str) -> Option<String>) -> Result<Github, Error> {
+        let settings = &self.github;
+        let sign_in = match (&settings.app_id, &settings.key_file) {
+            (Some(id), Some(file)) => {
+                let key = fs::read_to_string(file)
+                    .map_err(|error| wrong(format!("the key file {} can't be read: {error}", file.display())))?;
+                SignIn::App(App::new(id.clone(), &key).map_err(|error| wrong(error.detail))?)
+            }
+            (None, None) => {
+                let name = settings.token_env.as_deref().unwrap_or("GITHUB_TOKEN");
+                let token = variable(name).filter(|token| !token.is_empty());
+                SignIn::Token(token.ok_or_else(|| wrong(format!("GitHub needs the variable {name}, or an app")))?)
+            }
+            _ => return Err(wrong("github.app_id and github.key_file go together")),
+        };
+        // Only an app's verdict can be told from one that somebody else wrote.
+        if self.level == Level::Land && matches!(sign_in, SignIn::Token(_)) {
+            return Err(wrong("level = \"land\" needs a GitHub app"));
+        }
+        Ok(Github::new(
+            "https://api.github.com",
+            sign_in,
+            self.repo.iter().map(|repo| repo.name.clone()).collect(),
+            self.ready_label.clone(),
+            settings.trusted.clone(),
+            self.folder.clone(),
+        ))
     }
 
     pub fn settings(&self) -> Result<Settings, Error> {
@@ -257,7 +300,7 @@ impl Config {
                 program.review_mode = Some("read-only".into());
                 program.hosts = hosts(&["chatgpt.com:443", "api.openai.com:443", "auth.openai.com:443"])?;
                 let home = variable("HOME").unwrap_or_default();
-                program.sign_in = Some(SignIn {
+                program.sign_in = Some(SignInFile {
                     from: PathBuf::from(home).join(".codex/auth.json"),
                     to: ".codex/auth.json".into(),
                 });

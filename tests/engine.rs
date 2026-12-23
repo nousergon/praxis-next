@@ -108,12 +108,13 @@ impl Hub for &World {
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble> {
         Ok(self.call(|s| s.pulls.get(id).cloned()))
     }
-    fn open_pull(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
+    fn open_pull(&self, id: &ItemId, _: &str, _: &str) -> Result<(), Trouble> {
         self.change("open pull".into(), |s| {
+            let head = s.branch[id].clone();
             s.pulls.insert(
                 id.clone(),
                 Pull {
-                    head: head.into(),
+                    head,
                     state: PullState::Open,
                 },
             );
@@ -122,7 +123,7 @@ impl Hub for &World {
     fn has_verdict(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
         Ok(self.call(|s| s.verdicts.contains(head)))
     }
-    fn write_verdict(&self, _: &ItemId, head: &str) -> Result<(), Trouble> {
+    fn write_verdict(&self, _: &ItemId, head: &str, _: &str) -> Result<(), Trouble> {
         self.change(format!("verdict {head}"), |s| {
             s.verdicts.insert(head.into());
         })
@@ -242,6 +243,7 @@ impl Setup {
             labels: vec!["ready".into()],
             open: true,
             label: Some("1".into()),
+            problem: None,
         };
         world.state().issues.insert(id(), issue);
         Self {

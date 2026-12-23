@@ -51,7 +51,10 @@ fn an_event_that_can_not_happen_is_written_anyway() {
     let (_dir, path) = file();
     drafting(&path);
     let mut ledger = Ledger::open(&path).unwrap();
-    let approved = Event::Approved { head: "a".into() };
+    let approved = Event::Approved {
+        head: "a".into(),
+        by: "two".into(),
+    };
     assert!(matches!(ledger.record(&item(1), &approved), Err(Error::Illegal { .. })));
     assert_eq!(ledger.item(&item(1)).unwrap().unwrap().stage, Stage::Drafting);
 }
