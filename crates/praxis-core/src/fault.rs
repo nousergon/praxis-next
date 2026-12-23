@@ -36,6 +36,22 @@ pub enum Ours {
     Interrupted,
 }
 
+impl Ours {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Unreachable => "it does not answer",
+            Self::Credential => "the sign-in is missing or was refused",
+            Self::Refused => "GitHub refused a request",
+            Self::AgentStopped => "the agent ends without finishing",
+            Self::Sandbox => "the sandbox can't start",
+            Self::Git => "its copy of the code can't be used",
+            Self::BrokenBase => "the check fails without any change",
+            Self::NoVerdict => "the review gave no verdict",
+            Self::Interrupted => "Praxis was stopped",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Draft {

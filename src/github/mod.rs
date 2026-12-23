@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::warn;
 
+pub(crate) use self::http::web;
 pub use self::sign_in::{App, SignIn};
 use self::{
     http::{Http, trouble},

@@ -19,7 +19,10 @@ use praxis_core::{
 use serde::Deserialize;
 use tracing::{field::debug, info, warn};
 
-use crate::ledger::{self, Ledger};
+use crate::{
+    alert::Alerts,
+    ledger::{self, Ledger},
+};
 
 /// How long an agent that failed us rests at first, and how often an unmerged pull request is looked at.
 const REST: Duration = Duration::from_secs(60);
@@ -201,23 +204,27 @@ pub struct Engine<H, W> {
     hub: H,
     workshop: W,
     settings: Settings,
+    alerts: Alerts,
     /// Agents that failed us: how often in a row, and when to try them again.
     resting: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
 impl<H: Hub, W: Workshop> Engine<H, W> {
-    pub fn new(ledger: Ledger, hub: H, workshop: W, settings: Settings) -> Self {
+    pub fn new(ledger: Ledger, hub: H, workshop: W, settings: Settings, alerts: Alerts) -> Self {
         Self {
             ledger: Mutex::new(ledger),
             hub,
             workshop,
             settings,
+            alerts,
             resting: Mutex::default(),
         }
     }
 
     /// Works until `stop` is set. A ledger that can't be trusted ends it at once.
     pub fn run(&self, stop: &AtomicBool) -> Result<(), ledger::Error> {
+        // Before the first look at GitHub, which can be slow.
+        self.ledger().alive()?;
         let queue = Queue::default();
         std::thread::scope(|scope| {
             let workers: Vec<_> = (0..self.settings.parallel.max(1))
@@ -228,7 +235,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             while !stop.load(Ordering::Relaxed) {
                 if looked.is_none_or(|at| at.elapsed() >= REST) {
                     looked = Some(Instant::now());
-                    result = self.admit();
+                    result = self.admit().and_then(|()| self.ledger().alive());
                 }
                 // A worker only ends early if the ledger failed or it panicked. Then nothing may go on.
                 if result.is_err() || workers.iter().any(std::thread::ScopedJoinHandle::is_finished) {
@@ -268,6 +275,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             Ok(ready) => ready,
             Err(trouble) => {
                 warn!(fault = ?trouble.what, "can't list issues");
+                self.alerts.fault(trouble.what, "GitHub");
                 return Ok(());
             }
         };
@@ -314,6 +322,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     let (times, until) = resting.entry(agent.clone()).or_insert((0, Instant::now()));
                     *until = Instant::now() + REST * 2_u32.pow((*times).min(6));
                     *times += 1;
+                }
+                if let Fault::Ours(what) = failure.fault {
+                    self.alerts.fault(what, agent.as_deref().unwrap_or(id.repo()));
                 }
                 // Another agent may be able to do it now. Without one, only time helps.
                 let next = if ours && agent.is_none() {
@@ -642,6 +653,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             || self.hub.comment(id, &mark, &text),
         )?;
         self.record(id, &Event::Stopped { why })?;
+        self.alerts.stopped(&id.to_string(), why);
         Ok(Next::Finished)
     }
 

@@ -9,6 +9,7 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use praxis::{
+    alert::Alerts,
     config::{Config, Level},
     engine::{Engine, Hub, Next},
     git::branch,
@@ -50,6 +51,8 @@ enum Command {
         #[arg(long, default_value = ".")]
         code: PathBuf,
     },
+    /// Say whether Praxis is running, and what it is doing. It fails if it is not running or stuck
+    Status,
     /// Show what was done, how well and at what cost
     Metrics {
         /// Only issues taken in the last so many days
@@ -74,6 +77,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         Command::Doctor => doctor(&config)?,
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
+        Command::Status => status(&ledger)?,
         Command::Metrics { days, json } => {
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let since = days.map_or(0, |days| now.saturating_sub(days.saturating_mul(86_400)));
@@ -94,6 +98,37 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+/// The loop looks around every minute, but a slow GitHub can take it a few.
+const STUCK: Duration = Duration::from_secs(10 * 60);
+
+fn status(ledger: &Path) -> Result<(), Box<dyn Error>> {
+    let reader = Reader::open(ledger)?;
+    for id in reader.unfinished()? {
+        let Some(item) = reader.item(&id)? else { continue };
+        let writer = item
+            .writer
+            .map(|writer| format!(", written by {writer}"))
+            .unwrap_or_default();
+        println!(
+            "{id}  {}{writer}, {} failed drafts",
+            item.stage.name(),
+            item.failed_drafts
+        );
+    }
+    match Reader::seen(ledger)? {
+        None => Err("Praxis is not running".into()),
+        Some(ago) if ago > STUCK => Err(format!(
+            "Praxis is stuck: it last looked around {} minutes ago",
+            ago.as_secs() / 60
+        )
+        .into()),
+        Some(ago) => {
+            println!("Running. It last looked around {} seconds ago.", ago.as_secs());
+            Ok(())
+        }
+    }
 }
 
 fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
@@ -176,7 +211,13 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
     }
     let shop = config.shop(github, Arc::clone(&stop), variable)?;
     fs::create_dir_all(&config.folder)?;
-    let engine = Engine::new(Ledger::open(ledger)?, github, shop, config.settings()?);
+    let engine = Engine::new(
+        Ledger::open(ledger)?,
+        github,
+        shop,
+        config.settings()?,
+        config.alerts(variable)?,
+    );
     info!("working");
     engine.run(&stop)?;
     info!("stopped");
@@ -200,7 +241,7 @@ fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Err
     let id = config.first(1)?;
     let label = local.issue.label.clone().unwrap_or_default();
     ledger.record(&id, &Event::Admitted { label, labels: vec![] })?;
-    let engine = Engine::new(ledger, local, shop, config.settings()?);
+    let engine = Engine::new(ledger, local, shop, config.settings()?, Alerts::default());
     loop {
         match engine.step(&id)? {
             Next::Again => {}

@@ -11,6 +11,7 @@ use std::{
 };
 
 use praxis::{
+    alert::Alerts,
     engine::{
         Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Pull, PullState, ReviewBy, Session, Settings,
         Trouble, Workshop,
@@ -251,6 +252,7 @@ struct Setup {
     dir: TempDir,
     world: World,
     settings: Settings,
+    alerts: Option<String>,
 }
 
 impl Setup {
@@ -269,12 +271,19 @@ impl Setup {
             dir: tempfile::tempdir().unwrap(),
             world,
             settings: settings(),
+            alerts: None,
         }
     }
 
     fn engine(&self) -> Engine<&World, &World> {
         let ledger = Ledger::open(&self.dir.path().join("praxis.db")).unwrap();
-        Engine::new(ledger, &self.world, &self.world, self.settings.clone())
+        Engine::new(
+            ledger,
+            &self.world,
+            &self.world,
+            self.settings.clone(),
+            Alerts::new(self.alerts.clone()),
+        )
     }
 
     /// Runs until the item needs something from outside, and then lets GitHub merge what it was asked to.
@@ -595,4 +604,31 @@ fn a_repository_that_wants_the_newest_code_waits_for_ever_or_pays_for_the_review
     assert_eq!(state.asked.len(), 2, "{:?}", state.asked);
     drop(state);
     assert_eq!(setup.item().stage, Stage::Landed);
+}
+
+#[test]
+fn a_person_who_is_needed_hears_nothing_or_hears_it_all_the_time() {
+    let inbox = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut setup = Setup::new();
+    setup.alerts = Some(format!("http://{}", inbox.server_addr()));
+    let told = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut told = vec![];
+            while let Ok(Some(mut request)) = inbox.recv_timeout(Duration::from_secs(1)) {
+                let alert: serde_json::Value = serde_json::from_reader(request.as_reader()).unwrap();
+                told.push(format!("{} {}", alert["kind"], alert["about"]).replace('"', ""));
+                request.respond(tiny_http::Response::empty(200)).unwrap();
+            }
+            told
+        });
+        // One session that ends too soon happens. A refused sign-in never passes by itself.
+        setup.world.state().writes = vec![ours(Ours::Credential), ours(Ours::AgentStopped)];
+        setup.drive();
+        let alerts = Alerts::new(setup.alerts.clone());
+        for _ in 0..9 {
+            alerts.fault(Ours::AgentStopped, "one");
+        }
+        reader.join().unwrap()
+    });
+    assert_eq!(told, ["fault_credential two", "fault_agent_stopped one"]);
 }

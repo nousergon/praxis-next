@@ -55,7 +55,7 @@ pub struct Reader(Connection);
 /// The only ledger that can be written. It holds the lock until it is dropped or its process dies.
 pub struct Ledger {
     reader: Reader,
-    _lock: File,
+    lock: File,
 }
 
 impl Reader {
@@ -67,6 +67,18 @@ impl Reader {
         match format(&db)? {
             FORMAT => Ok(Self(db)),
             found => Err(Error::OtherFormat { found }),
+        }
+    }
+
+    /// How long ago the program that works on this ledger showed that it is alive. `None` if none does.
+    pub fn seen(path: &Path) -> Result<Option<Duration>, Error> {
+        let Ok(lock) = File::open(lock_path(path)) else {
+            return Ok(None);
+        };
+        match lock.try_lock_shared() {
+            Ok(()) => Ok(None),
+            Err(TryLockError::WouldBlock) => Ok(Some(lock.metadata()?.modified()?.elapsed().unwrap_or_default())),
+            Err(TryLockError::Error(error)) => Err(Error::Lock(error)),
         }
     }
 
@@ -169,13 +181,11 @@ impl std::ops::Deref for Ledger {
 impl Ledger {
     /// Opens the ledger, creating it if there is none, and refuses one that does not balance.
     pub fn open(path: &Path) -> Result<Self, Error> {
-        let mut lock_path = path.as_os_str().to_owned();
-        lock_path.push(".lock");
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(lock_path)?;
+            .open(lock_path(path))?;
         lock.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => Error::InUse(path.to_owned()),
             TryLockError::Error(error) => Error::Lock(error),
@@ -199,10 +209,15 @@ impl Ledger {
 
         let ledger = Self {
             reader: Reader(db),
-            _lock: lock,
+            lock,
         };
         ledger.verify()?;
         Ok(ledger)
+    }
+
+    /// Leaves a sign that the loop still turns, for `Reader::seen`.
+    pub fn alive(&self) -> Result<(), Error> {
+        self.lock.set_modified(SystemTime::now()).map_err(Error::Lock)
     }
 
     /// Adds one event and returns what the item became. A refused event changes nothing.
@@ -215,6 +230,12 @@ impl Ledger {
         write.commit()?;
         Ok(item)
     }
+}
+
+fn lock_path(ledger: &Path) -> PathBuf {
+    let mut path = ledger.as_os_str().to_owned();
+    path.push(".lock");
+    path.into()
 }
 
 fn format(db: &Connection) -> rusqlite::Result<i64> {

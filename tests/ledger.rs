@@ -47,6 +47,23 @@ fn a_restart_loses_where_an_item_was() {
 }
 
 #[test]
+fn a_dead_or_stuck_praxis_looks_healthy() {
+    let (_dir, path) = file();
+    assert_eq!(Reader::seen(&path).unwrap(), None);
+    let ledger = Ledger::open(&path).unwrap();
+    ledger.alive().unwrap();
+    assert!(Reader::seen(&path).unwrap().unwrap().as_secs() < 5);
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(path.with_extension("db.lock"))
+        .unwrap();
+    lock.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    assert!(Reader::seen(&path).unwrap().unwrap().as_secs() > 1000);
+    drop(ledger);
+    assert_eq!(Reader::seen(&path).unwrap(), None);
+}
+
+#[test]
 fn an_event_that_can_not_happen_is_written_anyway() {
     let (_dir, path) = file();
     drafting(&path);

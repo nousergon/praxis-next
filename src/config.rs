@@ -14,6 +14,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
+    alert::Alerts,
     engine::{Agent, ReviewBy, Settings},
     github::{App, Github, SignIn},
     installed,
@@ -60,6 +61,8 @@ pub struct Config {
     /// Where Praxis keeps its ledger and its copies of the code.
     #[serde(default = "folder")]
     pub folder: PathBuf,
+    /// The variable with a web address to tell when a person is needed. It can be a Slack webhook.
+    alerts_env: Option<String>,
     #[serde(default)]
     github: GithubSettings,
     repo: Vec<Repository>,
@@ -224,6 +227,11 @@ impl Config {
             settings.trusted.clone(),
             self.folder.clone(),
         ))
+    }
+
+    pub fn alerts(&self, variable: impl Fn(&str) -> Option<String>) -> Result<Alerts, Error> {
+        let address = |name: &String| variable(name).ok_or_else(|| wrong(format!("alerts need the variable {name}")));
+        Ok(Alerts::new(self.alerts_env.as_ref().map(address).transpose()?))
     }
 
     pub fn repos(&self) -> impl Iterator<Item = &str> {

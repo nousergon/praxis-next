@@ -6,6 +6,17 @@ use ureq::{Agent, Body, http::Response};
 
 use crate::engine::Trouble;
 
+/// Speaks to the web, trusting whom this machine trusts.
+pub(crate) fn web(limit: Duration) -> Agent {
+    let roots = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier);
+    let config = Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(limit))
+        .user_agent("praxis")
+        .tls_config(roots.build());
+    config.build().into()
+}
+
 /// Asks GitHub, and sorts what goes wrong by what helps against it.
 pub(super) struct Http {
     api: String,
@@ -14,15 +25,9 @@ pub(super) struct Http {
 
 impl Http {
     pub(super) fn new(api: &str) -> Self {
-        let roots = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier);
-        let config = Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(60)))
-            .user_agent("praxis")
-            .tls_config(roots.build());
         Self {
             api: api.trim_end_matches('/').to_owned(),
-            agent: config.build().into(),
+            agent: web(Duration::from_secs(60)),
         }
     }
 

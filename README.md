@@ -29,6 +29,7 @@ You get a branch that passed your check, with the review printed above it, or th
 | `praxis doctor` | Check that everything is there and safe, and say how to fix what isn't |
 | `praxis scan`   | List the labelled issues, and what is wrong with those that can't be worked on  |
 | `praxis run`    | Work on labelled issues until stopped                                           |
+| `praxis status` | Say whether it is running and what it is doing. It fails if it is stuck, so a monitor can use it |
 | `praxis metrics` | Show what was done, how well and at what cost. `--json` is for other programs |
 | `praxis verify` | Prove that no item was lost, and count the items in each stage                  |
 
