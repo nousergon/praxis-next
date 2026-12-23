@@ -1,13 +1,40 @@
-use std::{error::Error, io, process::ExitCode};
+use std::{error::Error, io, path::PathBuf, process::ExitCode};
 
+use clap::{Parser, Subcommand};
+use praxis::ledger::Reader;
 use tracing::{Subscriber, error, info, info_span};
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
-/// The program. It gets what it needs from its caller, so a test can call it.
+/// Runs any coding agent on your GitHub issues.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    /// The ledger file
+    #[arg(long, global = true, default_value = "praxis.db")]
+    ledger: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Prove that no item was lost, and count the items in each stage
+    Verify,
+}
+
 /// Its errors are in our own words, because `main` logs them.
-fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
-    info!(args = args.len(), "hello");
+fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
+    match cli.command {
+        Command::Verify => {
+            let balance = Reader::open(&cli.ledger)?.verify()?;
+            for (stage, items) in &balance {
+                println!("{:<10} {items}", stage.name());
+            }
+            println!("{:<10} {}", "total", balance.values().sum::<u64>());
+            info!(items = balance.values().sum::<u64>(), "ledger balances");
+        }
+    }
     Ok(())
 }
 
@@ -21,13 +48,10 @@ fn json_log(writer: impl for<'a> MakeWriter<'a> + Send + Sync + 'static) -> impl
         .finish()
 }
 
-fn start(args: &[String]) -> ExitCode {
+fn start(cli: &Cli) -> ExitCode {
     let _run = info_span!("run", id = %Uuid::new_v4()).entered();
-    match run(args) {
-        Ok(()) => {
-            info!("done");
-            ExitCode::SUCCESS
-        }
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             error!(%error, "failed");
             ExitCode::FAILURE
@@ -36,8 +60,9 @@ fn start(args: &[String]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    tracing::subscriber::with_default(json_log(io::stdout), || start(&args))
+    let cli = Cli::parse();
+    // Answers go to standard output, so the log goes to standard error.
+    tracing::subscriber::with_default(json_log(io::stderr), || start(&cli))
 }
 
 #[cfg(test)]
@@ -49,11 +74,14 @@ mod tests {
     #[test]
     fn a_log_line_that_cannot_be_traced_to_its_run() {
         let (reader, writer) = io::pipe().unwrap();
-        let _ = tracing::subscriber::with_default(json_log(Arc::new(writer)), || start(&["one".into()]));
+        let cli = Cli::parse_from(["praxis", "verify", "--ledger", "/nowhere/praxis.db"]);
+        let _ = tracing::subscriber::with_default(json_log(Arc::new(writer)), || start(&cli));
 
         let lines = io::read_to_string(reader).unwrap();
-        let hello = lines.lines().next().unwrap();
-        assert!(hello.contains(r#""message":"hello","args":1"#), "{hello}");
-        assert!(hello.contains(r#""spans":[{"id":""#), "{hello}");
+        assert!(
+            lines.contains(r#""error":"there is no ledger at /nowhere/praxis.db""#),
+            "{lines}"
+        );
+        assert!(lines.contains(r#""spans":[{"id":""#), "{lines}");
     }
 }

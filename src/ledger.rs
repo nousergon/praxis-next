@@ -1,0 +1,211 @@
+//! The one record of everything that happened. A stage is never stored on its
+//! own: it is always computed from the events.
+
+use std::{
+    collections::BTreeMap,
+    fs::{File, OpenOptions, TryLockError},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use praxis_core::{Event, Illegal, Item, ItemId, Stage};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+
+/// Raised by one with every change to `ledger.sql`, together with the step that upgrades an older file.
+const FORMAT: i64 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("another Praxis is already using {}", .0.display())]
+    InUse(PathBuf),
+    #[error("there is no ledger at {}", .0.display())]
+    Missing(PathBuf),
+    #[error("the ledger has format {found}, and this Praxis reads format {FORMAT}. Install the version that wrote it")]
+    OtherFormat { found: i64 },
+    #[error("{item}: {source}")]
+    Illegal { item: ItemId, source: Illegal },
+    #[error("the ledger does not balance: {item} entry {seq}: {problem}")]
+    Unbalanced { item: String, seq: i64, problem: String },
+    #[error("the ledger file is damaged: {0}")]
+    Damaged(String),
+    #[error("the ledger could not be read or written: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("the ledger's lock file could not be used: {0}")]
+    Lock(#[from] std::io::Error),
+    #[error("an event could not be written as JSON: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// How many items are in each stage. They add up to the items ever seen.
+pub type Balance = BTreeMap<Stage, u64>;
+
+/// A ledger opened for reading. Any number may be open while Praxis runs.
+pub struct Reader(Connection);
+
+/// The only ledger that can be written. It holds the lock until it is dropped or its process dies.
+pub struct Ledger {
+    reader: Reader,
+    _lock: File,
+}
+
+impl Reader {
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        if !path.exists() {
+            return Err(Error::Missing(path.to_owned()));
+        }
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        match format(&db)? {
+            FORMAT => Ok(Self(db)),
+            found => Err(Error::OtherFormat { found }),
+        }
+    }
+
+    /// Where one item is now.
+    pub fn item(&self, id: &ItemId) -> Result<Option<Item>, Error> {
+        Ok(replay(&self.0, &id.to_string())?.map(|(item, _)| item))
+    }
+
+    /// Reads every entry again and proves that nothing was lost, changed or added by anyone else.
+    pub fn verify(&self) -> Result<Balance, Error> {
+        let found: String = self.0.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        if found != "ok" {
+            return Err(Error::Damaged(found));
+        }
+        // One view of the file, even while Praxis writes to it.
+        let view = self.0.unchecked_transaction()?;
+        let ids: Vec<String> = view
+            .prepare("SELECT DISTINCT item FROM entry")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut balance: Balance = Stage::ALL.map(|stage| (stage, 0)).into();
+        for id in ids {
+            if let Some((item, _)) = replay(&view, &id)? {
+                *balance.entry(item.stage).or_default() += 1;
+            }
+        }
+        Ok(balance)
+    }
+}
+
+impl std::ops::Deref for Ledger {
+    type Target = Reader;
+
+    fn deref(&self) -> &Reader {
+        &self.reader
+    }
+}
+
+impl Ledger {
+    /// Opens the ledger, creating it if there is none, and refuses one that does not balance.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path)?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => Error::InUse(path.to_owned()),
+            TryLockError::Error(error) => Error::Lock(error),
+        })?;
+
+        let mut db = Connection::open(path)?;
+        // Readers and backups can work while Praxis writes, and a written entry survives a power cut.
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "FULL")?;
+        let setup = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let empty = setup.query_row("SELECT count(*) = 0 FROM sqlite_schema", [], |row| row.get(0))?;
+        match format(&setup)? {
+            0 if empty => {
+                setup.execute_batch(include_str!("ledger.sql"))?;
+                setup.pragma_update(None, "user_version", FORMAT)?;
+            }
+            FORMAT => {}
+            found => return Err(Error::OtherFormat { found }),
+        }
+        setup.commit()?;
+
+        let ledger = Self {
+            reader: Reader(db),
+            _lock: lock,
+        };
+        ledger.verify()?;
+        Ok(ledger)
+    }
+
+    /// Adds one event and returns what the item became. A refused event changes nothing.
+    pub fn record(&mut self, id: &ItemId, event: &Event) -> Result<Item, Error> {
+        let write = self
+            .reader
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let item = add(&write, id, event)?;
+        write.commit()?;
+        Ok(item)
+    }
+}
+
+fn format(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("PRAGMA user_version", [], |row| row.get(0))
+}
+
+fn add(write: &Transaction<'_>, id: &ItemId, event: &Event) -> Result<Item, Error> {
+    let name = id.to_string();
+    let (before, seq) = replay(write, &name)?.map_or((None, 0), |(item, seq)| (Some(item), seq));
+    let after = Item::after(before.as_ref(), event).map_err(|source| Error::Illegal {
+        item: id.clone(),
+        source,
+    })?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    write.execute(
+        "INSERT INTO entry (item, seq, at, from_stage, to_stage, event) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        (
+            name,
+            seq + 1,
+            i64::try_from(now).unwrap_or(i64::MAX),
+            before.map(|item| item.stage.name()),
+            after.stage.name(),
+            serde_json::to_string(event)?,
+        ),
+    )?;
+    Ok(after)
+}
+
+/// Computes an item from its entries, and its last entry's number.
+fn replay(db: &Connection, id: &str) -> Result<Option<(Item, i64)>, Error> {
+    let mut entries =
+        db.prepare_cached("SELECT seq, from_stage, to_stage, event FROM entry WHERE item = ?1 ORDER BY seq")?;
+    let mut rows = entries.query([id])?;
+    let mut now: Option<(Item, i64)> = None;
+    while let Some(row) = rows.next()? {
+        let seq: i64 = row.get(0)?;
+        let wrong = |problem: String| Error::Unbalanced {
+            item: id.to_owned(),
+            seq,
+            problem,
+        };
+        let (from, to, event): (Option<String>, String, String) = (row.get(1)?, row.get(2)?, row.get(3)?);
+        let (before, last) = now.map_or((None, 0), |(item, last)| (Some(item), last));
+
+        if seq != last + 1 {
+            return Err(wrong(format!("the entry before it is {last}")));
+        }
+        if from.as_deref() != before.as_ref().map(|item: &Item| item.stage.name()) {
+            return Err(wrong("it does not start where the last one ended".into()));
+        }
+        let event: Event = serde_json::from_str(&event).map_err(|error| wrong(error.to_string()))?;
+        let item = Item::after(before.as_ref(), &event).map_err(|error| wrong(error.to_string()))?;
+        if item.stage.name() != to {
+            return Err(wrong(format!(
+                "it says {to}, but its events make it {}",
+                item.stage.name()
+            )));
+        }
+        now = Some((item, seq));
+    }
+    Ok(now)
+}

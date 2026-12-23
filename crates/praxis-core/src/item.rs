@@ -1,0 +1,419 @@
+use std::{fmt, str::FromStr};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Action, Event, Fault, MergedBy};
+
+/// One issue in one repository, written `owner/name#12`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ItemId {
+    repo: String,
+    number: u64,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("{0:?} is not an issue. Write it as owner/name#12")]
+pub struct NotAnItemId(String);
+
+impl ItemId {
+    pub fn repo(&self) -> &str {
+        &self.repo
+    }
+
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+}
+
+impl FromStr for ItemId {
+    type Err = NotAnItemId;
+
+    fn from_str(text: &str) -> Result<Self, NotAnItemId> {
+        let bad = || NotAnItemId(text.to_owned());
+        let (repo, number) = text.split_once('#').ok_or_else(bad)?;
+        let (owner, name) = repo.split_once('/').ok_or_else(bad)?;
+        let plain = |part: &str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        let canonical =
+            number.starts_with(|c: char| matches!(c, '1'..='9')) && number.chars().all(|c| c.is_ascii_digit());
+        if !plain(owner) || !plain(name) || !canonical {
+            return Err(bad());
+        }
+        // GitHub ignores case in names, so two spellings must not become two items.
+        Ok(Self {
+            repo: repo.to_ascii_lowercase(),
+            number: number.parse().map_err(|_| bad())?,
+        })
+    }
+}
+
+impl fmt::Display for ItemId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}", self.repo, self.number)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Ready,
+    Drafting,
+    Checking,
+    Reviewing,
+    Landing,
+    Landed,
+    Stopped,
+    Withdrawn,
+}
+
+impl Stage {
+    pub const ALL: [Self; 8] = [
+        Self::Ready,
+        Self::Drafting,
+        Self::Checking,
+        Self::Reviewing,
+        Self::Landing,
+        Self::Landed,
+        Self::Stopped,
+        Self::Withdrawn,
+    ];
+
+    /// Praxis still has something to do.
+    pub fn unfinished(self) -> bool {
+        matches!(
+            self,
+            Self::Ready | Self::Drafting | Self::Checking | Self::Reviewing | Self::Landing
+        )
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Drafting => "drafting",
+            Self::Checking => "checking",
+            Self::Reviewing => "reviewing",
+            Self::Landing => "landing",
+            Self::Landed => "landed",
+            Self::Stopped => "stopped",
+            Self::Withdrawn => "withdrawn",
+        }
+    }
+}
+
+/// Where an item is, computed only from its events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub stage: Stage,
+    /// Drafts that failed since the issue was last labelled.
+    pub failed_drafts: u32,
+    /// The commit under check, review or landing. A failed draft has none.
+    pub head: Option<String>,
+    /// Something Praxis meant to do on GitHub and hasn't confirmed.
+    pub pending: Option<Action>,
+}
+
+/// An event that can't follow what happened before. It is a bug in Praxis, never in the item.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("{event} can't happen to an item that is {}", .stage.map_or("not in the ledger", Stage::name))]
+pub struct Illegal {
+    pub stage: Option<Stage>,
+    pub event: String,
+}
+
+impl Item {
+    /// What an item becomes. `None` is an issue the ledger has never seen.
+    pub fn after(before: Option<&Self>, event: &Event) -> Result<Self, Illegal> {
+        let illegal = || Illegal {
+            stage: before.map(|item| item.stage),
+            event: format!("{event:?}"),
+        };
+        let new = |stage| Self {
+            stage,
+            failed_drafts: 0,
+            head: None,
+            pending: None,
+        };
+        let Some(item) = before else {
+            return match event {
+                Event::Admitted { .. } => Ok(new(Stage::Ready)),
+                Event::Refused { .. } => Ok(new(Stage::Stopped)),
+                _ => Err(illegal()),
+            };
+        };
+        let to = |stage| Self { stage, ..item.clone() };
+        let same_head = |head: &String| item.head.as_ref() == Some(head);
+
+        match (item.stage, event) {
+            (Stage::Ready, Event::Started) => Ok(to(Stage::Drafting)),
+            (Stage::Drafting, Event::Committed { head, .. }) => Ok(Self {
+                head: Some(head.clone()),
+                ..to(Stage::Checking)
+            }),
+            (Stage::Checking, Event::CheckPassed { head }) if same_head(head) => Ok(to(Stage::Reviewing)),
+            (Stage::Reviewing, Event::Approved { head } | Event::ReviewSkipped { head, .. }) if same_head(head) => {
+                Ok(to(Stage::Landing))
+            }
+            (
+                Stage::Landing,
+                Event::Merged {
+                    head,
+                    by: MergedBy::Praxis,
+                    ..
+                },
+            ) if same_head(head) => Ok(Self {
+                pending: None,
+                ..to(Stage::Landed)
+            }),
+            // A person may merge any commit at any time. It has landed all the same.
+            (
+                _,
+                Event::Merged {
+                    head,
+                    by: MergedBy::Person,
+                    ..
+                },
+            ) => Ok(Self {
+                head: Some(head.clone()),
+                pending: None,
+                ..to(Stage::Landed)
+            }),
+
+            (stage, Event::Failed { fault }) if stage.unfinished() => Ok(match fault {
+                Fault::Ours(_) => item.clone(),
+                Fault::Draft(_) if stage == Stage::Ready => return Err(illegal()),
+                Fault::Draft(_) => Self {
+                    failed_drafts: item.failed_drafts + 1,
+                    head: None,
+                    ..to(Stage::Ready)
+                },
+                Fault::Issue(_) => to(Stage::Stopped),
+            }),
+            (stage, Event::Stopped { .. }) if stage.unfinished() => Ok(to(Stage::Stopped)),
+            (stage, Event::Withdrawn { .. }) if stage.unfinished() || stage == Stage::Stopped => {
+                Ok(to(Stage::Withdrawn))
+            }
+            (stage, Event::Relabelled { .. }) if !stage.unfinished() => Ok(Self {
+                pending: item.pending,
+                ..new(Stage::Ready)
+            }),
+            // Fixing a refused issue and labelling it again can still leave it short of something.
+            (stage, Event::Refused { .. }) if !stage.unfinished() => Ok(to(Stage::Stopped)),
+
+            (_, Event::Intended { action }) if item.pending.is_none() => Ok(Self {
+                pending: Some(*action),
+                ..item.clone()
+            }),
+            (_, Event::Settled { action, .. }) if item.pending == Some(*action) => Ok(Self {
+                pending: None,
+                ..item.clone()
+            }),
+            // Work is recorded even if the item moved on, because it was still paid for.
+            (_, Event::Worked(_)) => Ok(item.clone()),
+
+            _ => Err(illegal()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::{Cancelled, Draft, Issue, Ours, StopReason, Unreviewed};
+
+    fn after(events: &[Event]) -> Result<Item, Illegal> {
+        let mut item = None;
+        for event in events {
+            item = Some(Item::after(item.as_ref(), event)?);
+        }
+        Ok(item.unwrap())
+    }
+
+    fn admitted() -> Event {
+        Event::Admitted {
+            labels: vec!["ready".into()],
+        }
+    }
+
+    fn committed(head: &str) -> Event {
+        Event::Committed {
+            head: head.into(),
+            files: 1,
+            added: 1,
+            removed: 0,
+        }
+    }
+
+    fn until_reviewing() -> Vec<Event> {
+        vec![
+            admitted(),
+            Event::Started,
+            committed("a"),
+            Event::CheckPassed { head: "a".into() },
+        ]
+    }
+
+    fn with(mut events: Vec<Event>, more: impl IntoIterator<Item = Event>) -> Vec<Event> {
+        events.extend(more);
+        events
+    }
+
+    #[test]
+    fn a_commit_nobody_reviewed_lands() {
+        let approved_another = with(until_reviewing(), [Event::Approved { head: "b".into() }]);
+        assert!(after(&approved_another).is_err());
+
+        let merged_another = with(
+            until_reviewing(),
+            [
+                Event::Approved { head: "a".into() },
+                Event::Merged {
+                    head: "b".into(),
+                    commit: "m".into(),
+                    by: MergedBy::Praxis,
+                },
+            ],
+        );
+        assert!(after(&merged_another).is_err());
+    }
+
+    #[test]
+    fn a_retry_keeps_the_verdict_of_the_draft_before_it() {
+        let retried = with(
+            until_reviewing(),
+            [
+                Event::Failed {
+                    fault: Fault::Draft(Draft::ReviewFindings),
+                },
+                Event::Started,
+                committed("b"),
+                Event::CheckPassed { head: "a".into() },
+            ],
+        );
+        assert!(after(&retried).is_err());
+    }
+
+    #[test]
+    fn our_own_fault_is_blamed_on_the_item() {
+        let item = after(&with(
+            until_reviewing(),
+            [Event::Failed {
+                fault: Fault::Ours(Ours::Credential),
+            }],
+        ))
+        .unwrap();
+        assert_eq!(
+            (item.stage, item.failed_drafts, item.head.as_deref()),
+            (Stage::Reviewing, 0, Some("a"))
+        );
+    }
+
+    #[test]
+    fn labelling_a_finished_issue_again_does_nothing() {
+        for finish in [
+            Event::Stopped {
+                why: StopReason::OutOfAttempts,
+            },
+            Event::Withdrawn { why: Cancelled::Closed },
+            Event::Merged {
+                head: "a".into(),
+                commit: "m".into(),
+                by: MergedBy::Person,
+            },
+        ] {
+            let draft_failed = Event::Failed {
+                fault: Fault::Draft(Draft::CheckFailed),
+            };
+            let again = Event::Relabelled { labels: vec![] };
+            let item = after(&[admitted(), Event::Started, draft_failed, finish, again]).unwrap();
+            assert_eq!((item.stage, item.failed_drafts), (Stage::Ready, 0));
+        }
+    }
+
+    #[test]
+    fn a_crash_forgets_what_praxis_was_about_to_do() {
+        let pushing = with(
+            until_reviewing(),
+            [Event::Intended {
+                action: Action::OpenPullRequest,
+            }],
+        );
+        assert_eq!(after(&pushing).unwrap().pending, Some(Action::OpenPullRequest));
+        assert!(after(&with(pushing.clone(), [Event::Intended { action: Action::Push }])).is_err());
+        let settled = Event::Settled {
+            action: Action::OpenPullRequest,
+            done: false,
+        };
+        assert_eq!(after(&with(pushing, [settled])).unwrap().pending, None);
+    }
+
+    #[test]
+    fn one_issue_becomes_two_items() {
+        let id = |text: &str| text.parse::<ItemId>();
+        assert_eq!(id("Acme/App#7").unwrap(), id("acme/app#7").unwrap());
+        for bad in [
+            "acme/app",
+            "app#7",
+            "acme/app#07",
+            "acme/app#0",
+            "acme/app#+7",
+            "acme/a/b#7",
+            "acme/#7",
+            "a b/c#7",
+        ] {
+            assert!(id(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn any_event() -> impl Strategy<Value = Event> {
+        let head = || prop_oneof![Just("a".to_owned()), Just("b".to_owned())];
+        let fault = prop_oneof![
+            Just(Fault::Ours(Ours::Unreachable)),
+            Just(Fault::Draft(Draft::CheckFailed)),
+            Just(Fault::Issue(Issue::NoAcceptance)),
+        ];
+        let action = || prop_oneof![Just(Action::Push), Just(Action::Merge)];
+        prop_oneof![
+            1 => Just(admitted()),
+            1 => Just(Event::Refused { why: Issue::NoAcceptance }),
+            1 => Just(Event::Relabelled { labels: vec![] }),
+            3 => Just(Event::Started),
+            3 => head().prop_map(|h| committed(&h)),
+            3 => head().prop_map(|head| Event::CheckPassed { head }),
+            3 => head().prop_map(|head| Event::Approved { head }),
+            1 => head().prop_map(|head| Event::ReviewSkipped { head, why: Unreviewed::Label }),
+            2 => head().prop_map(|head| Event::Merged { head, commit: "m".into(), by: MergedBy::Praxis }),
+            1 => fault.prop_map(|fault| Event::Failed { fault }),
+            1 => Just(Event::Stopped { why: StopReason::Held }),
+            1 => Just(Event::Withdrawn { why: Cancelled::Closed }),
+            1 => action().prop_map(|action| Event::Intended { action }),
+            1 => action().prop_map(|action| Event::Settled { action, done: true }),
+        ]
+    }
+
+    proptest! {
+        /// Whatever order events arrive in, Praxis lands only a commit that was
+        /// checked, and reviewed or excused, after it was written.
+        #[test]
+        fn some_order_of_events_lands_an_unchecked_commit(events in prop::collection::vec(any_event(), 1..60)) {
+            let (mut item, mut written, mut checked, mut passed) = (None, None, false, false);
+            for event in &events {
+                let Ok(next) = Item::after(item.as_ref(), event) else { continue };
+                match event {
+                    Event::Committed { head, .. } => (written, checked, passed) = (Some(head.clone()), false, false),
+                    Event::CheckPassed { .. } => checked = true,
+                    Event::Approved { .. } | Event::ReviewSkipped { .. } => passed = true,
+                    Event::Failed { fault: Fault::Draft(_) } | Event::Relabelled { .. } => written = None,
+                    Event::Merged { head, .. } => prop_assert!(checked && passed && written.as_ref() == Some(head)),
+                    _ => {}
+                }
+                item = Some(next);
+            }
+        }
+    }
+}

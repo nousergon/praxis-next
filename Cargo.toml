@@ -1,19 +1,40 @@
-[package]
-name = "template-rust"
+[workspace]
+members = ["crates/praxis-core"]
+
+[workspace.package]
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[package]
+name = "praxis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
 [dependencies]
+clap = { version = "4", features = ["derive"] }
+praxis-core = { path = "crates/praxis-core" }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"
+thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json"] }
 uuid = { version = "1", features = ["v4"] }
 
-[lints.rust]
-unsafe_code = "forbid"
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
 
-[lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
-panic = "warn"
+[lints]
+workspace = true
