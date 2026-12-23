@@ -16,9 +16,9 @@ use praxis::{
         Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Pull, PullState, ReviewBy, Session, Settings,
         Trouble, Workshop,
     },
-    ledger::Ledger,
+    ledger::{Ledger, Reader},
 };
-use praxis_core::{Draft, Event, Fault, Finding, Item, ItemId, Ours, Role, Seconds, Stage, Verdict, Work};
+use praxis_core::{Draft, Event, Fault, Finding, Item, ItemId, MergedBy, Ours, Role, Seconds, Stage, Verdict, Work};
 use tempfile::TempDir;
 
 /// Everything outside Praxis. It outlives a crash, as GitHub does.
@@ -46,6 +46,8 @@ struct State {
     held: Vec<String>,
     blocked: Vec<Blocked>,
     group: Option<String>,
+    /// A person merges, before GitHub does what it was asked to.
+    clicked: bool,
     /// Someone else pushed to the branch.
     overtaken: bool,
     /// Crash at this call to the outside, before it or after it.
@@ -310,7 +312,10 @@ impl Setup {
                     if !head.is_some_and(|head| state.merging.contains(&head)) {
                         return;
                     }
-                    state.pulls.get_mut(&id()).unwrap().state = PullState::Merged { commit: "m".into() };
+                    state.pulls.get_mut(&id()).unwrap().state = PullState::Merged {
+                        commit: "m".into(),
+                        automatic: !state.clicked,
+                    };
                 }
             }
         }
@@ -617,7 +622,7 @@ fn an_item_of_a_former_repository_is_worked_on() {
 }
 
 #[test]
-fn a_repository_that_wants_the_newest_code_waits_for_ever_or_pays_for_the_review_again() {
+fn a_repository_that_wants_the_newest_code_waits_for_ever_or_gets_code_nobody_reviewed() {
     let setup = Setup::new();
     setup.world.state().blocked = vec![Blocked::Behind];
     setup.drive();
@@ -633,9 +638,48 @@ fn a_repository_that_wants_the_newest_code_waits_for_ever_or_pays_for_the_review
             "merge c1+"
         ]
     );
-    assert_eq!(state.asked.len(), 2, "{:?}", state.asked);
+    assert_eq!(state.asked.len(), 3, "{:?}", state.asked);
     drop(state);
     assert_eq!(setup.item().stage, Stage::Landed);
+}
+
+#[test]
+fn a_change_that_never_catches_up_is_reviewed_for_ever() {
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![Blocked::Behind; 20];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped);
+}
+
+#[test]
+fn a_merge_by_a_person_counts_as_unaided() {
+    let by = |setup: Setup| {
+        setup.drive();
+        let entries = Reader::open(&setup.dir.path().join("praxis.db"))
+            .unwrap()
+            .entries()
+            .unwrap();
+        let mut merges = entries.into_iter().filter_map(|entry| match entry.event {
+            Event::Merged { by, .. } => Some(by),
+            _ => None,
+        });
+        merges.next().unwrap()
+    };
+    assert_eq!(by(Setup::new()), MergedBy::Praxis);
+
+    let clicked = Setup::new();
+    clicked.world.state().clicked = true;
+    assert_eq!(by(clicked), MergedBy::Person);
+
+    // It was held, and a person put it in GitHub's queue.
+    let held = Setup::new();
+    held.world.state().held = vec!["a.lock".into()];
+    held.drive();
+    held.world.state().pulls.get_mut(&id()).unwrap().state = PullState::Merged {
+        commit: "m".into(),
+        automatic: true,
+    };
+    assert_eq!(by(held), MergedBy::Person);
 }
 
 #[test]

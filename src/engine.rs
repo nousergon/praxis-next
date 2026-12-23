@@ -24,6 +24,9 @@ use crate::{
     ledger::{self, Ledger, Waiting},
 };
 
+/// How often one change is brought up to date and reviewed again. Few ever need three.
+const CATCH_UPS: u32 = 10;
+
 /// How long an agent that failed us rests at first, and how often an unmerged pull request is looked at.
 const REST: Duration = Duration::from_secs(60);
 
@@ -74,7 +77,11 @@ pub struct Pull {
 pub enum PullState {
     Open,
     Closed,
-    Merged { commit: String },
+    Merged {
+        commit: String,
+        /// By us or by GitHub's queue, and not by a person's click.
+        automatic: bool,
+    },
 }
 
 /// GitHub. Every change has a question that tells whether it was already made,
@@ -368,10 +375,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let pull = self.hub.pull(id)?;
         if let Some(Pull {
             head,
-            state: PullState::Merged { commit },
+            state: PullState::Merged { commit, automatic },
         }) = pull
         {
-            let ours = self.settings.land && item.stage == Stage::Landing && item.head.as_ref() == Some(&head);
+            // The queue also takes what a person put there, so our own request has to be on record.
+            let asked = item.asked || item.pending == Some(Action::Merge);
+            let ours = automatic && asked && item.stage == Stage::Landing && item.head.as_ref() == Some(&head);
             let by = if ours { MergedBy::Praxis } else { MergedBy::Person };
             self.record(id, &Event::Merged { head, commit, by })?;
             return Ok(Next::Finished);
@@ -453,6 +462,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         return Err(Interrupted::Failed(Failure { fault, detail }, None));
                     }
                     Some(Blocked::Behind) if self.settings.land && held.is_empty() => {
+                        if item.caught_up == CATCH_UPS {
+                            return self.stop(id, item, StopReason::Outpaced);
+                        }
                         let newer = self.workshop.catch_up(id, head);
                         let newer = newer.map_err(|failure| Interrupted::Failed(failure, None))?;
                         if newer == head {
@@ -546,15 +558,6 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     }
 
     fn review(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str) -> Result<Next, Interrupted> {
-        if let Some(review) = &item.review {
-            let head = head.to_owned();
-            let still = match review.clone() {
-                Review::By(by) => Event::Approved { head, by },
-                Review::Skipped(why) => Event::ReviewSkipped { head, why },
-            };
-            self.record(id, &still)?;
-            return Ok(Next::Again);
-        }
         if let Some(why) = self.skips_review(issue) {
             self.record(
                 id,
@@ -771,6 +774,10 @@ fn explain(why: StopReason, findings: Option<&str>) -> String {
         StopReason::TakenOver => (
             "someone else changed, closed or held back its pull request",
             "Finish it by hand",
+        ),
+        StopReason::Outpaced => (
+            "the code changed again before each review of it ended",
+            "Turn on GitHub's merge queue, which needs no such race",
         ),
         StopReason::Issue(why) => (why.words(), "Correct that"),
     };

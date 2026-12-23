@@ -81,7 +81,7 @@ impl Setup {
                     });
                     (
                         200,
-                        json!({ "data": { "tracker": { "issue": issue }, "repository": repository } }),
+                        json!({ "data": { "viewer": { "login": "praxis-for-o[bot]" }, "tracker": { "issue": issue }, "repository": repository } }),
                     )
                 }
                 "GET /repos/o/r/collaborators/owner/permission" => (200, json!({ "permission": "admin" })),
@@ -135,6 +135,7 @@ fn pull(number: u64, state: &str, ended: Option<&str>, fork: bool) -> Value {
         "id": format!("P{number}"), "number": number, "state": state, "headRefOid": format!("c{number}"),
         "closedAt": ended, "isCrossRepository": fork,
         "mergeCommit": (state == "MERGED").then(|| json!({ "oid": "m" })),
+        "mergedBy": (state == "MERGED").then(|| json!({ "login": "praxis-for-o" })),
         "autoMergeRequest": null, "mergeQueueEntry": null,
     })
 }
@@ -189,7 +190,13 @@ fn a_pull_request_that_is_not_ours_or_not_from_this_round() {
     let now = now.unwrap();
     assert_eq!(
         (now.head.as_str(), now.state),
-        ("c3", PullState::Merged { commit: "m".into() })
+        (
+            "c3",
+            PullState::Merged {
+                commit: "m".into(),
+                automatic: true
+            }
+        )
     );
 }
 

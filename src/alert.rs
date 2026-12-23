@@ -45,6 +45,7 @@ impl Alerts {
             StopReason::NoAgent => "stopped_no_agent",
             StopReason::NoVerdict => "stopped_no_verdict",
             StopReason::TakenOver => "stopped_taken_over",
+            StopReason::Outpaced => "stopped_outpaced",
             StopReason::Issue(_) => "stopped_issue",
         };
         self.send(

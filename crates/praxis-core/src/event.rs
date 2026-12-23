@@ -26,7 +26,7 @@ pub enum Event {
     /// The user's settings ask for no review of this commit.
     ReviewSkipped { head: String, why: Unreviewed },
     /// The newest code was merged into a reviewed change, because GitHub takes only changes that have it.
-    /// It is checked again, but its review stands: what the change does is the same.
+    /// It is a new commit, so it is checked and reviewed again.
     CaughtUp { head: String },
     /// GitHub merged the pull request.
     Merged { head: String, commit: String, by: MergedBy },
@@ -87,6 +87,8 @@ pub enum StopReason {
     NoVerdict,
     /// Someone else pushed to its pull request, or closed it.
     TakenOver,
+    /// The code moved on before every review ended.
+    Outpaced,
     /// The issue itself has to change.
     Issue(Issue),
 }

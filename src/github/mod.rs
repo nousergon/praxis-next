@@ -39,6 +39,9 @@ use crate::{
 /// The name of our verdict on a commit. GitHub's rules can require it.
 pub const VERDICT: &str = "Praxis review";
 
+/// Who merges what is in a merge queue.
+const QUEUE_BOT: &str = "github-merge-queue";
+
 /// How long an answer about someone's access is believed.
 const BELIEVED: Duration = Duration::from_secs(600);
 
@@ -69,6 +72,7 @@ query($owner: String!, $name: String!, $label: String!, $after: String) {
 
 const ITEM: &str = "
 query($owner: String!, $name: String!, $trackerOwner: String!, $tracker: String!, $number: Int!, $branch: String!, $ref: String!) {
+  viewer { login }
   tracker: repository(owner: $trackerOwner, name: $tracker) { issue(number: $number) { ...issue } }
   repository(owner: $owner, name: $name) {
     squashMergeAllowed mergeCommitAllowed
@@ -76,7 +80,7 @@ query($owner: String!, $name: String!, $trackerOwner: String!, $tracker: String!
     ref(qualifiedName: $ref) { target { oid } }
     pullRequests(headRefName: $branch, last: 20) { nodes {
       id number state headRefOid closedAt isCrossRepository
-      mergeCommit { oid } autoMergeRequest { enabledAt } mergeQueueEntry { id }
+      mergeCommit { oid } mergedBy { login } autoMergeRequest { enabledAt } mergeQueueEntry { id }
     } }
   }
 }";
@@ -178,6 +182,7 @@ impl Github {
         if let Some(issue) = data.pointer_mut("/tracker/issue").map(Value::take) {
             data["repository"]["issue"] = issue;
         }
+        data["repository"]["viewer"] = data["viewer"].take();
         serde_json::from_value(data["repository"].take())
             .map_err(|error| trouble(Ours::Unreachable, format!("GitHub's answer makes no sense: {error}")))
     }
@@ -345,6 +350,10 @@ impl Hub for &Github {
             ("OPEN", _) => PullState::Open,
             ("MERGED", Some(commit)) => PullState::Merged {
                 commit: commit.oid.clone(),
+                automatic: pull.merged_by.as_ref().is_some_and(|by| {
+                    let us = at.viewer.as_ref().map(|us| plain(&us.login));
+                    plain(&by.login) == QUEUE_BOT || Some(plain(&by.login)) == us
+                }),
             },
             _ => PullState::Closed,
         };
@@ -467,7 +476,7 @@ impl Hub for &Github {
         let by = |login: &str| last["actor"]["login"].as_str().map(plain) == Some(plain(login));
         let us = answer["viewer"]["login"].as_str().unwrap_or_default();
         match last["__typename"].as_str() {
-            Some("RemovedFromMergeQueueEvent") if by("github-merge-queue") => {
+            Some("RemovedFromMergeQueueEvent") if by(QUEUE_BOT) => {
                 let reason = last["reason"].as_str().unwrap_or("no reason given");
                 let detail = format!(
                     "It passed alone, but GitHub's merge queue took it out again after trying it with the newest code: {reason}."
@@ -574,6 +583,7 @@ struct Repository {
     #[serde(rename = "ref")]
     branch: Option<Branch>,
     pull_requests: Option<Nodes<PullNode>>,
+    viewer: Option<Login>,
 }
 
 #[derive(Deserialize)]
@@ -600,6 +610,11 @@ struct Name {
     name: String,
 }
 
+#[derive(Clone, Deserialize)]
+struct Login {
+    login: String,
+}
+
 #[derive(Deserialize)]
 struct Branch {
     target: Commit,
@@ -620,6 +635,7 @@ struct PullNode {
     closed_at: Option<String>,
     is_cross_repository: bool,
     merge_commit: Option<Commit>,
+    merged_by: Option<Login>,
     auto_merge_request: Option<Value>,
     merge_queue_entry: Option<Value>,
 }

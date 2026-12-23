@@ -190,6 +190,11 @@ impl Round {
             Event::Worked(work) => self.sessions.push(work.clone()),
             Event::Failed { fault, .. } => self.faults.add(*fault),
             Event::Stopped { why } => self.why = Some(*why),
+            Event::CaughtUp { head } => {
+                if let Some((_, last)) = &mut self.last {
+                    last.clone_from(head);
+                }
+            }
             Event::Merged { by, head, .. } => {
                 self.unaided = *by == MergedBy::Praxis;
                 self.edited = self.last.as_ref().is_none_or(|(_, last)| last != head);
@@ -406,7 +411,13 @@ mod tests {
                     head: "b".into(),
                     by: "x".into(),
                 },
-                merged("b", MergedBy::Praxis),
+                Event::CaughtUp { head: "b+".into() },
+                Event::CheckPassed { head: "b+".into() },
+                Event::Approved {
+                    head: "b+".into(),
+                    by: "x".into(),
+                },
+                merged("b+", MergedBy::Praxis),
             ],
         );
         all.extend(entries(
@@ -434,7 +445,7 @@ mod tests {
             (total.used.cost, total.used.unknown_cost, total.used.unknown_tokens),
             (13, 1, 4)
         );
-        assert_eq!(total.median_seconds_to_land, Some(13));
+        assert_eq!(total.median_seconds_to_land, Some(16));
 
         let models: Vec<_> = models
             .iter()

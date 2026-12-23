@@ -147,8 +147,12 @@ pub struct Item {
     pub findings: Option<String>,
     /// Reviewers that gave no usable verdict on `head`.
     pub no_verdict: Vec<String>,
-    /// How `head` got past review, or the same change before the newest code was merged into it.
+    /// How `head` got past review.
     pub review: Option<Review>,
+    /// Praxis asked GitHub to merge `head`.
+    pub asked: bool,
+    /// How often the newest code was merged in after a review.
+    pub caught_up: u32,
     /// Something Praxis meant to do on GitHub and hasn't confirmed.
     pub pending: Option<Action>,
 }
@@ -184,6 +188,8 @@ impl Item {
             findings: None,
             no_verdict: vec![],
             review: None,
+            asked: false,
+            caught_up: 0,
             pending: None,
         };
         let Some(item) = before else {
@@ -204,10 +210,15 @@ impl Item {
                 head: Some(head.clone()),
                 no_verdict: vec![],
                 review: None,
+                asked: false,
                 ..to(Stage::Checking)
             }),
             (Stage::Landing, Event::CaughtUp { head }) => Ok(Self {
                 head: Some(head.clone()),
+                no_verdict: vec![],
+                review: None,
+                asked: false,
+                caught_up: item.caught_up + 1,
                 ..to(Stage::Checking)
             }),
             (Stage::Checking, Event::CheckPassed { head }) if same_head(head) => Ok(to(Stage::Reviewing)),
@@ -277,8 +288,9 @@ impl Item {
                 pending: Some(*action),
                 ..item.clone()
             }),
-            (_, Event::Settled { action, .. }) if item.pending == Some(*action) => Ok(Self {
+            (_, Event::Settled { action, done }) if item.pending == Some(*action) => Ok(Self {
                 pending: None,
+                asked: item.asked || (*done && *action == Action::Merge),
                 ..item.clone()
             }),
             // Work is recorded even if the item moved on, because it was still paid for.
@@ -488,6 +500,7 @@ mod tests {
             1 => Just(Event::Relabelled { label: "2".into(), labels: vec![] }),
             3 => Just(started()),
             3 => head().prop_map(|h| committed(&h)),
+            2 => head().prop_map(|head| Event::CaughtUp { head }),
             3 => head().prop_map(|head| Event::CheckPassed { head }),
             3 => head().prop_map(|head| Event::Approved { head, by: "two".into() }),
             1 => head().prop_map(|head| Event::ReviewSkipped { head, why: Unreviewed::Label }),
@@ -509,7 +522,7 @@ mod tests {
             for event in &events {
                 let Ok(next) = Item::after(item.as_ref(), event) else { continue };
                 match event {
-                    Event::Committed { head, .. } => (written, checked, passed) = (Some(head.clone()), false, false),
+                    Event::Committed { head, .. } | Event::CaughtUp { head } => (written, checked, passed) = (Some(head.clone()), false, false),
                     Event::CheckPassed { .. } => checked = true,
                     Event::Approved { .. } | Event::ReviewSkipped { .. } => passed = true,
                     Event::Failed { fault: Fault::Draft(_), .. } | Event::Relabelled { .. } => written = None,
