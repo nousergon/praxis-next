@@ -104,6 +104,9 @@ struct Repository {
     /// Folders, files and patterns that only a person may merge a change to, besides `ALWAYS_HELD`.
     #[serde(default)]
     hold: Vec<String>,
+    /// A command that looks at a change, from the commit `BASE` to `HEAD` of `REPO`, in a folder with its git
+    /// history. If it fails, only a person may merge the change, and what it prints says why.
+    hold_command: Option<String>,
 }
 
 /// Anything that speaks the OpenAI-compatible interface.
@@ -307,6 +310,7 @@ impl Config {
                     .map(ToString::to_string)
                     .chain(repo.hold.clone())
                     .collect(),
+                hold_command: repo.hold_command.clone(),
                 env: repo.env.clone().into_iter().collect(),
             };
             (repo.name.to_lowercase(), project)

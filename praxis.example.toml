@@ -4,6 +4,8 @@ level = "propose"
 [[repo]]
 name = "Owner/Name"
 check = "make check"
+# Only a person may merge a change to these.
+hold = ["migrations", "*.lock"]
 
 # Only for agents with a `model`. Any address that speaks the OpenAI-compatible interface.
 [router]

@@ -469,7 +469,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 if self.settings.land && !held.is_empty() {
                     let mark = format!("held-{head}");
                     let text = format!(
-                        "This is reviewed and ready, but only a person may merge a change to these:\n\n- `{}`",
+                        "This is reviewed and ready, but only a person may merge it, because of this:\n\n- `{}`",
                         held.join("`\n- `")
                     );
                     let told = || self.hub.has_comment(id, &mark);

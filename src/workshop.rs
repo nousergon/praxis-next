@@ -66,6 +66,8 @@ pub struct Project {
     pub env: Vec<(String, String)>,
     /// Folders, files and patterns that only a person may merge a change to.
     pub hold: Vec<String>,
+    /// Looks at a change, and holds it for a person by failing. What it prints says why.
+    pub hold_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -214,8 +216,18 @@ impl<S: Source> Workshop for Shop<S> {
 
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure> {
         let (repo, default) = self.update(id)?;
-        let hold = self.projects.get(id.repo()).map(|project| project.hold.as_slice());
-        Ok(repo.touched(&default, head, hold.unwrap_or_default())?)
+        let project = self.project(id)?;
+        let mut held = repo.touched(&default, head, &project.hold)?;
+        if let Some(command) = &project.hold_command {
+            let room = Room::new(&self.dir, id, "hold")?;
+            let range = [("REPO", id.repo()), ("BASE", &default), ("HEAD", head)];
+            let env = range.map(|(name, value)| (name.to_owned(), value.to_owned()));
+            // It reads our copy's history. The draft can't change the command, because that is in the settings.
+            if let Err(why) = self.confine(command, repo.dir(), false, &room.home, &env)? {
+                held.push(why.trim().replace('`', "'"));
+            }
+        }
+        Ok(held)
     }
 }
 
@@ -277,24 +289,38 @@ impl<S: Source> Shop<S> {
 
     /// Runs the project's check on a commit. The inner error is what a failed check printed last.
     fn run_check(&self, id: &ItemId, repo: &Repo, commit: &str) -> Result<Result<(), String>, Trouble> {
-        let Some(project) = self.projects.get(id.repo()) else {
-            return Err(Trouble {
-                what: Ours::Sandbox,
-                detail: format!("{} has no check in the settings", id.repo()),
-            });
-        };
+        let project = self.project(id)?;
         let room = Room::new(&self.dir, id, "check")?;
         repo.check_out(commit, &room.code)?;
+        self.confine(&project.check, &room.code, true, &room.home, &project.env)
+    }
+
+    fn project(&self, id: &ItemId) -> Result<&Project, Trouble> {
+        self.projects.get(id.repo()).ok_or_else(|| Trouble {
+            what: Ours::Sandbox,
+            detail: format!("{} has no check in the settings", id.repo()),
+        })
+    }
+
+    /// Runs one line of shell in the sandbox. The inner error is what it printed last before it failed.
+    fn confine(
+        &self,
+        line: &str,
+        code: &Path,
+        may_write: bool,
+        home: &Path,
+        env: &[(String, String)],
+    ) -> Result<Result<(), String>, Trouble> {
         let sandbox = Sandbox {
-            code: &room.code,
-            may_write: true,
-            home: &room.home,
+            code,
+            may_write,
+            home,
             tools: &self.tools,
             hosts: &[],
-            env: &project.env,
+            env,
         };
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", &project.check]);
+        command.args(["-c", line]);
         let output = sandbox.run(command, self.limits.check)?;
         if output.status.success() && !output.timed_out {
             return Ok(Ok(()));

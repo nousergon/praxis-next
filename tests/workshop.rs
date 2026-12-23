@@ -63,6 +63,7 @@ impl Setup {
             check: "echo checking; grep -q . kept.txt".into(),
             env: vec![],
             hold: vec![".github".into(), "*.lock".into()],
+            hold_command: None,
         };
         let minute = Duration::from_secs(60);
         let shop = Shop {
@@ -374,4 +375,14 @@ fn a_change_to_the_rules_that_merges_by_itself() {
     setup.act("rm -r .github a; echo x > new.txt");
     let head = setup.written().head;
     assert!(setup.shop.held(&setup.id, &head).unwrap().is_empty());
+
+    // A command may hold more, and one that doesn't work holds everything.
+    let mut command = |line: &str| {
+        setup.shop.projects.get_mut("o/r").unwrap().hold_command = Some(line.into());
+        setup.shop.held(&setup.id, &head).unwrap()
+    };
+    let line = r#"if git diff --name-only $BASE...$HEAD | grep new; then echo "in $REPO"; exit 1; fi"#;
+    assert_eq!(command(line), ["new.txt\nin o/r"]);
+    assert!(command("git diff --name-only $BASE...$HEAD | grep new").is_empty());
+    assert_eq!(command("no-such-command").len(), 1);
 }

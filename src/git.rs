@@ -40,6 +40,10 @@ impl Repo {
         Ok(repo)
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Brings our copy up to date and returns the default branch's newest commit.
     pub fn fetch(&self, remote: &Remote) -> Result<String, Trouble> {
         let mut command = self.command([
