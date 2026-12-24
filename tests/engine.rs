@@ -244,7 +244,7 @@ fn settings() -> Settings {
         review_by: ReviewBy::OtherFamily,
         unreviewed_labels: vec!["small".into()],
         attempts: 2,
-        land: true,
+        land: vec!["acme/app".into()],
         parallel: 2,
     }
 }
@@ -488,7 +488,7 @@ fn work_goes_on_after_the_issue_was_closed() {
 #[test]
 fn praxis_merges_when_a_person_should() {
     let mut setup = Setup::new();
-    setup.settings.land = false;
+    setup.settings.land = vec!["acme/other".into()];
     setup.drive();
     assert_eq!(setup.changes(), ["push c1", "open pull", "verdict c1"]);
     assert_eq!(setup.item().stage, Stage::Landing);

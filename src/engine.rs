@@ -168,8 +168,8 @@ pub struct Settings {
     pub unreviewed_labels: Vec<String>,
     /// Failed drafts before the item stops.
     pub attempts: u32,
-    /// Ask GitHub to merge. Otherwise a person does.
-    pub land: bool,
+    /// The repositories where Praxis asks GitHub to merge. In any other a person does.
+    pub land: Vec<String>,
     /// Items worked on at the same time.
     pub parallel: usize,
 }
@@ -453,6 +453,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 self.review(id, item, &issue, head)
             }
             Stage::Landing => {
+                let land = self.settings.land.iter().any(|repo| repo == id.repo());
                 if pull.is_none_or(|pull| pull.state == PullState::Closed || pull.head != head) {
                     return self.stop(id, item, StopReason::TakenOver);
                 }
@@ -471,7 +472,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         let fault = Fault::Draft(what);
                         return Err(Interrupted::Failed(Failure { fault, detail }, None));
                     }
-                    Some(Blocked::Behind) if self.settings.land && held.is_empty() => {
+                    Some(Blocked::Behind) if land && held.is_empty() => {
                         if item.caught_up == CATCH_UPS {
                             return self.stop(id, item, StopReason::Outpaced);
                         }
@@ -483,12 +484,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         self.record(id, &Event::CaughtUp { head: newer })?;
                         return Ok(Next::Again);
                     }
-                    Some(Blocked::TakenOver) if self.settings.land && held.is_empty() => {
+                    Some(Blocked::TakenOver) if land && held.is_empty() => {
                         return self.stop(id, item, StopReason::TakenOver);
                     }
                     _ => {}
                 }
-                if self.settings.land && !held.is_empty() {
+                if land && !held.is_empty() {
                     let mark = format!("held-{head}");
                     let text = format!(
                         "This is reviewed and ready, but only a person may merge it, because of this:\n\n- `{}`",
@@ -498,7 +499,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     self.once(id, Action::Comment, told, || {
                         self.hub.comment(id, &mark, &text).map(|()| true)
                     })?;
-                } else if self.settings.land {
+                } else if land {
                     self.once(
                         id,
                         Action::Merge,

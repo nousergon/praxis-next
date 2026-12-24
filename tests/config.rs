@@ -75,3 +75,15 @@ fn a_check_that_can_not_run_its_program_because_of_where_it_is_installed() {
     let tools = &shop(&text).unwrap().projects["owner/name"].tools;
     assert!(tools.iter().any(|tool| tool.ends_with("pi")), "{tools:?}");
 }
+
+#[test]
+fn praxis_merges_in_a_repository_that_is_only_to_be_watched() {
+    let more = "[[repo]]\nname = \"Owner/Lands\"\nlevel = \"land\"\ncheck = \"true\"\n[[repo]]\nname = \"Owner/Default\"\ncheck = \"true\"\n";
+    let watched = WHOLE.replace("# level = \"land\"", "level = \"observe\"");
+    let config = Config::read(&format!("{watched}\n{more}")).unwrap();
+    let settings = config.settings().unwrap();
+    assert_eq!(settings.repos, ["owner/lands", "owner/default"]);
+    assert_eq!(settings.land, ["owner/lands"]);
+    let refusal = config.github(|_| Some("token".into())).err().unwrap();
+    assert!(refusal.to_string().contains("needs a GitHub app"));
+}
