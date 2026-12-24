@@ -450,10 +450,13 @@ fn a_change_to_the_rules_that_merges_by_itself() {
         setup.shop.projects.get_mut("o/r").unwrap().hold_command = command;
         setup.shop.held(&setup.id, &head).unwrap()
     };
-    let look = r#"if grep -q "$1" change.diff; then echo "$1 in $REPO"; exit 1; fi"#;
+    let look = r#"files=$(git diff --name-only "$BASE...$HEAD") || exit; case $files in *$1*) echo "$1 in $REPO"; exit 1; esac"#;
     assert_eq!(command(&["/bin/sh", "-c", look, "sh", "new.txt"]), ["new.txt in o/r"]);
     assert!(command(&["/bin/sh", "-c", look, "sh", "other.txt"]).is_empty());
     assert_eq!(command(&["/bin/sh", "no-such-script"]).len(), 1);
+    // It reads what an agent wrote, so it must not be able to change what is merged.
+    let write = "if git update-ref refs/heads/x $HEAD || git config a.b c; then exit 1; fi";
+    assert!(command(&["/bin/sh", "-c", write]).is_empty());
 }
 
 #[test]

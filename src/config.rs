@@ -106,8 +106,9 @@ struct Repository {
     /// Folders, files and patterns that only a person may merge a change to, besides `ALWAYS_HELD`.
     #[serde(default)]
     hold: Vec<String>,
-    /// A program and its arguments. It finds the change in the file `change.diff` in its folder, and holds it
-    /// for a person by failing. What it prints says why. It is no shell line, where a failure can go unseen.
+    /// A program and its arguments. It starts in a bare Git repository that it can only read, where the change is
+    /// `$BASE...$HEAD`, and holds it for a person by failing. What it prints says why. `$REPO` is the
+    /// repository's name. It is no shell line, where a failure can go unseen.
     #[serde(default)]
     hold_command: Vec<String>,
     install: Option<InstallSettings>,

@@ -93,6 +93,8 @@ impl Sandbox<'_> {
             // The shared one is closed, so what an agent leaves there is its own. Claude Code has another name for it.
             .env("TMPDIR", self.home)
             .env("CLAUDE_CODE_TMPDIR", self.home)
+            // Git stops where it may not read the machine's own settings, as with Homebrew's.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .envs(CERTIFICATES)
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())

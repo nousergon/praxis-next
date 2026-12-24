@@ -247,14 +247,17 @@ impl<S: Source> Workshop for Shop<S> {
         let mut held = repo.touched(&default, head, &project.hold)?;
         if let Some((program, args)) = project.hold_command.split_first() {
             let room = Room::new(&self.dir, id, "hold")?;
-            fs::write(room.code.join("change.diff"), repo.diff(&default, head)?).map_err(no_room)?;
             let sandbox = Sandbox {
-                code: &room.code,
+                code: repo.folder(),
                 may_write: false,
                 home: &room.home,
                 tools: &self.tools(id),
                 net: Net::Nothing,
-                env: &[("REPO".into(), id.repo().into()), ("HEAD".into(), head.into())],
+                env: &[
+                    ("REPO".into(), id.repo().into()),
+                    ("BASE".into(), default),
+                    ("HEAD".into(), head.into()),
+                ],
             };
             let mut command = Command::new(program);
             command.args(args);
