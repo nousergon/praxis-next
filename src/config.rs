@@ -65,7 +65,7 @@ pub struct Config {
     #[serde(default)]
     priority_labels: Vec<String>,
     /// Where Shipru keeps its ledger and its copies of the code.
-    #[serde(default = "folder")]
+    /// Has to be said, because a new version that looked in another place would start with an empty record.
     pub folder: PathBuf,
     /// The variable with a web address to tell when a person is needed. It can be a Slack webhook.
     alerts_env: Option<String>,
@@ -594,10 +594,6 @@ fn observe() -> Level {
 
 fn ready() -> String {
     "ready".into()
-}
-
-fn folder() -> PathBuf {
-    "shipru-data".into()
 }
 
 fn other_family() -> ReviewBy {

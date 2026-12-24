@@ -96,3 +96,10 @@ fn shipru_merges_in_a_repository_that_is_only_to_be_watched() {
     let refusal = config.github(|_| Some("token".into())).err().unwrap();
     assert!(refusal.to_string().contains("needs a GitHub app"));
 }
+
+#[test]
+fn an_update_that_starts_an_empty_record_because_it_looks_in_another_folder() {
+    let example = include_str!("../shipru.example.toml").replace("folder = ", "# ");
+    let refused = Config::read(&example).unwrap_err().to_string();
+    assert!(refused.contains("missing field `folder`"), "{refused}");
+}

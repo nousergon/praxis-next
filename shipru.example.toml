@@ -1,5 +1,8 @@
 # observe lists the issues. propose opens reviewed pull requests. land also asks GitHub to merge them.
 level = "propose"
+# Where it keeps its record of everything it did and spent. It starts a new one if the folder has none, so keep the
+# folder you have when you update.
+folder = "shipru-data"
 
 [[repo]]
 name = "Owner/Name"
