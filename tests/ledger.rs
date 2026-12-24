@@ -51,6 +51,10 @@ fn a_dead_or_stuck_praxis_looks_healthy() {
     let (_dir, path) = file();
     assert_eq!(Reader::seen(&path).unwrap(), None);
     let ledger = Ledger::open(&path).unwrap();
+    assert!(
+        Reader::seen(&path).unwrap().unwrap().as_secs() > 1000,
+        "it has not looked around yet"
+    );
     ledger.alive().unwrap();
     assert!(Reader::seen(&path).unwrap().unwrap().as_secs() < 5);
     let lock = std::fs::File::options()

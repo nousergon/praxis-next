@@ -35,6 +35,11 @@ family = "openai"
 [agents.deepseek]
 model = "deepseek-v4"
 family = "deepseek"
+# In US dollars for a million tokens. Without it the cost isn't known.
+price = { input = 0.3, output = 1.2, cached = 0.03 }
+# The most it may cost in 24 hours. The answer of the model that reaches it is the last one, and ends the session.
+# Claude Code says what it cost only at the end of a session, so there the last session can go over.
+daily_usd = 5.0
 
 # Tried in this order. A review comes from another family of models, unless review_by is "any" or "off".
 [roles]

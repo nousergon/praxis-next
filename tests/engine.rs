@@ -50,6 +50,11 @@ struct State {
     clicked: bool,
     /// Someone else pushed to the branch.
     overtaken: bool,
+    /// What each session was allowed to cost, and how many must have begun before the first one ends.
+    budgets: Vec<Option<u64>>,
+    together: usize,
+    /// GitHub doesn't answer.
+    dark: bool,
     /// Crash at this call to the outside, before it or after it.
     fuse: Option<(u32, bool)>,
 }
@@ -83,6 +88,11 @@ impl World {
         self.0.lock().unwrap()
     }
 
+    fn waits(&self) -> bool {
+        let state = self.state();
+        state.budgets.len() < state.together
+    }
+
     fn change(&self, what: String, act: impl FnOnce(&mut State)) -> Result<(), Trouble> {
         self.call(|state| {
             state.changes.push(what);
@@ -94,6 +104,13 @@ impl World {
 
 impl Hub for &World {
     fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
+        if self.state().dark {
+            let detail = String::new();
+            return Err(Trouble {
+                what: Ours::Refused,
+                detail,
+            });
+        }
         Ok(self.call(|s| {
             s.issues
                 .clone()
@@ -173,7 +190,18 @@ impl Workshop for &World {
     fn held(&self, _: &ItemId, _: &str) -> Result<Vec<String>, Failure> {
         Ok(self.call(|s| s.held.clone()))
     }
-    fn write(&self, _: &ItemId, _: &Issue, writer: &str, findings: Option<&str>) -> Session<Change> {
+    fn write(
+        &self,
+        _: &ItemId,
+        _: &Issue,
+        writer: &str,
+        findings: Option<&str>,
+        budget: Option<u64>,
+    ) -> Session<Change> {
+        self.state().budgets.push(budget);
+        while self.waits() {
+            std::thread::yield_now();
+        }
         self.call(|s| {
             s.asked.push(format!("{writer} writes, told {findings:?}"));
             if let Some(failure) = s.writes.pop() {
@@ -197,7 +225,7 @@ impl Workshop for &World {
     fn check(&self, _: &ItemId, _: &str) -> Result<(), Failure> {
         self.call(|s| s.checks.pop().unwrap_or(Ok(())))
     }
-    fn review(&self, _: &ItemId, _: &Issue, head: &str, reviewer: &str) -> Session<Verdict> {
+    fn review(&self, _: &ItemId, _: &Issue, head: &str, reviewer: &str, _: Option<u64>) -> Session<Verdict> {
         self.call(|s| {
             s.asked.push(format!("{reviewer} reviews {head}"));
             Session {
@@ -220,7 +248,7 @@ fn work(name: &str, role: Role) -> Work {
         instructions: String::new(),
         took: Seconds(1),
         tokens: None,
-        cost: Some(1),
+        cost: Some(2),
         findings: None,
     }
 }
@@ -579,9 +607,9 @@ fn a_person_who_stops_a_merge_is_overruled() {
 #[test]
 fn an_agent_that_works_past_its_daily_limit() {
     let mut setup = Setup::new();
-    // Each session in these tests costs 1.
-    setup.settings.writers[0].daily_cost = Some(1);
-    setup.settings.writers[1].daily_cost = Some(1);
+    // Each session in these tests costs 2, so after one there is not enough for another.
+    setup.settings.writers[0].daily_cost = Some(3);
+    setup.settings.writers[1].daily_cost = Some(3);
     setup.settings.attempts = 9;
     setup.world.state().checks = vec![
         Err(Failure {
@@ -597,6 +625,47 @@ fn an_agent_that_works_past_its_daily_limit() {
         asked[0].starts_with("one writes") && asked[1].starts_with("two writes"),
         "{asked:?}"
     );
+}
+
+#[test]
+fn sessions_at_the_same_time_that_are_each_given_all_the_money() {
+    let mut setup = Setup::new();
+    for writer in &mut setup.settings.writers {
+        writer.daily_cost = Some(100);
+    }
+    let mut state = setup.world.state();
+    state.together = 2;
+    let issue = state.issues[&id()].clone();
+    state.issues.insert("acme/app#2".parse().unwrap(), issue);
+    drop(state);
+    let engine = setup.engine();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| engine.run(&stop).unwrap());
+        while setup.world.state().merging.len() < 2 {
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(setup.world.state().budgets, [Some(50), Some(50)]);
+}
+
+#[test]
+fn a_praxis_that_cannot_see_its_issues_looks_healthy() {
+    let setup = Setup::new();
+    let seen = || {
+        Reader::seen(&setup.dir.path().join("praxis.db"))
+            .unwrap()
+            .unwrap()
+            .as_secs()
+    };
+    let engine = setup.engine();
+    setup.world.state().dark = true;
+    engine.admit().unwrap();
+    assert!(seen() > 1000);
+    setup.world.state().dark = false;
+    engine.admit().unwrap();
+    assert!(seen() < 5);
 }
 
 #[test]

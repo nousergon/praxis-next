@@ -24,6 +24,8 @@ pub enum Ours {
     Refused,
     /// The agent ended without finishing, or took too long.
     AgentStopped,
+    /// The agent has used what it may spend in a day. The operator set that, so nothing is wrong.
+    Spent,
     /// The sandbox could not start.
     Sandbox,
     /// Our own copy of the code could not be read or changed.
@@ -43,6 +45,7 @@ impl Ours {
             Self::Credential => "the sign-in is missing or was refused",
             Self::Refused => "GitHub refused a request",
             Self::AgentStopped => "the agent ends without finishing",
+            Self::Spent => "it has used its money for the day",
             Self::Sandbox => "the sandbox can't start",
             Self::Git => "its copy of the code can't be used",
             Self::BrokenBase => "the check fails without any change",

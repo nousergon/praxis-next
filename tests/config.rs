@@ -45,6 +45,7 @@ fn a_setting_that_is_misspelled_or_can_not_work() {
             "[agents.claude]\nfamily = \"x\"\n[agents.codex]",
             "npm install -g",
         ),
+        ("price = {", "# price = {", "its cost can't be counted"),
         ("ROUTER_KEY", "MISSING", "needs the variable MISSING"),
         ("review = [\"codex\", \"deepseek\"]", "", "roles.review names no agent"),
     ] {
@@ -55,7 +56,10 @@ fn a_setting_that_is_misspelled_or_can_not_work() {
 
 #[test]
 fn a_model_that_can_reach_more_than_its_router() {
-    let shop = shop(WHOLE).unwrap();
+    let unpriced = WHOLE
+        .replace("price = {", "# price = {")
+        .replace("daily_usd", "# daily_usd");
+    let shop = shop(&unpriced).unwrap();
     let Program {
         hosts,
         env,

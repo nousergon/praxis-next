@@ -57,6 +57,15 @@ pub enum Error {
 /// How many items are in each stage. They add up to the items ever seen.
 pub type Balance = BTreeMap<Stage, u64>;
 
+/// What an agent used in some time. Costs are in millionths of a US dollar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Used {
+    pub cost: u64,
+    /// The cost of its dearest session.
+    pub dearest: u64,
+    pub tokens: u64,
+}
+
 /// A ledger opened for reading. Any number may be open while Praxis runs.
 pub struct Reader(Connection);
 
@@ -78,7 +87,7 @@ impl Reader {
         }
     }
 
-    /// How long ago the program that works on this ledger showed that it is alive. `None` if none does.
+    /// How long ago the program that works on this ledger last saw its issues. `None` if none works on it.
     pub fn seen(path: &Path) -> Result<Option<Duration>, Error> {
         let Ok(lock) = File::open(lock_path(path)) else {
             return Ok(None);
@@ -128,20 +137,27 @@ impl Reader {
         Ok(failure.optional()?)
     }
 
-    /// What an agent used lately: millionths of a dollar, and tokens. It counts only what the agent reported.
-    pub fn used(&self, agent: &str, lately: Duration) -> Result<(u64, u64), Error> {
+    /// What an agent used lately. It counts only what the agent reported.
+    pub fn used(&self, agent: &str, lately: Duration) -> Result<Used, Error> {
         let since = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .saturating_sub(lately);
         let mut sum = self.0.prepare_cached(
             "SELECT coalesce(sum(event ->> 'cost'), 0),
+                    coalesce(max(event ->> 'cost'), 0),
                     coalesce(sum((event ->> '$.tokens.input') + (event ->> '$.tokens.output')), 0)
              FROM entry WHERE kind = 'worked' AND at >= ?1 AND event ->> '$.agent.name' = ?2",
         )?;
         let since = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
-        let (cost, tokens): (i64, i64) = sum.query_row((since, agent), |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok((cost.unsigned_abs(), tokens.unsigned_abs()))
+        let number = |row: &rusqlite::Row<'_>, at| Ok::<_, rusqlite::Error>(row.get::<_, i64>(at)?.unsigned_abs());
+        Ok(sum.query_row((since, agent), |row| {
+            Ok(Used {
+                cost: number(row, 0)?,
+                dearest: number(row, 1)?,
+                tokens: number(row, 2)?,
+            })
+        })?)
     }
 
     /// Reads every entry again and proves that nothing was lost, changed or added by anyone else.
@@ -199,6 +215,8 @@ impl Ledger {
             TryLockError::WouldBlock => Error::InUse(path.to_owned()),
             TryLockError::Error(error) => Error::Lock(error),
         })?;
+        // It has not looked around yet, whatever the one before it did.
+        lock.set_modified(UNIX_EPOCH).map_err(Error::Lock)?;
 
         let mut db = Connection::open(path)?;
         // Readers and backups can work while Praxis writes, and a written entry survives a power cut.
@@ -224,7 +242,7 @@ impl Ledger {
         Ok(ledger)
     }
 
-    /// Leaves a sign that the loop still turns, for `Reader::seen`.
+    /// Leaves a sign that the loop still turns and sees its issues, for `Reader::seen`.
     pub fn alive(&self) -> Result<(), Error> {
         self.lock.set_modified(SystemTime::now()).map_err(Error::Lock)
     }

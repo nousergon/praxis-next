@@ -41,6 +41,8 @@ pub struct Ask<'a> {
     pub limit: Duration,
     /// How long it may take to answer at all.
     pub start: Duration,
+    /// What it may cost, in millionths of a US dollar. An agent says what it has used after each answer of its model.
+    pub budget: Option<u64>,
     pub stop: &'a AtomicBool,
 }
 
@@ -67,10 +69,19 @@ pub fn ask(sandbox: &Sandbox<'_>, ask: &Ask<'_>) -> (Heard, Result<(), Failure>)
     (heard, result)
 }
 
-/// Ends the session if it takes too long or Praxis is stopping. Leaving here kills the agent.
+/// Ends the session if it takes too long, has used its money or Praxis is stopping. Leaving here kills the agent.
 async fn watch(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) -> Result<(), Failure> {
     let stopping = async {
         while !ask.stop.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let spent = async {
+        let used_up = || {
+            ask.budget
+                .is_some_and(|budget| lock(heard).cost.is_some_and(|cost| cost >= budget))
+        };
+        while !used_up() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     };
@@ -79,6 +90,10 @@ async fn watch(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) 
         () = tokio::time::sleep(ask.limit) => {
             Err(stopped(format!("the agent was still working after {} minutes", ask.limit.as_secs() / 60)))
         }
+        () = spent => Err(Failure {
+            fault: Fault::Ours(Ours::Spent),
+            detail: "the session was ended because the agent has used what it may spend in a day".into(),
+        }),
         () = stopping => Err(Failure {
             fault: Fault::Ours(Ours::Interrupted),
             detail: "Praxis was stopped during the session".into(),

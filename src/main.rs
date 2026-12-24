@@ -124,8 +124,8 @@ fn status(ledger: &Path) -> Result<(), Box<dyn Error>> {
     match Reader::seen(ledger)? {
         None => Err("Praxis is not running".into()),
         Some(ago) if ago > STUCK => Err(format!(
-            "Praxis is stuck: it last looked around {} minutes ago",
-            ago.as_secs() / 60
+            "Praxis is stuck: it has not listed its issues in the last {} minutes. Its log says why",
+            STUCK.as_secs() / 60
         )
         .into()),
         Some(ago) => {

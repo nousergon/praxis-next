@@ -113,7 +113,14 @@ pub struct Shop<S> {
 }
 
 impl<S: Source> Workshop for Shop<S> {
-    fn write(&self, id: &ItemId, issue: &Issue, writer: &str, findings: Option<&str>) -> Session<Change> {
+    fn write(
+        &self,
+        id: &ItemId,
+        issue: &Issue,
+        writer: &str,
+        findings: Option<&str>,
+        budget: Option<u64>,
+    ) -> Session<Change> {
         let start = || -> Result<_, Failure> {
             let (repo, default) = self.update(id)?;
             self.prove_base(id, &repo, &default)?;
@@ -135,7 +142,7 @@ impl<S: Source> Workshop for Shop<S> {
         let prompt = writing(issue, findings);
         // A sign-in may be renewed meanwhile, and the old one may still work.
         let mut secrets = self.secrets(writer);
-        let (work, answer) = self.ask(id, Role::Writer, writer, &room, prompt);
+        let (work, answer) = self.ask(id, Role::Writer, writer, &room, prompt, budget);
         secrets.extend(self.secrets(writer));
         let result = answer.and_then(|_| {
             let message = format!("{}\n\nFor {}#{}", issue.title, id.tracker(), id.number());
@@ -169,7 +176,7 @@ impl<S: Source> Workshop for Shop<S> {
         })
     }
 
-    fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str) -> Session<Verdict> {
+    fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str, budget: Option<u64>) -> Session<Verdict> {
         let start = || -> Result<_, Failure> {
             let (repo, default) = self.update(id)?;
             let room = Room::new(&self.dir, id, "review")?;
@@ -188,7 +195,7 @@ impl<S: Source> Workshop for Shop<S> {
         };
 
         let mut secrets = self.secrets(reviewer);
-        let (mut work, answer) = self.ask(id, Role::Reviewer, reviewer, &room, prompt);
+        let (mut work, answer) = self.ask(id, Role::Reviewer, reviewer, &room, prompt, budget);
         secrets.extend(self.secrets(reviewer));
         let safe = |text: &String| !secrets.iter().any(|secret| text.contains(secret));
         // What it found may be shown on GitHub. An answer with a secret in it counts as none.
@@ -446,6 +453,7 @@ impl<S: Source> Shop<S> {
         name: &str,
         room: &Room,
         prompt: String,
+        budget: Option<u64>,
     ) -> (Option<Work>, Result<String, Failure>) {
         let Some(program) = self.programs.get(name) else {
             let failure = Failure {
@@ -489,6 +497,7 @@ impl<S: Source> Shop<S> {
             prompt,
             start: self.limits.start,
             limit,
+            budget,
             stop: &self.stop,
         };
         let began = Instant::now();
