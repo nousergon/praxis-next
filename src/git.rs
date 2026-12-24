@@ -3,13 +3,13 @@
 //! used, because an agent may have written it.
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use praxis_core::Ours;
-use uuid::Uuid;
 
 use crate::engine::{Change, Trouble};
 
@@ -125,33 +125,65 @@ impl Repo {
     /// Fills an empty folder with one commit and some history. The folder
     /// shares nothing with our copy, so whoever writes there can't change it.
     pub fn check_out(&self, commit: &str, into: &Path) -> Result<(), Trouble> {
+        self.bring(None, commit, into)
+    }
+
+    /// Turns a folder that was checked out at `now` into `then`, and leaves what is in no commit.
+    pub fn turn(&self, folder: &Path, now: &str, then: &str) -> Result<(), Trouble> {
+        // Whatever ran in the folder may have changed its git settings, and git obeys those.
+        fs::remove_dir_all(folder.join(".git")).map_err(broken)?;
+        self.bring(Some(now), then, folder)
+    }
+
+    fn bring(&self, now: Option<&str>, then: &str, folder: &Path) -> Result<(), Trouble> {
         let here = |args: &[&str]| {
             let mut command = git();
-            command.arg("-C").arg(into).args(args);
+            command.arg("-C").arg(folder).args(args);
             output(command)
         };
         let url = format!("file://{}", self.dir.display());
         here(&["init", "--quiet", "--initial-branch=work"])?;
-        here(&["fetch", "--quiet", "--depth", HISTORY, &url, commit])?;
-        here(&["reset", "--quiet", "--hard", commit]).map(drop)
+        if let Some(now) = now {
+            // Git removes only files it knows of.
+            here(&["fetch", "--quiet", "--depth", "1", &url, now])?;
+            here(&["read-tree", now])?;
+        }
+        here(&["fetch", "--quiet", "--depth", HISTORY, &url, then])?;
+        here(&["reset", "--quiet", "--hard", then]).map(drop)
     }
 
-    /// Puts every tracked file of a folder that holds `now` into the state it has in `then`, and leaves the rest.
-    /// The folder's own git settings are not used, because anyone may have written them.
-    pub fn turn(&self, folder: &Path, now: &str, then: &str) -> Result<(), Trouble> {
-        let index = self.dir.join(format!("index-{}", Uuid::new_v4()));
-        self.on(folder, &index, &["read-tree", now])?;
-        self.on(folder, &index, &["read-tree", "--reset", "-u", then])?;
-        self.on(folder, &index, &["checkout-index", "--all", "--force"])?;
-        fs::remove_file(&index).map_err(broken)
+    /// Lists every file in a folder that is not part of a commit.
+    pub fn extra(&self, folder: &Path, commit: &str, list: &Path) -> Result<(), Trouble> {
+        let index = list.with_extension("index");
+        output(self.on(folder, &index, &["read-tree", commit]))?;
+        let mut command = self.on(folder, &index, &["ls-files", "-z", "--others"]);
+        let done = command
+            .stdout(File::create(list).map_err(broken)?)
+            .status()
+            .map_err(broken)?;
+        let failed = || broken(io::Error::other("it could not list the files"));
+        done.success().then_some(()).ok_or_else(failed)
     }
 
-    /// Commits what a folder holds now, on top of `parent`. `None` if nothing changed.
-    pub fn commit(&self, key: &str, parent: &str, from: &Path, message: &str) -> Result<Option<String>, Trouble> {
+    /// Commits what a folder holds now, on top of `parent`, without the files that a list from `extra` names.
+    /// `None` if nothing changed.
+    pub fn commit(
+        &self,
+        key: &str,
+        parent: &str,
+        from: &Path,
+        without: Option<&Path>,
+        message: &str,
+    ) -> Result<Option<String>, Trouble> {
         let index = self.dir.join(format!("index-{}", key.replace('/', "-")));
-        let at = |args: &[&str]| self.on(from, &index, args);
+        let at = |args: &[&str]| output(self.on(from, &index, args));
         at(&["read-tree", parent])?;
         at(&["add", "--all", "."])?;
+        if let Some(list) = without {
+            let mut command = self.on(from, &index, &["update-index", "-z", "--force-remove", "--stdin"]);
+            command.stdin(File::open(list).map_err(broken)?);
+            output(command)?;
+        }
         let tree = at(&["write-tree"])?;
         fs::remove_file(&index).map_err(broken)?;
         if tree == self.git(["rev-parse", &format!("{parent}^{{tree}}")])? {
@@ -235,11 +267,11 @@ impl Repo {
         output(self.command(args))
     }
 
-    fn on(&self, folder: &Path, index: &Path, args: &[&str]) -> Result<String, Trouble> {
+    fn on(&self, folder: &Path, index: &Path, args: &[&str]) -> Command {
         let mut command = self.command(args.iter().copied());
         command.env("GIT_INDEX_FILE", index).env("GIT_WORK_TREE", folder);
         command.current_dir(folder);
-        output(command)
+        command
     }
 
     fn command<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Command {

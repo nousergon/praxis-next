@@ -336,11 +336,10 @@ fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
 #[test]
 fn a_draft_that_changes_what_every_other_check_uses() {
     let mut setup = Setup::new("echo bad > deps/lib; echo x > new.txt; rm old.txt", "Done");
-    setup.publish(".gitignore", "deps\n");
     let project = setup.shop.projects.get_mut("o/r").unwrap();
     project.check = "grep good deps/lib && cat $PWD/deps/where | xargs cat".into();
     // Package managers link what they downloaded once into every project. This one also changes a tracked file.
-    let install = "echo good > ~/lib; mkdir deps; ln ~/lib deps/lib || cp ~/lib deps/lib; echo ~/lib > deps/where; echo y >> kept.txt";
+    let install = "echo good > ~/lib; mkdir deps; ln ~/lib deps/lib || cp ~/lib deps/lib; echo ~/lib > deps/where; echo y >> kept.txt; cp .git/refs/heads/work ~/seen";
     project.install = Some(Install {
         command: install.into(),
         lists: vec!["*.lock".into()],
@@ -349,8 +348,8 @@ fn a_draft_that_changes_what_every_other_check_uses() {
 
     let head = setup.written().head;
     setup.shop.check(&setup.id, &head).unwrap();
-    let kept = setup.dir.path().join("praxis/installed/o/r/lib");
-    assert_eq!(fs::read_to_string(kept).unwrap(), "good\n");
+    let kept = |file| fs::read_to_string(setup.dir.path().join("praxis/installed/o/r").join(file)).unwrap();
+    assert_eq!(kept("lib"), "good\n");
     let repo = setup.dir.path().join("praxis/repos/o/r.git");
     assert_eq!(
         git(&repo, &["diff", "--name-only", "refs/praxis/default", &head]),
@@ -361,6 +360,9 @@ fn a_draft_that_changes_what_every_other_check_uses() {
     let (what, detail) = fault(setup.write());
     assert_eq!(what, Fault::Draft(Draft::Forbidden));
     assert!(detail.contains("a.lock"), "{detail}");
+    // This draft built on the last one, but the install command never saw that.
+    let seen = fs::read_to_string(setup.dir.path().join("praxis/installed/o/r/seen")).unwrap();
+    assert_eq!(seen, git(&repo, &["rev-parse", "refs/praxis/default"]));
 }
 
 #[test]

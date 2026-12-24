@@ -130,7 +130,7 @@ impl<S: Source> Workshop for Shop<S> {
         secrets.extend(self.secrets(writer));
         let result = answer.and_then(|_| {
             let message = format!("{}\n\nFor {}#{}", issue.title, id.tracker(), id.number());
-            match repo.commit(&id.key(), &base, &room.code, &message)? {
+            match repo.commit(&id.key(), &base, &room.code, room.installed(), &message)? {
                 Some(head) => {
                     if let Some(problem) = self.forbidden(id, &repo, &secrets, &base, &head)? {
                         // The next draft builds on this one, so it must not even be in the history.
@@ -308,13 +308,12 @@ impl<S: Source> Shop<S> {
 
     /// Fills an empty room with one commit, and with what the project depends on.
     fn fill(&self, id: &ItemId, repo: &Repo, commit: &str, default: &str, room: &Room) -> Result<(), Failure> {
-        repo.check_out(commit, &room.code)?;
         let project = self.project(id)?;
         let Some(install) = &project.install else {
-            return Ok(());
+            return Ok(repo.check_out(commit, &room.code)?);
         };
-        // It has a network, so it must not run anything a draft says. What it downloads is kept for the next time.
-        repo.turn(&room.code, commit, default)?;
+        // It has a network, so it must see nothing of a draft. What it downloads is kept for the next time.
+        repo.check_out(default, &room.code)?;
         let kept = self.kept(id);
         fs::create_dir_all(&kept).map_err(no_room)?;
         let sandbox = Sandbox {
@@ -332,6 +331,7 @@ impl<S: Source> Shop<S> {
             })?;
         // A link into what is kept would let an agent change it for everyone.
         unlink(&room.code).map_err(no_room)?;
+        repo.extra(&room.code, default, &room.installed)?;
         Ok(repo.turn(&room.code, default, commit)?)
     }
 
@@ -572,6 +572,8 @@ struct Room {
     root: PathBuf,
     code: PathBuf,
     home: PathBuf,
+    /// Lists the files that the install command made. They are no part of a draft.
+    installed: PathBuf,
 }
 
 impl Room {
@@ -588,11 +590,16 @@ impl Room {
         let room = Self {
             code: root.join("code"),
             home: root.join("home"),
+            installed: root.join("installed"),
             root,
         };
         fs::create_dir_all(&room.code).map_err(no_room)?;
         fs::create_dir_all(&room.home).map_err(no_room)?;
         Ok(room)
+    }
+
+    fn installed(&self) -> Option<&Path> {
+        Some(self.installed.as_path()).filter(|list| list.exists())
     }
 
     fn put(&self, path: &Path, text: &str) -> Result<(), Trouble> {
