@@ -379,9 +379,11 @@ fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
 
 #[test]
 fn a_draft_that_changes_what_every_other_check_uses() {
-    let mut setup = Setup::new("echo bad > deps/lib; echo x > new.txt; rm old.txt", "Done");
+    let mut setup = Setup::new("echo bad > deps/lib; cp $KEPT/lib new.txt; rm old.txt", "Done");
     let project = setup.shop.projects.get_mut("o/r").unwrap();
-    project.check = "grep good deps/lib && cat $PWD/deps/where | xargs cat".into();
+    // Where the others find what is kept outside the code.
+    project.env = vec![("KEPT".into(), "{installed}".into())];
+    project.check = "grep good deps/lib $KEPT/lib && cat $PWD/deps/where | xargs cat".into();
     // Package managers link what they downloaded once into every project. This one also changes a tracked file.
     let install = "echo good > ~/lib; mkdir deps; ln ~/lib deps/lib || cp ~/lib deps/lib; echo ~/lib > deps/where; echo y >> kept.txt; cp .git/refs/heads/work ~/seen";
     project.install = Some(Install {

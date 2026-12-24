@@ -396,7 +396,7 @@ impl<S: Source> Shop<S> {
             home: &kept,
             tools: &self.tools(id),
             net: Net::Hosts(&install.hosts),
-            env: &project.env,
+            env: &self.env(id),
         };
         self.confine(shell(&install.command), &sandbox)?
             .map_err(|output| Failure {
@@ -411,6 +411,20 @@ impl<S: Source> Shop<S> {
     /// Where a project's downloads are kept. Only its install command may write there.
     fn downloads(&self, id: &ItemId) -> PathBuf {
         self.dir.join("installed").join(id.repo())
+    }
+
+    /// The variables of everything that runs for a project. Some package managers keep what they download outside the
+    /// code, and a variable tells them where.
+    fn env(&self, id: &ItemId) -> Vec<(String, String)> {
+        let kept = self.downloads(id).display().to_string();
+        let project = self
+            .projects
+            .get(id.repo())
+            .into_iter()
+            .flat_map(|project| &project.env);
+        project
+            .map(|(name, value)| (name.clone(), value.replace("{installed}", &kept)))
+            .collect()
     }
 
     /// What everything that runs for a project may read and run.
@@ -454,7 +468,7 @@ impl<S: Source> Shop<S> {
             } else {
                 Net::Nothing
             },
-            env: &[&project.env[..], &told].concat(),
+            env: &[&self.env(id)[..], &told].concat(),
         };
         let output = match self.helper.as_ref().filter(|_| !project.local_servers) {
             Some(helper) => alone::run(helper, &sandbox, &project.check, self.limits.check)?,
@@ -564,7 +578,8 @@ impl<S: Source> Shop<S> {
             home: &room.home,
             tools: &tools,
             net: Net::Hosts(&program.hosts),
-            env: &program.env,
+            // With the project's own, so that it can run the tests.
+            env: &[&self.env(id)[..], &program.env].concat(),
         };
         let digest = Sha256::digest(&prompt);
         let instructions = digest

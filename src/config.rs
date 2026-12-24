@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     path::PathBuf,
+    process::Command,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -90,7 +91,7 @@ struct GithubSettings {
     app_id: Option<String>,
     /// The app's private key file.
     key_file: Option<PathBuf>,
-    /// The variable that holds a token, if there is no app.
+    /// The variable that holds a token, if there is no app. Without it, `GITHUB_TOKEN` or the sign-in of GitHub's `gh`.
     token_env: Option<String>,
     /// A repository whose issues may ask for a change in any other, with a line like `Repo: owner/name`.
     tracker: Option<String>,
@@ -107,6 +108,8 @@ struct Repository {
     /// `$TESTS` names the test files that matter, so it can run those alone, and it has to write a `JUnit` report to
     /// `$REPORT`. Everywhere else the first is empty and nobody reads the second.
     check: String,
+    /// Variables for the check, the install command and the agents. `{installed}` is a folder that only the install
+    /// command writes to and the others read.
     #[serde(default)]
     env: BTreeMap<String, String>,
     /// Folders, files and patterns that only a person may merge a change to, besides `ALWAYS_HELD`.
@@ -271,9 +274,14 @@ impl Config {
                 SignIn::App(App::new(id.clone(), &key).map_err(|error| wrong(error.detail))?)
             }
             (None, None) => {
-                let name = settings.token_env.as_deref().unwrap_or("GITHUB_TOKEN");
-                let token = variable(name).filter(|token| !token.is_empty());
-                SignIn::Token(token.ok_or_else(|| wrong(format!("GitHub needs the variable {name}, or an app")))?)
+                let name = settings.token_env.as_deref();
+                let token = variable(name.unwrap_or("GITHUB_TOKEN")).filter(|token| !token.is_empty());
+                let token = token.or_else(|| name.is_none().then(github_cli).flatten());
+                let missing = || match name {
+                    Some(name) => wrong(format!("GitHub needs the variable {name}, or an app")),
+                    None => wrong("GitHub needs a sign-in: run `gh auth login`, set GITHUB_TOKEN, or use an app"),
+                };
+                SignIn::Token(token.ok_or_else(missing)?)
             }
             _ => return Err(wrong("github.app_id and github.key_file go together")),
         };
@@ -591,6 +599,13 @@ fn address(url: &str) -> Result<Host, Error> {
         name: name.to_lowercase(),
         port,
     })
+}
+
+/// The token that GitHub's own command line has, if it is installed and signed in.
+fn github_cli() -> Option<String> {
+    let output = Command::new("gh").args(["auth", "token"]).output().ok()?;
+    let token = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !token.is_empty()).then_some(token)
 }
 
 fn wrong(text: impl Into<String>) -> Error {

@@ -31,6 +31,8 @@ local_servers = false
 command = "npm ci"
 lists = ["package.json", "package-lock.json"]
 hosts = ["registry.npmjs.org"]
+# What is downloaded into the code folder, such as node_modules, is there for the check too. Where a package manager
+# keeps it elsewhere, say so with a variable in [[repo]], such as env = { CARGO_HOME = "{installed}/cargo" }.
 
 # Only if the check needs a program that Shipru can't see in its command, such as one that `make` starts.
 [sandbox]

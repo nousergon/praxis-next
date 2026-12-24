@@ -6,6 +6,7 @@ pub mod config;
 pub mod engine;
 pub mod git;
 pub mod github;
+pub mod init;
 pub mod installed;
 pub mod ledger;
 pub mod local;

@@ -1,6 +1,7 @@
 use std::{
     error::Error,
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
@@ -16,6 +17,7 @@ use shipru::{
     engine::{Engine, Hub, Next},
     git::{branch, free_number},
     github::{self, Registration},
+    init,
     ledger::{Ledger, Reader, Waiting},
     local::Local,
     metrics::Metrics,
@@ -40,6 +42,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Write the first settings for the repository you are in
+    Init,
     /// Check that everything Shipru needs is there and safe, and say how to fix what isn't
     Doctor,
     /// Run each repository's own check in the sandbox, on its newest code. An issue is worked on only where that passes
@@ -109,6 +113,9 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
     if matches!(cli.command, Command::Inside) {
         return alone::inside().map_err(|trouble| trouble.detail.into());
     }
+    if matches!(cli.command, Command::Init) {
+        return init(&cli.config);
+    }
     let text = fs::read_to_string(&cli.config)
         .map_err(|error| format!("the settings {} can't be read: {error}", cli.config.display()))?;
     let config = Config::read(&text)?;
@@ -118,7 +125,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         Command::Doctor => doctor(&config)?,
         Command::Check { repos } => check(&config, repos)?,
         Command::App => app(&config)?,
-        Command::Inside => {}
+        Command::Inside | Command::Init => {}
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
         Command::Status => status(&ledger, &config.pause_file())?,
@@ -225,6 +232,19 @@ fn status(ledger: &Path, pause_file: &Path) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
     }
+}
+
+fn init(file: &Path) -> Result<(), Box<dyn Error>> {
+    let text = init::settings(Path::new("."), variable)?;
+    let mut new =
+        fs::File::create_new(file).map_err(|error| format!("{} can't be written: {error}", file.display()))?;
+    new.write_all(text.as_bytes())?;
+    println!("{text}");
+    println!(
+        "This is in {}. Correct what is wrong, then run `shipru doctor` and `shipru check`.",
+        file.display()
+    );
+    Ok(())
 }
 
 fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
