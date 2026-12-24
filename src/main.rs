@@ -10,7 +10,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use praxis::{
     alert::Alerts,
-    config::{Config, Level},
+    config::Config,
     engine::{Engine, Hub, Next},
     git::{branch, free_number},
     github::{self, Registration},
@@ -166,7 +166,7 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
         Ok(github) => {
             for repo in config.repos() {
                 // The rules for merging matter only if Praxis may ask for one.
-                let problems = if config.level == Level::Land {
+                let problems = if config.lands().any(|lands| lands == repo) {
                     github.unsafe_to_land(repo, config.reviews())
                 } else {
                     github.default_branch(repo).map(|_| vec![])
@@ -175,7 +175,7 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
             }
         }
     }
-    if config.level == Level::Land {
+    if config.lands().next().is_some() {
         println!("Check by hand that no agent or bot may bypass GitHub's rules. Only an administrator can see that.");
     }
     if healthy {
@@ -215,7 +215,7 @@ fn scan(config: &Config) -> Result<(), Box<dyn Error>> {
 }
 
 fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
-    if config.level == Level::Observe {
+    if config.works_on().next().is_none() {
         return Err("level = \"observe\" changes nothing. Use `praxis scan`, or set another level".into());
     }
     let stop = Arc::new(AtomicBool::new(false));
@@ -225,14 +225,12 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
     let github = &config.github(variable)?;
-    if config.level == Level::Land {
-        for repo in config.repos() {
-            let problems = github
-                .unsafe_to_land(repo, config.reviews())
-                .map_err(|trouble| trouble.detail)?;
-            if let Some(problem) = problems.first() {
-                return Err(format!("{repo} is not safe to merge into: {problem}. `praxis doctor` says more").into());
-            }
+    for repo in config.lands() {
+        let problems = github
+            .unsafe_to_land(repo, config.reviews())
+            .map_err(|trouble| trouble.detail)?;
+        if let Some(problem) = problems.first() {
+            return Err(format!("{repo} is not safe to merge into: {problem}. `praxis doctor` says more").into());
         }
     }
     let shop = config.shop(github, Arc::clone(&stop), variable)?;

@@ -4,6 +4,8 @@ level = "propose"
 [[repo]]
 name = "Owner/Name"
 check = "make check"
+# Its own level, if it differs from the one above.
+# level = "land"
 # Only a person may merge a change to these.
 hold = ["migrations"]
 # Set it if the check starts servers, as many tests do. Whatever a draft runs can then also reach every other server on

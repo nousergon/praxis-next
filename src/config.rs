@@ -54,8 +54,9 @@ pub enum Level {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// For every repository that doesn't set its own.
     #[serde(default = "observe")]
-    pub level: Level,
+    level: Level,
     #[serde(default = "ready")]
     ready_label: String,
     /// Labels that put an issue ahead of others, the most urgent first.
@@ -97,6 +98,7 @@ struct GithubSettings {
 #[serde(deny_unknown_fields)]
 struct Repository {
     name: String,
+    level: Option<Level>,
     /// One command. Its exit code is the answer.
     check: String,
     #[serde(default)]
@@ -217,6 +219,13 @@ impl Config {
             if repo.name.split('/').filter(|part| !part.is_empty()).count() != 2 {
                 return Err(wrong(format!("the repository {:?} is not owner/name", repo.name)));
             }
+            let same = |other: &&Repository| other.name.eq_ignore_ascii_case(&repo.name);
+            if config.repo.iter().filter(same).count() > 1 {
+                return Err(wrong(format!(
+                    "the repository {} has more than one [[repo]]",
+                    repo.name
+                )));
+            }
         }
         Ok(config)
     }
@@ -238,7 +247,7 @@ impl Config {
             _ => return Err(wrong("github.app_id and github.key_file go together")),
         };
         // Only an app's verdict can be told from one that somebody else wrote.
-        if self.level == Level::Land && matches!(sign_in, SignIn::Token(_)) {
+        if self.lands().next().is_some() && matches!(sign_in, SignIn::Token(_)) {
             return Err(wrong("level = \"land\" needs a GitHub app"));
         }
         Ok(Github::new(
@@ -259,6 +268,21 @@ impl Config {
 
     pub fn repos(&self) -> impl Iterator<Item = &str> {
         self.repo.iter().map(|repo| repo.name.as_str())
+    }
+
+    fn at(&self, allowed: impl Fn(Level) -> bool) -> impl Iterator<Item = &str> {
+        let at = move |repo: &&Repository| allowed(repo.level.unwrap_or(self.level));
+        self.repo.iter().filter(at).map(|repo| repo.name.as_str())
+    }
+
+    /// The repositories where Praxis changes something.
+    pub fn works_on(&self) -> impl Iterator<Item = &str> {
+        self.at(|level| level != Level::Observe)
+    }
+
+    /// The repositories where Praxis asks GitHub to merge.
+    pub fn lands(&self) -> impl Iterator<Item = &str> {
+        self.at(|level| level == Level::Land)
     }
 
     /// Whether a change is normally reviewed.
@@ -297,13 +321,13 @@ impl Config {
         };
         Ok(Settings {
             priority_labels: self.priority_labels.clone(),
-            repos: self.repo.iter().map(|repo| repo.name.to_lowercase()).collect(),
+            repos: self.works_on().map(str::to_lowercase).collect(),
             writers: agents(&self.roles.write)?,
             reviewers: agents(&self.roles.review)?,
             review_by: self.roles.review_by,
             unreviewed_labels: self.roles.unreviewed_labels.clone(),
             attempts: self.limits.attempts,
-            land: self.level == Level::Land,
+            land: self.lands().map(str::to_lowercase).collect(),
             parallel: self.limits.parallel,
         })
     }

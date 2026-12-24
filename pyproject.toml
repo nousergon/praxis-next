@@ -4,7 +4,8 @@ requires = ["maturin>=1.10,<2"]
 build-backend = "maturin"
 
 [project]
-name = "nousergon-praxis"
+# The repository's own name, because the installer looks for the release and for the package under one name.
+name = "praxis-next"
 description = "Runs any coding agent on your GitHub issues"
 readme = "README.md"
 requires-python = ">=3.9"
