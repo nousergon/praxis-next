@@ -3,13 +3,21 @@
 //! used, because an agent may have written it.
 
 use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
     fs::{self, File},
-    io,
+    io::{self, BufRead, BufReader},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::PermissionsExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use praxis_core::Ours;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::engine::{Change, Trouble};
 
@@ -21,6 +29,9 @@ pub struct Remote {
     pub url: String,
     pub token: Option<String>,
 }
+
+/// Files that are in no commit, each with a print of what it holds.
+pub type Extra = BTreeMap<PathBuf, Vec<u8>>;
 
 /// Our copy of one repository.
 #[derive(Debug, Clone)]
@@ -152,37 +163,51 @@ impl Repo {
         here(&["reset", "--quiet", "--hard", then]).map(drop)
     }
 
-    /// Lists every file in a folder that is not part of a commit.
-    pub fn extra(&self, folder: &Path, commit: &str, list: &Path) -> Result<(), Trouble> {
-        let index = list.with_extension("index");
+    /// Every file in a folder that is not part of a commit, as it is now.
+    pub fn extra(&self, folder: &Path, commit: &str) -> Result<Extra, Trouble> {
+        let index = self.dir.join(format!("index-{}", Uuid::new_v4()));
         output(self.on(folder, &index, &["read-tree", commit]))?;
-        let mut command = self.on(folder, &index, &["ls-files", "-z", "--others"]);
-        let done = command
-            .stdout(File::create(list).map_err(broken)?)
-            .status()
-            .map_err(broken)?;
-        let failed = || broken(io::Error::other("it could not list the files"));
-        done.success().then_some(()).ok_or_else(failed)
+        let listed = self.on(folder, &index, &["ls-files", "-z", "--others"]).output();
+        fs::remove_file(&index).map_err(broken)?;
+        let listed = listed.map_err(broken)?;
+        if !listed.status.success() {
+            return Err(broken(io::Error::other("it could not list the files")));
+        }
+        let names = listed.stdout.split(|&byte| byte == 0).filter(|name| !name.is_empty());
+        let files = names.map(|name| {
+            let name = PathBuf::from(OsStr::from_bytes(name.strip_suffix(b"/").unwrap_or(name)));
+            Ok((name.clone(), print(&folder.join(name))?))
+        });
+        files.collect::<io::Result<_>>().map_err(broken)
     }
 
-    /// Commits what a folder holds now, on top of `parent`, without the files that a list from `extra` names.
+    /// Commits what a folder holds now, on top of `parent`, without the files of `extra` that are still the same.
     /// `None` if nothing changed.
     pub fn commit(
         &self,
         key: &str,
         parent: &str,
         from: &Path,
-        without: Option<&Path>,
+        extra: &Extra,
         message: &str,
     ) -> Result<Option<String>, Trouble> {
         let index = self.dir.join(format!("index-{}", key.replace('/', "-")));
         let at = |args: &[&str]| output(self.on(from, &index, args));
         at(&["read-tree", parent])?;
         at(&["add", "--all", "."])?;
-        if let Some(list) = without {
+        let same = extra
+            .iter()
+            .filter(|(name, before)| print(&from.join(name)).is_ok_and(|now| now == **before));
+        let names: Vec<_> = same
+            .flat_map(|(name, _)| [name.as_os_str().as_bytes(), b"\0"])
+            .collect();
+        if !names.is_empty() {
+            let list = index.with_extension("list");
+            fs::write(&list, names.concat()).map_err(broken)?;
             let mut command = self.on(from, &index, &["update-index", "-z", "--force-remove", "--stdin"]);
-            command.stdin(File::open(list).map_err(broken)?);
+            command.stdin(File::open(&list).map_err(broken)?);
             output(command)?;
+            fs::remove_file(&list).map_err(broken)?;
         }
         let tree = at(&["write-tree"])?;
         fs::remove_file(&index).map_err(broken)?;
@@ -279,6 +304,25 @@ impl Repo {
         command.env("GIT_DIR", &self.dir).args(args);
         command
     }
+}
+
+/// Tells one state of a file from another. What a folder holds is not looked at.
+fn print(path: &Path) -> io::Result<Vec<u8>> {
+    let about = fs::symlink_metadata(path)?;
+    if about.is_symlink() {
+        return Ok(fs::read_link(path)?.into_os_string().into_vec());
+    }
+    let mut hash = Sha256::new();
+    if about.is_file() {
+        hash.update(about.permissions().mode().to_le_bytes());
+        let mut file = BufReader::with_capacity(1 << 16, File::open(path)?);
+        while let part @ [_, ..] = file.fill_buf()? {
+            hash.update(part);
+            let read = part.len();
+            file.consume(read);
+        }
+    }
+    Ok(hash.finalize().to_vec())
 }
 
 /// The branch for an issue's pull request.

@@ -346,6 +346,8 @@ fn a_draft_that_changes_what_every_other_check_uses() {
         hosts: vec![],
     });
 
+    // The other thing it makes is not ignored, and still no part of a draft.
+    setup.publish(".gitignore", "deps/lib\n");
     let head = setup.written().head;
     setup.shop.check(&setup.id, &head).unwrap();
     let kept = |file| fs::read_to_string(setup.dir.path().join("praxis/installed/o/r").join(file)).unwrap();
@@ -363,6 +365,21 @@ fn a_draft_that_changes_what_every_other_check_uses() {
     // This draft built on the last one, but the install command never saw that.
     let seen = fs::read_to_string(setup.dir.path().join("praxis/installed/o/r/seen")).unwrap();
     assert_eq!(seen, git(&repo, &["rev-parse", "refs/praxis/default"]));
+}
+
+#[test]
+fn a_draft_that_loses_a_file_which_the_install_command_makes_too() {
+    let mut setup = Setup::new("echo mine > made.txt", "Done");
+    setup.shop.projects.get_mut("o/r").unwrap().install = Some(Install {
+        command: "echo made > made.txt".into(),
+        lists: vec![],
+        hosts: vec![],
+    });
+    let head = setup.written().head;
+    assert_eq!(setup.show(&format!("{head}:made.txt")), "mine\n");
+    setup.act("echo more > other.txt");
+    let head = setup.written().head;
+    assert_eq!(setup.show(&format!("{head}:made.txt")), "mine\n");
 }
 
 #[test]
