@@ -544,10 +544,14 @@ impl Hub for &Github {
         self.http.post(&token, &path, &json!({ "body": body })).map(drop)
     }
 
-    fn close(&self, id: &ItemId) -> Result<(), Trouble> {
+    fn set_open(&self, id: &ItemId, open: bool) -> Result<(), Trouble> {
         let token = self.token(id.tracker(), Purpose::Talk)?;
         let path = format!("/repos/{}/issues/{}", id.tracker(), id.number());
-        let body = json!({ "state": "closed", "state_reason": "completed" });
+        let body = if open {
+            json!({ "state": "open" })
+        } else {
+            json!({ "state": "closed", "state_reason": "completed" })
+        };
         self.http.patch(&token, &path, &body).map(drop)
     }
 }

@@ -121,8 +121,8 @@ pub trait Hub: Sync {
     /// `mark` is hidden in the comment and finds it again.
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble>;
     fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble>;
-    /// Closes the issue as completed.
-    fn close(&self, id: &ItemId) -> Result<(), Trouble>;
+    /// Closes the issue as completed, or opens it again.
+    fn set_open(&self, id: &ItemId, open: bool) -> Result<(), Trouble>;
 }
 
 /// What an agent session gave back, with what it used even if it failed.
@@ -869,18 +869,27 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     /// that is still about the newest code.
     fn already_done(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str) -> Result<Next, Interrupted> {
         let closes = self.lands(id) && matches!(item.review, Some(Review::By(_)));
-        if closes && issue.open {
+        // GitHub can't close an issue on the condition that the code stays as it is. So Shipru looks before it closes
+        // and once more after, and opens the issue again if something landed in between.
+        if closes && (issue.open || item.asked) {
             let newest = self.workshop.catch_up(id, head);
             let newest = newest.map_err(|failure| Interrupted::Failed(failure, None))?;
             if newest != head {
+                if item.asked {
+                    let open = || self.hub.set_open(id, true).map(|()| true);
+                    self.once(id, Action::Reopen, || Ok(false), open)?;
+                }
                 if item.caught_up == CATCH_UPS {
                     return self.stop(id, item, StopReason::Outpaced);
                 }
                 self.record(id, &Event::CaughtUp { head: newest })?;
                 return Ok(Next::Again);
             }
-            // At once, and the explanation after it. What lands from now on is a change to code that did what was asked.
-            self.once(id, Action::Close, || Ok(false), || self.hub.close(id).map(|()| true))?;
+            if !item.asked {
+                let close = || self.hub.set_open(id, false).map(|()| true);
+                self.once(id, Action::Close, || Ok(false), close)?;
+                return Ok(Next::Again);
+            }
         }
         let mark = format!("already-done-{}-{head}", item.label);
         let text = format!(
