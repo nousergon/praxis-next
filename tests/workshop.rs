@@ -589,3 +589,16 @@ fn a_change_that_was_undone_or_moved_is_counted_wrongly() {
     assert_eq!(kept(now + 100), (5, 6), "what came later does not count");
     assert_eq!(kept(now + 2000), (0, 6));
 }
+
+#[test]
+fn an_agent_that_asks_for_more_is_ended_instead_of_told_no() {
+    let ask = r#"printf '%s\n' '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[{"optionId":"sure","name":"Yes","kind":"allow_once"},{"optionId":"never","name":"No","kind":"reject_once"}]}}' >&3
+        read -r answer; printf '%s' "$answer" > kept.txt"#;
+    let setup = Setup::new(ask, "Done");
+    let head = setup.written().head;
+    assert!(
+        setup
+            .show(&format!("{head}:kept.txt"))
+            .contains(r#""optionId":"never""#)
+    );
+}

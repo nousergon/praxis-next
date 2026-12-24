@@ -358,7 +358,7 @@ impl<S: Source> Shop<S> {
         };
         // It has a network, so it must see nothing of a draft. What it downloads is kept for the next time.
         repo.check_out(default, &room.code)?;
-        let kept = self.kept(id);
+        let kept = self.downloads(id);
         fs::create_dir_all(&kept).map_err(no_room)?;
         let sandbox = Sandbox {
             code: &room.code,
@@ -379,13 +379,13 @@ impl<S: Source> Shop<S> {
     }
 
     /// Where a project's downloads are kept. Only its install command may write there.
-    fn kept(&self, id: &ItemId) -> PathBuf {
+    fn downloads(&self, id: &ItemId) -> PathBuf {
         self.dir.join("installed").join(id.repo())
     }
 
     /// What everything that runs for a project may read and run.
     fn tools(&self, id: &ItemId) -> Vec<PathBuf> {
-        let kept = Some(self.kept(id)).filter(|kept| kept.exists());
+        let kept = Some(self.downloads(id)).filter(|kept| kept.exists());
         let named = self
             .projects
             .get(id.repo())

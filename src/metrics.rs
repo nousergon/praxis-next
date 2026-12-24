@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use praxis_core::{Event, Fault, MergedBy, Role, Stage, StopReason, Tokens, Work};
+use praxis_core::{Event, Fault, MergedBy, Ours, Role, Stage, StopReason, Tokens, Work};
 use serde::Serialize;
 
 use crate::ledger::Entry;
@@ -30,6 +30,9 @@ pub struct Round {
     pub ended: Option<u64>,
     pub stage: &'static str,
     pub why: Option<StopReason>,
+    /// What keeps it from going on, and how often in a row it did. It is our fault, not the item's.
+    pub trouble: Option<Ours>,
+    pub tries: u32,
     /// It landed exactly as an agent wrote it, and Praxis merged it.
     pub unaided: bool,
     /// A person merged something other than the last draft.
@@ -174,6 +177,8 @@ impl Round {
             ended: None,
             stage: entry.after.stage.name(),
             why: None,
+            trouble: None,
+            tries: 0,
             unaided: false,
             edited: false,
             aged: None,
@@ -195,6 +200,18 @@ impl Round {
             *self.seconds.entry(stage.name()).or_default() += until.saturating_sub(entry.at) / 1000;
         } else {
             self.ended.get_or_insert(entry.at);
+        }
+        match &entry.event {
+            Event::Failed {
+                fault: Fault::Ours(what),
+                ..
+            } => {
+                self.trouble = Some(*what);
+                self.tries += 1;
+            }
+            // None of these is progress.
+            Event::Started { .. } | Event::Worked(_) | Event::Intended { .. } | Event::Settled { .. } => {}
+            _ => (self.trouble, self.tries) = (None, 0),
         }
         match &entry.event {
             Event::Committed {
@@ -367,7 +384,7 @@ fn models(rounds: &[Round]) -> Vec<Model> {
 
 #[cfg(test)]
 mod tests {
-    use praxis_core::{Agent, Draft, Item, ItemId, Ours, Seconds};
+    use praxis_core::{Agent, Draft, Item, ItemId, Seconds};
 
     use super::*;
 
@@ -509,5 +526,11 @@ mod tests {
         assert_eq!(rounds[0].seconds.values().sum::<u64>(), 16);
         assert_eq!(rounds[2].seconds["ready"], 9, "the wait until now is missing");
         assert!(Metrics::of(&all, 1, 9000).rounds.is_empty());
+
+        // What still goes wrong shows, and what is over doesn't.
+        let stuck = &all[..7];
+        let round = &Metrics::of(stuck, 0, 9000).rounds[0];
+        assert_eq!((round.trouble, round.tries), (Some(Ours::AgentStopped), 1));
+        assert_eq!((rounds[0].trouble, rounds[0].tries), (None, 0));
     }
 }

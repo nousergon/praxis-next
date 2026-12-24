@@ -488,8 +488,9 @@ impl Config {
             "codex" => {
                 program.command = vec!["codex-acp".into()];
                 from = Some("@agentclientprotocol/codex-acp");
-                program.write_mode = Some("agent".into());
-                program.review_mode = Some("read-only".into());
+                // Its own sandbox can't start inside ours on Linux, and ours holds it to the same limits.
+                program.write_mode = Some("agent-full-access".into());
+                program.review_mode = Some("agent-full-access".into());
                 program.hosts = hosts(&["chatgpt.com:443", "api.openai.com:443", "auth.openai.com:443"])?;
                 program.knows_cost = false;
                 let home = variable("HOME").unwrap_or_default();

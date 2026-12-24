@@ -16,9 +16,9 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, SessionNotification, SessionUpdate,
-            SetSessionModeRequest, StopReason,
+            ContentBlock, InitializeRequest, NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest,
+            RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+            SessionNotification, SessionUpdate, SetSessionModeRequest, StopReason,
         },
     },
 };
@@ -126,8 +126,17 @@ async fn talk(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) -
         )
         .on_receive_request(
             // The sandbox already allows all that the agent may do. What it has to ask for, it doesn't get.
-            async move |_: RequestPermissionRequest, responder, _| {
-                responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled))
+            async move |asked: RequestPermissionRequest, responder, _| {
+                let no = |option: &PermissionOption| option.kind == PermissionOptionKind::RejectOnce;
+                // Without a plain no to choose, only ending its turn is left.
+                let answer = asked
+                    .options
+                    .into_iter()
+                    .find(no)
+                    .map_or(RequestPermissionOutcome::Cancelled, |no| {
+                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(no.option_id))
+                    });
+                responder.respond(RequestPermissionResponse::new(answer))
             },
             on_receive_request!(),
         )
