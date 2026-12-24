@@ -58,3 +58,28 @@ jobs:
           name: praxis-mac
           path: target/release/praxis
           retention-days: 7
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: python -m pip install --quiet --group release-build
+      - run: ./package.sh
+      # release.yml publishes exactly this.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: praxis-next-release-candidate-${{ github.run_attempt }}
+          path: |
+            candidate/*.whl
+            candidate/praxis-wheel.json
+            candidate/praxis-host.lock
+          if-no-files-found: error
