@@ -1,14 +1,297 @@
-use std::{error::Error, io, process::ExitCode};
+use std::{
+    error::Error,
+    fs, io,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
+use clap::{Parser, Subcommand};
+use praxis::{
+    alert::Alerts,
+    config::{Config, Level},
+    engine::{Engine, Hub, Next},
+    git::{branch, free_number},
+    github::{self, Registration},
+    ledger::{Ledger, Reader, Waiting},
+    local::Local,
+    metrics::Metrics,
+    sandbox::Sandbox,
+};
+use praxis_core::Event;
+use signal_hook::consts::{SIGINT, SIGTERM};
 use tracing::{Subscriber, error, info, info_span};
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
-/// The program. It gets what it needs from its caller, so a test can call it.
+/// Runs any coding agent on your GitHub issues.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    /// The settings file
+    #[arg(long, global = true, default_value = "praxis.toml")]
+    config: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check that everything Praxis needs is there and safe, and say how to fix what isn't
+    Doctor,
+    /// Make the GitHub App that Praxis works as, with one click in your browser
+    App,
+    /// List the labelled issues, and what is wrong with those that can't be worked on
+    Scan,
+    /// Work on labelled issues until stopped
+    Run,
+    /// Work on one issue from a file, in a folder of code, without GitHub
+    Try {
+        /// The issue. Its first line is the title
+        issue: PathBuf,
+        /// A git repository. The finished change becomes a branch there
+        #[arg(long, default_value = ".")]
+        code: PathBuf,
+    },
+    /// Say whether Praxis is running, and what it is doing. It fails if it is not running or stuck
+    Status,
+    /// Show what was done, how well and at what cost
+    Metrics {
+        /// Only issues taken in the last so many days
+        #[arg(long)]
+        days: Option<u64>,
+        /// Everything, for another program to read
+        #[arg(long)]
+        json: bool,
+    },
+    /// Prove that no item was lost, and count the items in each stage
+    Verify,
+}
+
 /// Its errors are in our own words, because `main` logs them.
-fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
-    info!(args = args.len(), "hello");
+fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
+    let text = fs::read_to_string(&cli.config)
+        .map_err(|error| format!("the settings {} can't be read: {error}", cli.config.display()))?;
+    let config = Config::read(&text)?;
+    let ledger = config.folder.join("ledger.db");
+    match &cli.command {
+        Command::Try { issue, code } => attempt(&config, issue, code)?,
+        Command::Doctor => doctor(&config)?,
+        Command::App => app(&config)?,
+        Command::Scan => scan(&config)?,
+        Command::Run => work(&config, &ledger)?,
+        Command::Status => status(&ledger)?,
+        Command::Metrics { days, json } => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            let since = days.map_or(0, |days| now.saturating_sub(days.saturating_mul(86_400)));
+            let metrics = Metrics::of(&Reader::open(&ledger)?.entries()?, since * 1000, now * 1000);
+            if *json {
+                println!("{}", serde_json::to_string(&metrics)?);
+            } else {
+                print!("{metrics}");
+            }
+        }
+        Command::Verify => {
+            let balance = Reader::open(&ledger)?.verify()?;
+            for (stage, items) in &balance {
+                println!("{:<10} {items}", stage.name());
+            }
+            println!("{:<10} {}", "total", balance.values().sum::<u64>());
+            info!(items = balance.values().sum::<u64>(), "ledger balances");
+        }
+    }
     Ok(())
+}
+
+/// The loop looks around every minute, but a slow GitHub can take it a few.
+const STUCK: Duration = Duration::from_secs(10 * 60);
+
+fn status(ledger: &Path) -> Result<(), Box<dyn Error>> {
+    let reader = Reader::open(ledger)?;
+    for Waiting { id, .. } in reader.unfinished()? {
+        let Some(item) = reader.item(&id)? else { continue };
+        let writer = item
+            .writer
+            .map(|writer| format!(", written by {writer}"))
+            .unwrap_or_default();
+        println!(
+            "{id}  {}{writer}, {} failed drafts",
+            item.stage.name(),
+            item.failed_drafts
+        );
+    }
+    match Reader::seen(ledger)? {
+        None => Err("Praxis is not running".into()),
+        Some(ago) if ago > STUCK => Err(format!(
+            "Praxis is stuck: it last looked around {} minutes ago",
+            ago.as_secs() / 60
+        )
+        .into()),
+        Some(ago) => {
+            println!("Running. It last looked around {} seconds ago.", ago.as_secs());
+            Ok(())
+        }
+    }
+}
+
+fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
+    let mut healthy = true;
+    let mut say = |what: &str, problems: &[String]| {
+        healthy &= problems.is_empty();
+        println!("{} {what}", if problems.is_empty() { "ok " } else { "BAD" });
+        problems.iter().for_each(|problem| println!("      {problem}"));
+    };
+    let shop = config
+        .shop((), Arc::default(), variable)
+        .map_err(|error| error.to_string());
+    say("agents", shop.err().as_slice());
+
+    let room = config.folder.join("doctor");
+    fs::create_dir_all(&room)?;
+    let room = room.canonicalize()?;
+    let sandbox = Sandbox {
+        code: &room,
+        may_write: false,
+        home: &room,
+        tools: &[],
+        hosts: &[],
+        env: &[],
+    };
+    let ran = sandbox.run(std::process::Command::new("true"), Duration::from_secs(10));
+    say("sandbox", ran.map_err(|trouble| trouble.detail).err().as_slice());
+
+    match config.github(variable) {
+        Err(error) => say("GitHub", &[error.to_string()]),
+        Ok(github) => {
+            for repo in config.repos() {
+                // The rules for merging matter only if Praxis may ask for one.
+                let problems = if config.level == Level::Land {
+                    github.unsafe_to_land(repo, config.reviews())
+                } else {
+                    github.default_branch(repo).map(|_| vec![])
+                };
+                say(repo, &problems.unwrap_or_else(|trouble| vec![trouble.detail]));
+            }
+        }
+    }
+    if config.level == Level::Land {
+        println!("Check by hand that no agent or bot may bypass GitHub's rules. Only an administrator can see that.");
+    }
+    if healthy {
+        Ok(())
+    } else {
+        Err("not ready, for the reasons above".into())
+    }
+}
+
+fn app(config: &Config) -> Result<(), Box<dyn Error>> {
+    let repos: Vec<_> = config.repos().collect();
+    let registration = Registration::open(github::API, "https://github.com", &repos, &config.folder)
+        .map_err(|trouble| trouble.detail)?;
+    let address = registration.address().map_err(|trouble| trouble.detail)?;
+    println!("Open this in a browser on this machine, and press the button:\n\n  {address}\n");
+    let app = registration.wait().map_err(|trouble| trouble.detail)?;
+    println!("Put this in your settings:\n");
+    println!(
+        "  [github]\n  app_id = \"{}\"\n  key_file = {:?}\n",
+        app.id, app.key_file
+    );
+    println!(
+        "Then choose its repositories here, and run `praxis doctor`:\n\n  {}",
+        app.install
+    );
+    Ok(())
+}
+
+fn scan(config: &Config) -> Result<(), Box<dyn Error>> {
+    let github = &config.github(variable)?;
+    for (id, _) in github.ready().map_err(|trouble| trouble.detail)? {
+        let issue = github.issue(&id).map_err(|trouble| trouble.detail)?;
+        let state = issue.problem.map_or("ready", praxis_core::Issue::words);
+        println!("{id}  {}  ({state})", issue.title);
+    }
+    Ok(())
+}
+
+fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
+    if config.level == Level::Observe {
+        return Err("level = \"observe\" changes nothing. Use `praxis scan`, or set another level".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        // The first one lets every step end cleanly. The second ends Praxis at once, which is safe too.
+        signal_hook::flag::register_conditional_shutdown(signal, 1, Arc::clone(&stop))?;
+        signal_hook::flag::register(signal, Arc::clone(&stop))?;
+    }
+    let github = &config.github(variable)?;
+    if config.level == Level::Land {
+        for repo in config.repos() {
+            let problems = github
+                .unsafe_to_land(repo, config.reviews())
+                .map_err(|trouble| trouble.detail)?;
+            if let Some(problem) = problems.first() {
+                return Err(format!("{repo} is not safe to merge into: {problem}. `praxis doctor` says more").into());
+            }
+        }
+    }
+    let shop = config.shop(github, Arc::clone(&stop), variable)?;
+    fs::create_dir_all(&config.folder)?;
+    let engine = Engine::new(
+        Ledger::open(ledger)?,
+        github,
+        shop,
+        config.settings()?,
+        config.alerts(variable)?,
+    );
+    info!("working");
+    engine.run(&stop)?;
+    info!("stopped");
+    Ok(())
+}
+
+fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Error>> {
+    let text = fs::read_to_string(issue).map_err(|error| format!("{} can't be read: {error}", issue.display()))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let folder = config.folder.join("try");
+    // Every try starts from nothing, whatever the last one left.
+    if folder.exists() {
+        fs::remove_dir_all(&folder)?;
+    }
+    fs::create_dir_all(&folder)?;
+    let local = &Local::new(code.canonicalize()?, folder.clone(), &text);
+    let mut shop = config.shop(local, Arc::clone(&stop), variable)?;
+    shop.dir.clone_from(&folder);
+    let records = folder.join("ledger.db");
+    let mut ledger = Ledger::open(&records)?;
+    let id = config.first(free_number(code).map_err(|trouble| trouble.detail)?)?;
+    let label = local.issue.label.clone().unwrap_or_default();
+    ledger.record(&id, &Event::Admitted { label, labels: vec![] })?;
+    let engine = Engine::new(ledger, local, shop, config.settings()?, Alerts::default());
+    loop {
+        match engine.step(&id)? {
+            Next::Again => {}
+            Next::Finished => break,
+            // Whoever tries it is watching: end now, instead of waiting for an agent to recover.
+            Next::Later => break,
+        }
+    }
+    if !engine.waits_to_land(&id)? {
+        if let Some(why) = Reader::open(&records)?.last_failure(&id)? {
+            println!("{why}");
+        }
+        return Err("there is no finished change".into());
+    }
+    println!(
+        "The change is on the branch {} in {}.",
+        branch(&id.key()),
+        code.display()
+    );
+    Ok(())
+}
+
+fn variable(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 /// One JSON line per event, each with the run it belongs to.
@@ -21,13 +304,10 @@ fn json_log(writer: impl for<'a> MakeWriter<'a> + Send + Sync + 'static) -> impl
         .finish()
 }
 
-fn start(args: &[String]) -> ExitCode {
+fn start(cli: &Cli) -> ExitCode {
     let _run = info_span!("run", id = %Uuid::new_v4()).entered();
-    match run(args) {
-        Ok(()) => {
-            info!("done");
-            ExitCode::SUCCESS
-        }
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             error!(%error, "failed");
             ExitCode::FAILURE
@@ -36,8 +316,9 @@ fn start(args: &[String]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    tracing::subscriber::with_default(json_log(io::stdout), || start(&args))
+    let cli = Cli::parse();
+    // Answers go to standard output, so the log goes to standard error.
+    tracing::subscriber::with_default(json_log(io::stderr), || start(&cli))
 }
 
 #[cfg(test)]
@@ -49,11 +330,14 @@ mod tests {
     #[test]
     fn a_log_line_that_cannot_be_traced_to_its_run() {
         let (reader, writer) = io::pipe().unwrap();
-        let _ = tracing::subscriber::with_default(json_log(Arc::new(writer)), || start(&["one".into()]));
+        let cli = Cli::parse_from(["praxis", "verify", "--config", "/nowhere/praxis.toml"]);
+        let _ = tracing::subscriber::with_default(json_log(Arc::new(writer)), || start(&cli));
 
         let lines = io::read_to_string(reader).unwrap();
-        let hello = lines.lines().next().unwrap();
-        assert!(hello.contains(r#""message":"hello","args":1"#), "{hello}");
-        assert!(hello.contains(r#""spans":[{"id":""#), "{hello}");
+        assert!(
+            lines.contains(r#""error":"the settings /nowhere/praxis.toml can't be read"#),
+            "{lines}"
+        );
+        assert!(lines.contains(r#""spans":[{"id":""#), "{lines}");
     }
 }

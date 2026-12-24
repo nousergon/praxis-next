@@ -1,0 +1,135 @@
+//! The operating system's own sandbox, around everything an agent runs and
+//! everything it wrote. If it can't start, nothing runs.
+
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
+    time::Duration,
+};
+
+use praxis_core::Ours;
+use procage::{
+    AsyncChild, Cage, CageOptions,
+    policy::{Access, Allowlist, FsRule, FsTarget, HardDenyClass, Network, presets},
+    proxy::Flow,
+};
+
+use crate::engine::Trouble;
+
+/// How much of a command's output is kept.
+const OUTPUT: usize = 4 << 20;
+
+/// The sandbox closes the service that macOS keeps its trusted certificates in. The same list is also a file.
+const CERTIFICATES: Option<(&str, &str)> = if cfg!(target_os = "macos") {
+    Some(("SSL_CERT_FILE", "/etc/ssl/cert.pem"))
+} else {
+    None
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Host {
+    pub name: String,
+    pub port: u16,
+}
+
+/// What one run may touch. Everything else is refused.
+#[derive(Debug, Clone)]
+pub struct Sandbox<'a> {
+    /// Where it starts.
+    pub code: &'a Path,
+    pub may_write: bool,
+    /// Its own home folder, thrown away afterwards.
+    pub home: &'a Path,
+    /// Tools it may read and run.
+    pub tools: &'a [PathBuf],
+    pub hosts: &'a [Host],
+    pub env: &'a [(String, String)],
+}
+
+pub struct Output {
+    pub status: ExitStatus,
+    pub text: String,
+    pub timed_out: bool,
+}
+
+impl Sandbox<'_> {
+    /// Runs a command to its end and keeps what it printed.
+    pub fn run(&self, mut command: Command, limit: Duration) -> Result<Output, Trouble> {
+        self.prepare(&mut command);
+        let output = self
+            .cage()?
+            .spawn(&mut command)
+            .map_err(refused)?
+            .output_timeout(limit)
+            .map_err(refused)?;
+        let text = [output.stdout, output.stderr].map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        Ok(Output {
+            status: output.status,
+            text: text.join(""),
+            timed_out: output.timed_out,
+        })
+    }
+
+    /// Starts a command to talk to. Dropping it ends every process it started.
+    pub(crate) fn start(&self, mut command: Command) -> Result<AsyncChild, Trouble> {
+        self.prepare(&mut command);
+        self.cage()?.spawn_async(&mut command.into()).map_err(refused)
+    }
+
+    /// The sandbox passes on only a few harmless variables, and those set here.
+    fn prepare(&self, command: &mut Command) {
+        command
+            .current_dir(self.code)
+            .env("HOME", self.home)
+            // The shared one is closed, so what an agent leaves there is its own. Claude Code has another name for it.
+            .env("TMPDIR", self.home)
+            .env("CLAUDE_CODE_TMPDIR", self.home)
+            .envs(CERTIFICATES)
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    }
+
+    fn cage(&self) -> Result<Cage, Trouble> {
+        let code = self.code.try_into().map_err(refused)?;
+        let mut policy = if self.may_write {
+            presets::agent_workspace(&code)
+        } else {
+            presets::agent_readonly(&code)
+        };
+        let mut allow = |path: &Path, access: &[Access]| -> Result<(), Trouble> {
+            let path = FsTarget::Subpath(path.try_into().map_err(refused)?);
+            policy
+                .fs
+                .extend(access.iter().map(|access| FsRule::new(*access, path.clone())));
+            Ok(())
+        };
+        allow(self.home, &[Access::Write])?;
+        for tool in self.tools {
+            allow(tool, &[Access::Read, Access::Exec])?;
+        }
+
+        // The sandbox would also guard files that other tools trust, such as git hooks. Plain Ubuntu can't do
+        // that inside a folder that may be written, and we don't need it: nothing in there is ever trusted.
+        policy.waive.insert(HardDenyClass::TrustHandoff);
+        let mut options = CageOptions::default().with_output_limit(OUTPUT);
+        if !self.hosts.is_empty() {
+            policy.net = Network::Proxy(Allowlist::new([""; 0]).map_err(refused)?);
+            let hosts = self.hosts.to_vec();
+            options = options.with_local_decisions().with_proxy_decider(move |flow: &Flow| {
+                hosts
+                    .iter()
+                    .any(|host| host.name == flow.host && host.port == flow.port)
+            });
+        }
+        Cage::with_options(&policy, &options).map_err(refused)
+    }
+}
+
+fn refused(error: impl std::fmt::Display) -> Trouble {
+    Trouble {
+        what: Ours::Sandbox,
+        detail: format!("the sandbox could not start: {error}"),
+    }
+}

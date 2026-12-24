@@ -1,0 +1,753 @@
+//! The whole loop against a fake GitHub and fake agents.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use praxis::{
+    alert::Alerts,
+    engine::{
+        Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Pull, PullState, ReviewBy, Session, Settings,
+        Trouble, Workshop,
+    },
+    ledger::{Ledger, Reader},
+};
+use praxis_core::{Draft, Event, Fault, Finding, Item, ItemId, MergedBy, Ours, Role, Seconds, Stage, Verdict, Work};
+use tempfile::TempDir;
+
+/// Everything outside Praxis. It outlives a crash, as GitHub does.
+#[derive(Default)]
+struct World(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    issues: BTreeMap<ItemId, Issue>,
+    branch: BTreeMap<ItemId, String>,
+    pulls: BTreeMap<ItemId, Pull>,
+    /// Items whose pull request was opened, in order.
+    opened: Vec<ItemId>,
+    verdicts: HashMap<String, String>,
+    merging: BTreeSet<String>,
+    comments: Vec<String>,
+    /// Every change made on GitHub, in order.
+    changes: Vec<String>,
+    drafts: u32,
+    asked: Vec<String>,
+    /// Answers for the next checks and reviews. Empty means they pass.
+    checks: Vec<Result<(), Failure>>,
+    reviews: Vec<Result<Verdict, Failure>>,
+    writes: Vec<Failure>,
+    held: Vec<String>,
+    blocked: Vec<Blocked>,
+    group: Option<String>,
+    /// A person merges, before GitHub does what it was asked to.
+    clicked: bool,
+    /// Someone else pushed to the branch.
+    overtaken: bool,
+    /// Crash at this call to the outside, before it or after it.
+    fuse: Option<(u32, bool)>,
+}
+
+struct Crash;
+
+impl World {
+    fn call<T>(&self, act: impl FnOnce(&mut State) -> T) -> T {
+        let mut state = self.0.lock().unwrap();
+        let burnt = match &mut state.fuse {
+            Some((0, before)) => Some(*before),
+            Some((left, _)) => {
+                *left -= 1;
+                None
+            }
+            None => None,
+        };
+        if burnt == Some(true) {
+            drop(state);
+            resume_unwind(Box::new(Crash));
+        }
+        let answer = act(&mut state);
+        drop(state);
+        if burnt == Some(false) {
+            resume_unwind(Box::new(Crash));
+        }
+        answer
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+
+    fn change(&self, what: String, act: impl FnOnce(&mut State)) -> Result<(), Trouble> {
+        self.call(|state| {
+            state.changes.push(what);
+            act(state);
+        });
+        Ok(())
+    }
+}
+
+impl Hub for &World {
+    fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
+        Ok(self.call(|s| {
+            s.issues
+                .clone()
+                .into_iter()
+                .filter(|(_, i)| i.open && i.label.is_some())
+                .collect()
+        }))
+    }
+    fn issue(&self, id: &ItemId) -> Result<Issue, Trouble> {
+        Ok(self.call(|s| s.issues[id].clone()))
+    }
+    fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble> {
+        Ok(self.call(|s| s.branch.get(id).cloned()))
+    }
+    fn push(&self, id: &ItemId, head: &str) -> Result<bool, Trouble> {
+        if self.state().overtaken {
+            return Ok(false);
+        }
+        self.change(format!("push {head}"), |s| {
+            s.branch.insert(id.clone(), head.into());
+            if let Some(pull) = s.pulls.get_mut(id) {
+                pull.head = head.into();
+            }
+        })?;
+        Ok(true)
+    }
+    fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble> {
+        Ok(self.call(|s| s.pulls.get(id).cloned()))
+    }
+    fn open_pull(&self, id: &ItemId, _: &str, _: &str) -> Result<(), Trouble> {
+        self.change("open pull".into(), |s| {
+            s.opened.push(id.clone());
+            let head = s.branch[id].clone();
+            s.pulls.insert(
+                id.clone(),
+                Pull {
+                    head,
+                    state: PullState::Open,
+                },
+            );
+        })
+    }
+    fn has_verdict(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
+        Ok(self.call(|s| s.verdicts.contains_key(head)))
+    }
+    fn write_verdict(&self, _: &ItemId, head: &str, text: &str) -> Result<(), Trouble> {
+        self.change(format!("verdict {head}"), |s| {
+            s.verdicts.insert(head.into(), text.into());
+        })
+    }
+    fn merge_requested(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
+        Ok(self.call(|s| s.merging.contains(head)))
+    }
+    fn request_merge(&self, _: &ItemId, head: &str) -> Result<(), Trouble> {
+        self.change(format!("merge {head}"), |s| {
+            s.merging.insert(head.into());
+        })
+    }
+    fn group(&self, _: &ItemId, _: &str) -> Result<Option<String>, Trouble> {
+        Ok(self.call(|s| s.group.clone()))
+    }
+    fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<Blocked>, Trouble> {
+        Ok(self.call(|s| s.blocked.pop()))
+    }
+    fn has_comment(&self, _: &ItemId, mark: &str) -> Result<bool, Trouble> {
+        Ok(self.call(|s| s.comments.iter().any(|c| c.starts_with(mark))))
+    }
+    fn comment(&self, _: &ItemId, mark: &str, text: &str) -> Result<(), Trouble> {
+        self.change("comment".into(), |s| s.comments.push(format!("{mark} {text}")))
+    }
+}
+
+impl Workshop for &World {
+    fn catch_up(&self, _: &ItemId, head: &str) -> Result<String, Failure> {
+        Ok(self.call(|_| format!("{head}+")))
+    }
+    fn held(&self, _: &ItemId, _: &str) -> Result<Vec<String>, Failure> {
+        Ok(self.call(|s| s.held.clone()))
+    }
+    fn write(&self, _: &ItemId, _: &Issue, writer: &str, findings: Option<&str>) -> Session<Change> {
+        self.call(|s| {
+            s.asked.push(format!("{writer} writes, told {findings:?}"));
+            if let Some(failure) = s.writes.pop() {
+                return Session {
+                    work: Some(work(writer, Role::Writer)),
+                    result: Err(failure),
+                };
+            }
+            s.drafts += 1;
+            Session {
+                work: Some(work(writer, Role::Writer)),
+                result: Ok(Change {
+                    head: format!("c{}", s.drafts),
+                    files: 1,
+                    added: 1,
+                    removed: 0,
+                }),
+            }
+        })
+    }
+    fn check(&self, _: &ItemId, _: &str) -> Result<(), Failure> {
+        self.call(|s| s.checks.pop().unwrap_or(Ok(())))
+    }
+    fn review(&self, _: &ItemId, _: &Issue, head: &str, reviewer: &str) -> Session<Verdict> {
+        self.call(|s| {
+            s.asked.push(format!("{reviewer} reviews {head}"));
+            Session {
+                work: Some(work(reviewer, Role::Reviewer)),
+                result: s.reviews.pop().unwrap_or(Ok(Verdict::Pass)),
+            }
+        })
+    }
+}
+
+fn work(name: &str, role: Role) -> Work {
+    Work {
+        role,
+        agent: praxis_core::Agent {
+            name: name.into(),
+            program: "fake".into(),
+            model: "fake".into(),
+            family: "fake".into(),
+        },
+        instructions: String::new(),
+        took: Seconds(1),
+        tokens: None,
+        cost: Some(1),
+        findings: None,
+    }
+}
+
+fn agent(name: &str, family: &str) -> Agent {
+    Agent {
+        name: name.into(),
+        family: family.into(),
+        daily_cost: None,
+        daily_tokens: None,
+    }
+}
+
+fn settings() -> Settings {
+    let agents = vec![agent("one", "red"), agent("two", "blue"), agent("three", "green")];
+    Settings {
+        repos: vec!["acme/app".into()],
+        priority_labels: vec!["P0".into(), "P1".into()],
+        writers: agents[..2].to_vec(),
+        reviewers: agents,
+        review_by: ReviewBy::OtherFamily,
+        unreviewed_labels: vec!["small".into()],
+        attempts: 2,
+        land: true,
+        parallel: 2,
+    }
+}
+
+fn id() -> ItemId {
+    "acme/app#1".parse().unwrap()
+}
+
+fn ours(what: Ours) -> Failure {
+    Failure {
+        fault: Fault::Ours(what),
+        detail: "down".into(),
+    }
+}
+
+struct Setup {
+    dir: TempDir,
+    world: World,
+    settings: Settings,
+    alerts: Option<String>,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let world = World::default();
+        let issue = Issue {
+            title: "Fix it".into(),
+            body: String::new(),
+            labels: vec!["ready".into()],
+            open: true,
+            label: Some("1".into()),
+            problem: None,
+        };
+        world.state().issues.insert(id(), issue);
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            world,
+            settings: settings(),
+            alerts: None,
+        }
+    }
+
+    fn engine(&self) -> Engine<&World, &World> {
+        let ledger = Ledger::open(&self.dir.path().join("praxis.db")).unwrap();
+        Engine::new(
+            ledger,
+            &self.world,
+            &self.world,
+            self.settings.clone(),
+            Alerts::new(self.alerts.clone()),
+        )
+    }
+
+    /// Runs until the item needs something from outside, and then lets GitHub merge what it was asked to.
+    fn drive(&self) {
+        let engine = self.engine();
+        engine.admit().unwrap();
+        for _ in 0..50 {
+            match engine.step(&id()).unwrap() {
+                Next::Again => {}
+                Next::Finished => return,
+                Next::Later => {
+                    let mut state = self.world.state();
+                    let head = state.pulls.get(&id()).map(|pull| pull.head.clone());
+                    if !head.is_some_and(|head| state.merging.contains(&head)) {
+                        return;
+                    }
+                    state.pulls.get_mut(&id()).unwrap().state = PullState::Merged {
+                        commit: "m".into(),
+                        automatic: !state.clicked,
+                    };
+                }
+            }
+        }
+        panic!("it never settles");
+    }
+
+    fn item(&self) -> Item {
+        Ledger::open(&self.dir.path().join("praxis.db"))
+            .unwrap()
+            .item(&id())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn merged_by(&self) -> MergedBy {
+        let reader = Reader::open(&self.dir.path().join("praxis.db")).unwrap();
+        let mut merges = reader
+            .entries()
+            .unwrap()
+            .into_iter()
+            .filter_map(|entry| match entry.event {
+                Event::Merged { by, .. } => Some(by),
+                _ => None,
+            });
+        merges.next().unwrap()
+    }
+
+    fn changes(&self) -> Vec<String> {
+        self.world.state().changes.clone()
+    }
+}
+
+#[test]
+fn a_crash_does_something_twice_or_never() {
+    let all = ["push c1", "open pull", "verdict c1", "merge c1"];
+    for before in [true, false] {
+        for calls in 0.. {
+            let setup = Setup::new();
+            setup.world.state().fuse = Some((calls, before));
+            let crashed = catch_unwind(AssertUnwindSafe(|| setup.drive())).is_err();
+            setup.world.state().fuse = None;
+            setup.drive();
+
+            assert_eq!(setup.item().stage, Stage::Landed, "crash at call {calls}");
+            assert_eq!(setup.merged_by(), MergedBy::Praxis, "crash at call {calls}");
+            let changes: Vec<_> = setup.changes().iter().map(|c| c.replace("c2", "c1")).collect();
+            assert_eq!(changes, all, "crash at call {calls}, before it: {before}");
+            if !crashed {
+                assert!(calls > 15, "the fuse never burnt");
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_crash_while_stopping_tells_the_author_twice_or_never() {
+    for calls in 0.. {
+        let mut setup = Setup::new();
+        setup.settings.reviewers.clear();
+        setup.world.state().fuse = Some((calls, false));
+        let crashed = catch_unwind(AssertUnwindSafe(|| setup.drive())).is_err();
+        setup.world.state().fuse = None;
+        setup.drive();
+        assert_eq!(setup.changes(), ["comment"], "crash at call {calls}");
+        assert_eq!((setup.item().stage, setup.world.state().drafts), (Stage::Stopped, 0));
+        if !crashed {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_retry_opens_a_second_pull_request_or_forgets_the_findings() {
+    let setup = Setup::new();
+    let finding = Finding {
+        file: "a.rs".into(),
+        line: 3,
+        problem: "off by one".into(),
+    };
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![finding],
+    })];
+    setup.drive();
+    assert_eq!(
+        setup.changes(),
+        ["push c1", "open pull", "push c2", "verdict c2", "merge c2"]
+    );
+    assert_eq!(
+        setup.world.state().asked,
+        [
+            "one writes, told None",
+            "two reviews c1",
+            r#"two writes, told Some("a.rs:3: off by one")"#,
+            "one reviews c2"
+        ]
+    );
+}
+
+#[test]
+fn a_fail_without_a_defect_costs_the_draft_an_attempt() {
+    let setup = Setup::new();
+    setup.world.state().reviews = vec![Ok(Verdict::Pass), Ok(Verdict::Fail { findings: vec![] })];
+    setup.drive();
+    assert_eq!(setup.world.state().asked[1..], ["two reviews c1", "three reviews c1"]);
+    assert_eq!((setup.item().stage, setup.item().failed_drafts), (Stage::Landed, 0));
+}
+
+#[test]
+fn a_model_that_is_down_is_blamed_on_the_item() {
+    let setup = Setup::new();
+    setup.world.state().writes = vec![ours(Ours::Unreachable)];
+    setup.drive();
+    assert_eq!(
+        setup.world.state().asked[..2],
+        ["one writes, told None", "two writes, told None"]
+    );
+    assert_eq!((setup.item().stage, setup.item().failed_drafts), (Stage::Landed, 0));
+
+    let setup = Setup::new();
+    setup.world.state().writes = vec![ours(Ours::Credential), ours(Ours::Credential)];
+    setup.drive();
+    assert_eq!((setup.item().stage, setup.item().failed_drafts), (Stage::Drafting, 0));
+}
+
+#[test]
+fn an_item_is_drafted_for_ever() {
+    let setup = Setup::new();
+    let broken = || {
+        Err(Failure {
+            fault: Fault::Draft(Draft::CheckFailed),
+            detail: "test_add failed".into(),
+        })
+    };
+    setup.world.state().checks = vec![broken(), broken()];
+    setup.drive();
+    assert_eq!((setup.item().stage, setup.world.state().drafts), (Stage::Stopped, 2));
+    assert!(setup.world.state().comments[0].contains("test_add failed"));
+
+    setup.world.state().issues.get_mut(&id()).unwrap().label = Some("2".into());
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed, "labelling it again did nothing");
+}
+
+#[test]
+fn a_change_someone_else_pushed_lands_unreviewed() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    engine.admit().unwrap();
+    while engine.step(&id()).unwrap() == Next::Again {}
+    drop(engine);
+    setup.world.state().pulls.get_mut(&id()).unwrap().head = "theirs".into();
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped);
+    assert!(setup.world.state().comments[0].contains("someone else"));
+}
+
+#[test]
+fn work_goes_on_after_the_issue_was_closed() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    engine.admit().unwrap();
+    engine.step(&id()).unwrap();
+    drop(engine);
+    setup.world.state().issues.get_mut(&id()).unwrap().open = false;
+    setup.drive();
+    assert_eq!((setup.item().stage, setup.changes().len()), (Stage::Withdrawn, 0));
+}
+
+#[test]
+fn praxis_merges_when_a_person_should() {
+    let mut setup = Setup::new();
+    setup.settings.land = false;
+    setup.drive();
+    assert_eq!(setup.changes(), ["push c1", "open pull", "verdict c1"]);
+    assert_eq!(setup.item().stage, Stage::Landing);
+}
+
+#[test]
+fn many_items_at_once_get_mixed_up() {
+    let setup = Setup::new();
+    let issue = setup.world.state().issues[&id()].clone();
+    for number in 2..=20 {
+        setup
+            .world
+            .state()
+            .issues
+            .insert(format!("acme/app#{number}").parse().unwrap(), issue.clone());
+    }
+    let engine = setup.engine();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| engine.run(&stop).unwrap());
+        while setup.world.state().merging.len() < 20 {
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    drop(engine);
+    let ledger = Ledger::open(&setup.dir.path().join("praxis.db")).unwrap();
+    assert_eq!(ledger.verify().unwrap()[&Stage::Landing], 20);
+    assert_eq!(setup.changes().len(), 80);
+}
+
+#[test]
+fn a_change_that_can_never_merge_waits_forever() {
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![Blocked::Draft(Draft::CheckFailed, "lint failed".into())];
+    setup.drive();
+    let state = setup.world.state();
+    assert!(
+        state.asked.contains(&r#"two writes, told Some("lint failed")"#.into()),
+        "{:?}",
+        state.asked
+    );
+    assert_eq!(state.merging.iter().next_back().unwrap(), "c2");
+}
+
+#[test]
+fn a_merge_queue_waits_for_a_verdict_on_its_own_commit() {
+    let setup = Setup::new();
+    setup.world.state().group = Some("g1".into());
+    setup.drive();
+    assert_eq!(
+        setup.changes(),
+        ["push c1", "open pull", "verdict c1", "merge c1", "verdict g1"]
+    );
+}
+
+#[test]
+fn a_review_by_a_sibling_looks_like_an_independent_one() {
+    for (family, said) in [("red", "the same family"), ("blue", "another family")] {
+        let mut setup = Setup::new();
+        setup.settings.review_by = ReviewBy::Any;
+        setup.settings.reviewers = vec![agent("two", family)];
+        setup.settings.writers.truncate(1);
+        setup.drive();
+        let state = setup.world.state();
+        assert!(state.verdicts["c1"].contains(said), "{:?}", state.verdicts);
+    }
+}
+
+#[test]
+fn a_person_who_pushed_first_is_overruled_or_waited_for_for_ever() {
+    let setup = Setup::new();
+    setup.world.state().overtaken = true;
+    setup.drive();
+    assert_eq!(setup.changes(), ["comment"]);
+    assert_eq!(setup.item().stage, Stage::Stopped);
+}
+
+#[test]
+fn a_person_who_stops_a_merge_is_overruled() {
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![Blocked::TakenOver];
+    setup.drive();
+    assert_eq!(setup.changes(), ["push c1", "open pull", "verdict c1", "comment"]);
+    assert_eq!(setup.item().stage, Stage::Stopped);
+}
+
+#[test]
+fn an_agent_that_works_past_its_daily_limit() {
+    let mut setup = Setup::new();
+    // Each session in these tests costs 1.
+    setup.settings.writers[0].daily_cost = Some(1);
+    setup.settings.writers[1].daily_cost = Some(1);
+    setup.settings.attempts = 9;
+    setup.world.state().checks = vec![
+        Err(Failure {
+            fault: Fault::Draft(Draft::CheckFailed),
+            detail: "red".into(),
+        });
+        9
+    ];
+    setup.drive();
+    let asked = setup.world.state().asked.clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        asked[0].starts_with("one writes") && asked[1].starts_with("two writes"),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_change_to_the_rules_that_merges_by_itself() {
+    let setup = Setup::new();
+    setup.world.state().held = vec![".github/ci.yml".into()];
+    setup.drive();
+    setup.drive();
+    let state = setup.world.state();
+    assert!(state.merging.is_empty());
+    assert_eq!(state.comments.len(), 1, "{:?}", state.comments);
+    assert!(state.comments[0].contains(".github/ci.yml"));
+}
+
+#[test]
+fn an_item_of_a_former_repository_is_worked_on() {
+    let setup = Setup::new();
+    let former: ItemId = "acme/old#1".parse().unwrap();
+    let mut ledger = Ledger::open(&setup.dir.path().join("praxis.db")).unwrap();
+    let labelled = Event::Admitted {
+        label: "1".into(),
+        labels: vec![],
+    };
+    ledger.record(&former, &labelled).unwrap();
+    drop(ledger);
+
+    let (engine, stop) = (setup.engine(), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        // The outside world doesn't know the former item and panics if asked.
+        let run = scope.spawn(|| engine.run(&stop));
+        while !run.is_finished() && setup.world.state().merging.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::Relaxed);
+        run.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_repository_that_wants_the_newest_code_waits_for_ever_or_gets_code_nobody_reviewed() {
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![Blocked::Behind];
+    setup.drive();
+    let state = setup.world.state();
+    assert_eq!(
+        state.changes,
+        [
+            "push c1",
+            "open pull",
+            "verdict c1",
+            "push c1+",
+            "verdict c1+",
+            "merge c1+"
+        ]
+    );
+    assert_eq!(state.asked.len(), 3, "{:?}", state.asked);
+    drop(state);
+    assert_eq!(setup.item().stage, Stage::Landed);
+}
+
+#[test]
+fn a_change_that_never_catches_up_is_reviewed_for_ever() {
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![Blocked::Behind; 20];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped);
+}
+
+#[test]
+fn a_merge_by_a_person_counts_as_unaided() {
+    let by = |setup: Setup| {
+        setup.drive();
+        setup.merged_by()
+    };
+    assert_eq!(by(Setup::new()), MergedBy::Praxis);
+
+    let clicked = Setup::new();
+    clicked.world.state().clicked = true;
+    assert_eq!(by(clicked), MergedBy::Person);
+
+    // It was held, and a person put it in GitHub's queue.
+    let held = Setup::new();
+    held.world.state().held = vec!["a.lock".into()];
+    held.drive();
+    held.world.state().pulls.get_mut(&id()).unwrap().state = PullState::Merged {
+        commit: "m".into(),
+        automatic: true,
+    };
+    assert_eq!(by(held), MergedBy::Person);
+}
+
+#[test]
+fn a_person_who_is_needed_hears_nothing_or_hears_it_all_the_time() {
+    let inbox = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut setup = Setup::new();
+    setup.alerts = Some(format!("http://{}", inbox.server_addr()));
+    let told = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut told = vec![];
+            while let Ok(Some(mut request)) = inbox.recv_timeout(Duration::from_secs(1)) {
+                let alert: serde_json::Value = serde_json::from_reader(request.as_reader()).unwrap();
+                told.push(format!("{} {}", alert["kind"], alert["about"]).replace('"', ""));
+                request.respond(tiny_http::Response::empty(200)).unwrap();
+            }
+            told
+        });
+        // One session that ends too soon happens. A refused sign-in never passes by itself.
+        setup.world.state().writes = vec![ours(Ours::Credential), ours(Ours::AgentStopped)];
+        setup.drive();
+        let alerts = Alerts::new(setup.alerts.clone());
+        for _ in 0..9 {
+            alerts.fault(Ours::AgentStopped, "one");
+        }
+        reader.join().unwrap()
+    });
+    assert_eq!(told, ["fault_credential two", "fault_agent_stopped one"]);
+}
+
+#[test]
+fn an_urgent_issue_waits_behind_the_others_or_begun_work_is_left_lying() {
+    let mut setup = Setup::new();
+    setup.settings.parallel = 1;
+    let issue = setup.world.state().issues.remove(&id()).unwrap();
+    let mut ledger = Ledger::open(&setup.dir.path().join("praxis.db")).unwrap();
+    for (number, label) in [(1, "none"), (2, "P1"), (3, "P0"), (4, "none")] {
+        let id: ItemId = format!("acme/app#{number}").parse().unwrap();
+        let labels = vec![label.to_owned()];
+        ledger
+            .record(
+                &id,
+                &Event::Admitted {
+                    label: "1".into(),
+                    labels,
+                },
+            )
+            .unwrap();
+        if number == 4 {
+            ledger.record(&id, &Event::Started { writer: "one".into() }).unwrap();
+        }
+        setup.world.state().issues.insert(id, issue.clone());
+    }
+    drop(ledger);
+    let (engine, stop) = (setup.engine(), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| engine.run(&stop));
+        while !run.is_finished() && setup.world.state().opened.len() < 4 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::Relaxed);
+        run.join().unwrap().unwrap();
+    });
+    let opened: Vec<_> = setup.world.state().opened.iter().map(ItemId::number).collect();
+    assert_eq!(opened, [4, 3, 2, 1]);
+}

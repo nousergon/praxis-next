@@ -1,0 +1,509 @@
+//! The settings file, and what the known agents need. A word it doesn't know
+//! is an error, so a spelling mistake never passes for a setting.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+
+use praxis_core::ItemId;
+use serde::Deserialize;
+use thiserror::Error;
+
+use crate::{
+    alert::Alerts,
+    engine::{Agent, ReviewBy, Settings},
+    github::{self, App, Github, SignIn},
+    installed,
+    pi::{self, Price},
+    sandbox::Host,
+    workshop::{Install, Limits, Program, Project, Shop, SignInFile},
+};
+
+/// Files that decide what may merge, so no agent's change to them merges by itself.
+const ALWAYS_HELD: [&str; 5] = [
+    ".github",
+    "CODEOWNERS",
+    "docs/CODEOWNERS",
+    "praxis.toml",
+    "**/praxis.toml",
+];
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("the settings can't be read: {0}")]
+    Form(#[from] toml::de::Error),
+    #[error("{0}")]
+    Meaning(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Look, and change nothing.
+    Observe,
+    /// Open reviewed pull requests. A person merges.
+    Propose,
+    /// Also ask GitHub to merge.
+    Land,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default = "observe")]
+    pub level: Level,
+    #[serde(default = "ready")]
+    ready_label: String,
+    /// Labels that put an issue ahead of others, the most urgent first.
+    #[serde(default)]
+    priority_labels: Vec<String>,
+    /// Where Praxis keeps its ledger and its copies of the code.
+    #[serde(default = "folder")]
+    pub folder: PathBuf,
+    /// The variable with a web address to tell when a person is needed. It can be a Slack webhook.
+    alerts_env: Option<String>,
+    #[serde(default)]
+    github: GithubSettings,
+    repo: Vec<Repository>,
+    router: Option<Router>,
+    agents: BTreeMap<String, AgentSettings>,
+    roles: Roles,
+    #[serde(default)]
+    limits: LimitSettings,
+    #[serde(default)]
+    sandbox: SandboxSettings,
+}
+
+/// How to sign in: with an app, or with one token for everything.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct GithubSettings {
+    app_id: Option<String>,
+    /// The app's private key file.
+    key_file: Option<PathBuf>,
+    /// The variable that holds a token, if there is no app.
+    token_env: Option<String>,
+    /// A repository whose issues may ask for a change in any other, with a line like `Repo: owner/name`.
+    tracker: Option<String>,
+    /// Accounts whose label counts although they have no access of their own, such as `name[bot]`.
+    trusted: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Repository {
+    name: String,
+    /// One command. Its exit code is the answer.
+    check: String,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    /// Folders, files and patterns that only a person may merge a change to, besides `ALWAYS_HELD`.
+    #[serde(default)]
+    hold: Vec<String>,
+    /// A program and its arguments. It finds the change in the file `change.diff` in its folder, and holds it
+    /// for a person by failing. What it prints says why. It is no shell line, where a failure can go unseen.
+    #[serde(default)]
+    hold_command: Vec<String>,
+    install: Option<InstallSettings>,
+}
+
+/// How a project gets what it depends on. Nothing else that runs for it has a network.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallSettings {
+    /// It runs on the default branch, never on a draft.
+    command: String,
+    /// Files that say what to install, such as a lock file. Only a person may change them.
+    lists: Vec<String>,
+    /// Where it may download from, such as `pypi.org`.
+    hosts: Vec<String>,
+}
+
+/// Anything that speaks the OpenAI-compatible interface.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Router {
+    url: String,
+    key_env: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentSettings {
+    /// Which agent program. Without it, an agent with a model runs in Pi and any other is named after its program.
+    runs: Option<String>,
+    /// A name the router knows.
+    model: Option<String>,
+    family: String,
+    /// The most it may use in 24 hours, where it reports that.
+    daily_usd: Option<f64>,
+    daily_tokens: Option<u64>,
+    /// For a model whose price the agent can't know, so its cost is counted.
+    price: Option<Price>,
+    /// Replaces the program's usual command, such as `["npx", "pi-acp"]`.
+    command: Option<Vec<String>>,
+    /// Variables it needs, by name. Their values come from Praxis's own environment.
+    #[serde(default)]
+    env: Vec<String>,
+    /// More hosts it may reach, such as `example.com:443`.
+    #[serde(default)]
+    hosts: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Roles {
+    write: Vec<String>,
+    #[serde(default)]
+    review: Vec<String>,
+    #[serde(default = "other_family")]
+    review_by: ReviewBy,
+    #[serde(default)]
+    unreviewed_labels: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct LimitSettings {
+    parallel: usize,
+    attempts: u32,
+    write_minutes: u64,
+    review_minutes: u64,
+    check_minutes: u64,
+}
+
+impl Default for LimitSettings {
+    fn default() -> Self {
+        Self {
+            parallel: 2,
+            attempts: 2,
+            write_minutes: 60,
+            review_minutes: 30,
+            check_minutes: 30,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SandboxSettings {
+    /// Folders with the tools that agents and checks may read and run.
+    #[serde(default)]
+    tools: Vec<PathBuf>,
+}
+
+impl Config {
+    pub fn read(text: &str) -> Result<Self, Error> {
+        let config: Self = toml::from_str(text)?;
+        for name in config.roles.write.iter().chain(&config.roles.review) {
+            config.agent(name)?;
+        }
+        if config.roles.write.is_empty() {
+            return Err(wrong("roles.write names no agent"));
+        }
+        if config.roles.review.is_empty() && config.roles.review_by != ReviewBy::Off {
+            return Err(wrong(
+                "roles.review names no agent. Name one, or set review_by = \"off\"",
+            ));
+        }
+        for repo in &config.repo {
+            if repo.name.split('/').filter(|part| !part.is_empty()).count() != 2 {
+                return Err(wrong(format!("the repository {:?} is not owner/name", repo.name)));
+            }
+        }
+        Ok(config)
+    }
+
+    /// `variable` reads Praxis's own environment.
+    pub fn github(&self, variable: impl Fn(&str) -> Option<String>) -> Result<Github, Error> {
+        let settings = &self.github;
+        let sign_in = match (&settings.app_id, &settings.key_file) {
+            (Some(id), Some(file)) => {
+                let key = fs::read_to_string(file)
+                    .map_err(|error| wrong(format!("the key file {} can't be read: {error}", file.display())))?;
+                SignIn::App(App::new(id.clone(), &key).map_err(|error| wrong(error.detail))?)
+            }
+            (None, None) => {
+                let name = settings.token_env.as_deref().unwrap_or("GITHUB_TOKEN");
+                let token = variable(name).filter(|token| !token.is_empty());
+                SignIn::Token(token.ok_or_else(|| wrong(format!("GitHub needs the variable {name}, or an app")))?)
+            }
+            _ => return Err(wrong("github.app_id and github.key_file go together")),
+        };
+        // Only an app's verdict can be told from one that somebody else wrote.
+        if self.level == Level::Land && matches!(sign_in, SignIn::Token(_)) {
+            return Err(wrong("level = \"land\" needs a GitHub app"));
+        }
+        Ok(Github::new(
+            github::API,
+            sign_in,
+            &self.repo.iter().map(|repo| repo.name.clone()).collect::<Vec<_>>(),
+            settings.tracker.as_deref(),
+            self.ready_label.clone(),
+            settings.trusted.clone(),
+            self.folder.clone(),
+        ))
+    }
+
+    pub fn alerts(&self, variable: impl Fn(&str) -> Option<String>) -> Result<Alerts, Error> {
+        let address = |name: &String| variable(name).ok_or_else(|| wrong(format!("alerts need the variable {name}")));
+        Ok(Alerts::new(self.alerts_env.as_ref().map(address).transpose()?))
+    }
+
+    pub fn repos(&self) -> impl Iterator<Item = &str> {
+        self.repo.iter().map(|repo| repo.name.as_str())
+    }
+
+    /// Whether a change is normally reviewed.
+    pub fn reviews(&self) -> bool {
+        self.roles.review_by != ReviewBy::Off
+    }
+
+    /// An issue number in the first repository.
+    pub fn first(&self, number: u64) -> Result<ItemId, Error> {
+        let repo = self
+            .repo
+            .first()
+            .ok_or_else(|| wrong("the settings name no repository"))?;
+        let id = format!("{}#{number}", repo.name).parse();
+        id.map_err(|_| wrong(format!("{:?} is not owner/name", repo.name)))
+    }
+
+    pub fn settings(&self) -> Result<Settings, Error> {
+        let agents = |names: &[String]| {
+            let agent = |name: &String| {
+                let settings = self.agent(name)?;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a negative limit is zero"
+                )]
+                let daily_cost = settings.daily_usd.map(|usd| (usd * 1e6) as u64);
+                Ok(Agent {
+                    name: name.clone(),
+                    family: settings.family.clone(),
+                    daily_cost,
+                    daily_tokens: settings.daily_tokens,
+                })
+            };
+            names.iter().map(agent).collect::<Result<Vec<_>, Error>>()
+        };
+        Ok(Settings {
+            priority_labels: self.priority_labels.clone(),
+            repos: self.repo.iter().map(|repo| repo.name.to_lowercase()).collect(),
+            writers: agents(&self.roles.write)?,
+            reviewers: agents(&self.roles.review)?,
+            review_by: self.roles.review_by,
+            unreviewed_labels: self.roles.unreviewed_labels.clone(),
+            attempts: self.limits.attempts,
+            land: self.level == Level::Land,
+            parallel: self.limits.parallel,
+        })
+    }
+
+    /// `variable` reads Praxis's own environment.
+    pub fn shop<S>(
+        &self,
+        source: S,
+        stop: Arc<AtomicBool>,
+        variable: impl Fn(&str) -> Option<String>,
+    ) -> Result<Shop<S>, Error> {
+        let mut programs = HashMap::new();
+        for name in self.agents.keys() {
+            programs.insert(name.clone(), self.program(name, &variable)?);
+        }
+        let project = |repo: &Repository| -> Result<_, Error> {
+            let install = repo.install.as_ref().map(|install| -> Result<_, Error> {
+                let hosts = install.hosts.iter().map(|host| address(&format!("https://{host}")));
+                Ok(Install {
+                    command: install.command.clone(),
+                    lists: install.lists.clone(),
+                    hosts: hosts.collect::<Result<_, _>>()?,
+                })
+            });
+            let project = Project {
+                check: repo.check.clone(),
+                hold: ALWAYS_HELD
+                    .iter()
+                    .map(ToString::to_string)
+                    .chain(repo.hold.clone())
+                    .collect(),
+                hold_command: repo.hold_command.clone(),
+                install: install.transpose()?,
+                env: repo.env.clone().into_iter().collect(),
+            };
+            Ok((repo.name.to_lowercase(), project))
+        };
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        Ok(Shop {
+            dir: self.folder.clone(),
+            source,
+            programs,
+            projects: self.repo.iter().map(project).collect::<Result<_, _>>()?,
+            tools: self.sandbox.tools.clone(),
+            limits: Limits {
+                start: minutes(2),
+                write: minutes(self.limits.write_minutes),
+                review: minutes(self.limits.review_minutes),
+                check: minutes(self.limits.check_minutes),
+            },
+            stop,
+            sound: HashMap::new().into(),
+        })
+    }
+
+    fn agent(&self, name: &str) -> Result<&AgentSettings, Error> {
+        let agent = self.agents.get(name);
+        agent.ok_or_else(|| wrong(format!("roles names {name}, but there is no [agents.{name}]")))
+    }
+
+    fn program(&self, name: &str, variable: &impl Fn(&str) -> Option<String>) -> Result<Program, Error> {
+        let agent = self.agent(name)?;
+        let runs = agent
+            .runs
+            .as_deref()
+            .unwrap_or(if agent.model.is_some() { "pi" } else { name });
+        let mut program = Program {
+            command: vec![],
+            model: agent.model.clone().unwrap_or_else(|| format!("{runs}'s default")),
+            family: agent.family.clone(),
+            write_mode: None,
+            review_mode: None,
+            places: vec![],
+            env: vec![],
+            hosts: vec![],
+            files: vec![],
+            sign_in: None,
+            knows_cost: true,
+            is_pi: false,
+        };
+        let mut variables = agent.env.clone();
+        // What to install when a program is missing.
+        let mut from = None;
+        let mut also = None;
+        match runs {
+            "claude" => {
+                program.command = vec!["claude-agent-acp".into()];
+                from = Some("@agentclientprotocol/claude-agent-acp");
+                program.write_mode = Some("auto".into());
+                program.review_mode = Some("plan".into());
+                program.hosts = hosts(&["api.anthropic.com:443"])?;
+                // On a Mac its own sign-in is in the keychain, which the sandbox closes.
+                let given = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
+                let given = given
+                    .into_iter()
+                    .find(|name| variable(name).is_some_and(|value| !value.is_empty()));
+                variables.push(given.map(str::to_owned).ok_or_else(|| {
+                    wrong(format!(
+                        "{name} needs a sign-in. Run `claude setup-token`, and put what it prints in the variable CLAUDE_CODE_OAUTH_TOKEN"
+                    ))
+                })?);
+            }
+            "codex" => {
+                program.command = vec!["codex-acp".into()];
+                from = Some("@agentclientprotocol/codex-acp");
+                program.write_mode = Some("agent".into());
+                program.review_mode = Some("read-only".into());
+                program.hosts = hosts(&["chatgpt.com:443", "api.openai.com:443", "auth.openai.com:443"])?;
+                let home = variable("HOME").unwrap_or_default();
+                program.sign_in = Some(SignInFile {
+                    from: PathBuf::from(home).join(".codex/auth.json"),
+                    to: ".codex/auth.json".into(),
+                });
+            }
+            "pi" => {
+                let (Some(router), Some(model)) = (&self.router, &agent.model) else {
+                    return Err(wrong(format!("{name} runs in Pi, so it needs a model and a [router]")));
+                };
+                program.command = vec!["pi-acp".into()];
+                from = Some("pi-acp @earendil-works/pi-coding-agent");
+                also = Some("pi".to_owned());
+                program.hosts = vec![address(&router.url)?];
+                program.knows_cost = agent.price.is_some();
+                program.files = pi::files(&router.url, router.key_env.as_deref(), model, agent.price)
+                    .map(|(path, text)| (path.into(), text))
+                    .into();
+                program.is_pi = true;
+                variables.extend(router.key_env.clone());
+            }
+            _ if agent.command.is_some() => {}
+            _ => {
+                return Err(wrong(format!(
+                    "{name} runs {runs:?}, which Praxis doesn't know. Give its command too"
+                )));
+            }
+        }
+        if let Some(command) = &agent.command {
+            program.command.clone_from(command);
+        }
+        let path = variable("PATH").unwrap_or_default();
+        for needed in program.command.first().into_iter().chain(&also) {
+            let places = installed::places(needed, &path).ok_or_else(|| {
+                let how = from.filter(|_| agent.command.is_none());
+                let how = how
+                    .map(|package| format!(". Run `npm install -g {package}`"))
+                    .unwrap_or_default();
+                wrong(format!(
+                    "{name} needs the program {needed}, which is not installed{how}"
+                ))
+            })?;
+            program.places.extend(places);
+        }
+        for host in &agent.hosts {
+            program.hosts.push(address(&format!("tcp://{host}"))?);
+        }
+        for wanted in variables {
+            let value = variable(&wanted).ok_or_else(|| wrong(format!("{name} needs the variable {wanted}")))?;
+            program.env.push((wanted, value));
+        }
+        Ok(program)
+    }
+}
+
+fn hosts(names: &[&str]) -> Result<Vec<Host>, Error> {
+    names.iter().map(|name| address(&format!("tcp://{name}"))).collect()
+}
+
+/// The host and port of an address.
+fn address(url: &str) -> Result<Host, Error> {
+    let bad = || wrong(format!("{url:?} is not an address"));
+    let (scheme, rest) = url.split_once("://").ok_or_else(bad)?;
+    let host = rest.split('/').next().unwrap_or_default();
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) => (name, port.parse().map_err(|_| bad())?),
+        None if scheme == "https" => (host, 443),
+        None if scheme == "http" => (host, 80),
+        None => return Err(bad()),
+    };
+    if name.is_empty() {
+        return Err(bad());
+    }
+    Ok(Host {
+        name: name.to_lowercase(),
+        port,
+    })
+}
+
+fn wrong(text: impl Into<String>) -> Error {
+    Error::Meaning(text.into())
+}
+
+fn observe() -> Level {
+    Level::Observe
+}
+
+fn ready() -> String {
+    "ready".into()
+}
+
+fn folder() -> PathBuf {
+    "praxis-data".into()
+}
+
+fn other_family() -> ReviewBy {
+    ReviewBy::OtherFamily
+}
