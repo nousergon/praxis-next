@@ -5,6 +5,7 @@
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
+    fmt::Write as _,
     fs::{self, File},
     io::{self, BufRead, BufReader},
     os::unix::{
@@ -273,6 +274,109 @@ impl Repo {
         Ok(names.lines().map(str::to_owned).collect())
     }
 
+    /// How many lines a landed change added, and how many of those the default branch still had at `then`, in
+    /// seconds since 1970. A line that moved with its file counts as kept.
+    pub fn kept(&self, commit: &str, then: u64) -> Result<(u32, u32), Trouble> {
+        let default = "refs/praxis/default";
+        let before = format!("--before=@{then}");
+        let end = self.git(["rev-list", "-1", "--first-parent", &before, default])?;
+        // A merge commit brings several, and each line names the one it came from.
+        let range = format!("{commit}^1..{commit}");
+        let ours = self.git(["rev-list", &range])?;
+        let added = self.change(&format!("{commit}^1"), commit.to_owned())?.added;
+        let renamed = self.git([
+            "diff",
+            "--no-ext-diff",
+            "-z",
+            "-M",
+            "--name-status",
+            "--diff-filter=R",
+            commit,
+            &end,
+        ])?;
+        let renamed: Vec<_> = renamed.split('\0').collect();
+        let renamed: BTreeMap<_, _> = renamed.as_chunks().0.iter().map(|[_, old, new]| (*old, *new)).collect();
+        let files = self.git(["diff", "--no-ext-diff", "-z", "--name-only", "--diff-filter=d", &range])?;
+        let mut kept = 0;
+        for file in files.split('\0').filter(|file| !file.is_empty()) {
+            let file = renamed.get(file).unwrap_or(&file);
+            if self.find(&format!("{end}:{file}"))?.is_some() {
+                let lines = self.git(["blame", "-l", "-s", &end, "--", file])?;
+                let from = lines.lines().filter_map(|line| line.split(' ').next());
+                kept += from.filter(|name| ours.lines().any(|one| one == *name)).count();
+            }
+        }
+        // A binary file has lines here, but none that were counted as added.
+        Ok((u32::try_from(kept).unwrap_or(u32::MAX).min(added), added))
+    }
+
+    /// A commit of the default branch, in full, and the one before it.
+    pub fn step(&self, commit: &str) -> Result<(String, String), Trouble> {
+        if !self.contains("refs/praxis/default", commit)? {
+            return Err(broken(io::Error::other(format!(
+                "{commit} is not on the default branch"
+            ))));
+        }
+        let of = |name: &str| self.git(["rev-parse", "--verify", name]);
+        Ok((of(&format!("{commit}^1"))?, of(&format!("{commit}^{{commit}}"))?))
+    }
+
+    /// Makes `place` a repository whose newest commit is this one. Nothing later is in it.
+    pub fn end_at(&self, commit: &str, place: &Path) -> Result<(), Trouble> {
+        if place.exists() {
+            fs::remove_dir_all(place).map_err(broken)?;
+        }
+        fs::create_dir_all(place).map_err(broken)?;
+        let there = |args: &[&str]| {
+            let mut command = git();
+            command.env("GIT_DIR", place).args(args);
+            output(command)
+        };
+        there(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
+        let from = format!("file://{}", self.dir.display());
+        there(&[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            &from,
+            &format!("{commit}:refs/heads/main"),
+        ])
+        .map(drop)
+    }
+
+    /// `head`, but with everything in `places` exactly as it is in another commit.
+    pub fn overlay(&self, head: &str, other: &str, places: &[String]) -> Result<String, Trouble> {
+        let index = self.dir.join(format!("index-{}", Uuid::new_v4()));
+        let args = ["diff-tree", "-r", "-z", "--no-renames", head, other, "--"];
+        let changed = self.command(args.into_iter().chain(places.iter().map(String::as_str)));
+        let changed = output(changed)?;
+        // From `:mode mode name name status` and a path, to `mode name` and a path. A file that is gone has mode 0.
+        let mut parts = changed.split('\0').filter(|part| !part.is_empty());
+        let mut list = String::new();
+        while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
+            let fields: Vec<_> = about.split(' ').collect();
+            let [_, mode, _, name, _] = fields[..] else {
+                return Err(broken(io::Error::other("git described a change in a new way")));
+            };
+            let _ = write!(list, "{mode} {name}\t{path}\0");
+        }
+        let wanted = index.with_extension("list");
+        fs::write(&wanted, list).map_err(broken)?;
+        let at = |args: &[&str]| {
+            let mut command = self.command(args.iter().copied());
+            command.env("GIT_INDEX_FILE", &index);
+            command.stdin(File::open(&wanted).map_err(broken)?);
+            output(command)
+        };
+        at(&["read-tree", head])?;
+        at(&["update-index", "-z", "--index-info"])?;
+        let tree = at(&["write-tree"])?;
+        fs::remove_file(&index)
+            .and_then(|()| fs::remove_file(&wanted))
+            .map_err(broken)?;
+        self.git(["commit-tree", &tree, "-p", head, "-m", "Add the tests"])
+    }
+
     /// The number of lines a file has in a commit. `None` if it isn't there.
     pub fn lines(&self, commit: &str, file: &str) -> Result<Option<usize>, Trouble> {
         let Some(blob) = self.find(&format!("{commit}:{file}"))? else {
@@ -281,7 +385,8 @@ impl Repo {
         Ok(Some(self.git(["cat-file", "-p", &blob])?.lines().count()))
     }
 
-    fn find(&self, name: &str) -> Result<Option<String>, Trouble> {
+    /// What a name in Git stands for, if anything.
+    pub fn find(&self, name: &str) -> Result<Option<String>, Trouble> {
         let found = self.command(["rev-parse", "--verify", "--quiet", name]).output();
         let found = found.map_err(broken)?;
         let text = String::from_utf8_lossy(&found.stdout).trim().to_owned();

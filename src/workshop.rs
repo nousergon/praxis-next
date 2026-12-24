@@ -9,7 +9,10 @@ use std::{
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -29,6 +32,8 @@ use crate::{
 const SHOWN: usize = 60_000;
 /// How much of a failed check's output the next writer sees.
 const TAIL: usize = 6_000;
+/// The largest report of a check that is read.
+const REPORT: u64 = 64 * 1024 * 1024;
 
 /// One way to run an agent.
 #[derive(Debug, Clone)]
@@ -69,6 +74,9 @@ pub struct Project {
     pub hold: Vec<String>,
     /// A program that looks at a change, and holds it for a person by failing. What it prints says why.
     pub hold_command: Vec<String>,
+    /// Where its tests are, for comparing models.
+    pub tests: Vec<String>,
+    pub test_settings: Vec<String>,
     pub install: Option<Install>,
     /// Whether the check may start servers on this machine, which lets it reach every other one here too.
     pub local_servers: bool,
@@ -168,12 +176,7 @@ impl<S: Source> Workshop for Shop<S> {
     }
 
     fn check(&self, id: &ItemId, head: &str) -> Result<(), Failure> {
-        let (repo, default) = self.update(id)?;
-        let output = self.run_check(id, &repo, head, &default)?;
-        output.map_err(|output| Failure {
-            fault: Fault::Draft(Draft::CheckFailed),
-            detail: format!("The project's check failed:\n\n{output}"),
-        })
+        self.check_with(id, head, "")?.map(drop)
     }
 
     fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str, budget: Option<u64>) -> Session<Verdict> {
@@ -241,6 +244,10 @@ impl<S: Source> Workshop for Shop<S> {
         })
     }
 
+    fn kept(&self, id: &ItemId, commit: &str, then: u64) -> Result<(u32, u32), Trouble> {
+        self.update(id)?.0.kept(commit, then)
+    }
+
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure> {
         let (repo, default) = self.update(id)?;
         let project = self.project(id)?;
@@ -270,6 +277,27 @@ impl<S: Source> Workshop for Shop<S> {
 }
 
 impl<S: Source> Shop<S> {
+    /// Whether Praxis was asked to stop.
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// `tests` are the only ones that matter, for a check that can run some alone. Without any, all do.
+    /// The answer is what the check wrote to `$REPORT`. The inner error says how the check failed.
+    pub fn check_with(&self, id: &ItemId, head: &str, tests: &str) -> Result<Result<String, Failure>, Failure> {
+        let (repo, default) = self.update(id)?;
+        let output = self.run_check(id, &repo, head, &default, tests)?;
+        Ok(output.map_err(|output| Failure {
+            fault: Fault::Draft(Draft::CheckFailed),
+            detail: format!("The project's check failed:\n\n{output}"),
+        }))
+    }
+
+    /// Takes it as shown that nothing is wrong with this code, so its check isn't run before each draft.
+    pub fn trust(&self, id: &ItemId, default: &str) {
+        *self.sound(id).lock().unwrap_or_else(PoisonError::into_inner) = Some(default.to_owned());
+    }
+
     fn repo(&self, id: &ItemId) -> Result<Repo, Trouble> {
         Repo::open(&self.dir, id.repo())
     }
@@ -290,10 +318,11 @@ impl<S: Source> Shop<S> {
         let sound = self.sound(id);
         let mut sound = sound.lock().unwrap_or_else(PoisonError::into_inner);
         if sound.as_deref() != Some(default) {
-            self.run_check(id, repo, default, default)?.map_err(|output| Failure {
-                fault: Fault::Ours(Ours::BrokenBase),
-                detail: format!("the check fails on the default branch, without any change:\n\n{output}"),
-            })?;
+            self.run_check(id, repo, default, default, "")?
+                .map_err(|output| Failure {
+                    fault: Fault::Ours(Ours::BrokenBase),
+                    detail: format!("the check fails on the default branch, without any change:\n\n{output}"),
+                })?;
             *sound = Some(default.to_owned());
         }
         Ok(())
@@ -333,7 +362,7 @@ impl<S: Source> Shop<S> {
         };
         // It has a network, so it must see nothing of a draft. What it downloads is kept for the next time.
         repo.check_out(default, &room.code)?;
-        let kept = self.kept(id);
+        let kept = self.downloads(id);
         fs::create_dir_all(&kept).map_err(no_room)?;
         let sandbox = Sandbox {
             code: &room.code,
@@ -354,13 +383,13 @@ impl<S: Source> Shop<S> {
     }
 
     /// Where a project's downloads are kept. Only its install command may write there.
-    fn kept(&self, id: &ItemId) -> PathBuf {
+    fn downloads(&self, id: &ItemId) -> PathBuf {
         self.dir.join("installed").join(id.repo())
     }
 
     /// What everything that runs for a project may read and run.
     fn tools(&self, id: &ItemId) -> Vec<PathBuf> {
-        let kept = Some(self.kept(id)).filter(|kept| kept.exists());
+        let kept = Some(self.downloads(id)).filter(|kept| kept.exists());
         let named = self
             .projects
             .get(id.repo())
@@ -369,11 +398,25 @@ impl<S: Source> Shop<S> {
         self.tools.iter().chain(named).cloned().chain(kept).collect()
     }
 
-    /// Runs the project's check on a commit. The inner error is what a failed check printed last.
-    fn run_check(&self, id: &ItemId, repo: &Repo, commit: &str, default: &str) -> Result<Result<(), String>, Failure> {
+    /// Runs the project's check on a commit. The answer is its report, empty if it wrote none. The inner error is what
+    /// a failed check printed last.
+    fn run_check(
+        &self,
+        id: &ItemId,
+        repo: &Repo,
+        commit: &str,
+        default: &str,
+        tests: &str,
+    ) -> Result<Result<String, String>, Failure> {
         let room = Room::new(&self.dir, id, "check")?;
         self.fill(id, repo, commit, default, &room)?;
         let project = self.project(id)?;
+        // Outside the code, so that no draft can bring one along.
+        let report = room.home.join("report.xml");
+        let told = [
+            ("TESTS".to_owned(), tests.to_owned()),
+            ("REPORT".to_owned(), report.display().to_string()),
+        ];
         let sandbox = Sandbox {
             code: &room.code,
             may_write: true,
@@ -384,9 +427,15 @@ impl<S: Source> Shop<S> {
             } else {
                 Net::Nothing
             },
-            env: &project.env,
+            env: &[&project.env[..], &told].concat(),
         };
-        Ok(self.confine(shell(&project.check), &sandbox)?)
+        let output = self.confine(shell(&project.check), &sandbox)?;
+        // What runs there can write any amount, or put a link there.
+        let sound = fs::symlink_metadata(&report).is_ok_and(|file| file.is_file() && file.len() <= REPORT);
+        Ok(output.map(|()| {
+            let text = sound.then(|| fs::read_to_string(&report).ok());
+            text.flatten().unwrap_or_default()
+        }))
     }
 
     fn project(&self, id: &ItemId) -> Result<&Project, Trouble> {

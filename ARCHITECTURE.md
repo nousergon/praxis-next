@@ -12,11 +12,13 @@ One row per module. A new module adds its row.
 | `src/installed.rs` | Where a program is installed, so its sandbox can read it |
 | `src/ledger.rs`, `src/ledger.sql` | The record of events in SQLite: one writer, rows only added, checked when opened   |
 | `src/metrics.rs` | Every number Praxis reports, computed from the ledger |
+| `src/compare.rs` | Which model is best at a project's code: solved issues, given to each model again and graded by the project's own tests |
 | `src/engine.rs`                   | The loop: which step comes next, who does it, and doing it once even after a crash |
 | `src/workshop.rs`                 | Where a step happens: a fresh folder, a sandbox around it, an agent or the check in it |
 | `src/agent.rs`                    | One session with any agent, over the Agent Client Protocol |
 | `src/pi.rs` | What only Pi needs: its settings files and its token count |
 | `src/config.rs` | The settings file, and what each known agent needs |
+| `src/report.rs` | Which tests passed, read from the report that a project's check wrote |
 | `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
 | `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `register.rs` makes the app, `sign_in.rs` gets tokens, `rules.rs` decides whether it is safe to ask for a merge |
 | `src/local.rs` | A folder in place of GitHub, for `praxis try` |
@@ -28,7 +30,7 @@ One row per module. A new module adds its row.
 
 ## How an item moves
 
-`ready` → `drafting` → `checking` → `reviewing` → `landing` → `landed`. A failed draft goes back to `ready`. An item that needs a person is `stopped`, and one whose issue was closed or unlabelled is `withdrawn`. Labelling it again always makes it `ready`.
+`ready` → `drafting` → `checking` → `reviewing` → `landing` → `landed`. A failed draft goes back to `ready`. An item that needs a person is `stopped`, and one whose issue was closed or unlabelled is `withdrawn`. Labelling it again always makes it `ready`. Two weeks after a change landed, Praxis counts how many of its lines are still there.
 
 Five rules hold in every version:
 

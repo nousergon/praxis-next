@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use praxis_core::{Event, Fault, MergedBy, Role, Stage, StopReason, Tokens, Work};
+use praxis_core::{Event, Fault, MergedBy, Ours, Role, Stage, StopReason, Tokens, Work};
 use serde::Serialize;
 
 use crate::ledger::Entry;
@@ -30,10 +30,15 @@ pub struct Round {
     pub ended: Option<u64>,
     pub stage: &'static str,
     pub why: Option<StopReason>,
+    /// What keeps it from going on, and how often in a row it did. It is our fault, not the item's.
+    pub trouble: Option<Ours>,
+    pub tries: u32,
     /// It landed exactly as an agent wrote it, and Praxis merged it.
     pub unaided: bool,
     /// A person merged something other than the last draft.
     pub edited: bool,
+    /// Two weeks after it landed: the lines it added, and those still there. `None` before that.
+    pub aged: Option<Aged>,
     pub drafts: u32,
     /// The size of the last draft.
     pub files: u32,
@@ -46,6 +51,19 @@ pub struct Round {
     /// Who wrote the last draft, and its commit.
     #[serde(skip)]
     last: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Aged {
+    pub kept: u32,
+    pub added: u32,
+}
+
+impl Aged {
+    /// Whether most of it is still there. A change that only removed lines can't be told.
+    fn stands(self) -> Option<bool> {
+        (self.added > 0).then(|| u64::from(self.kept) * 2 >= u64::from(self.added))
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -63,6 +81,9 @@ pub struct Total {
     pub stopped: u32,
     pub withdrawn: u32,
     pub unfinished: u32,
+    /// Landed rounds that were looked at again two weeks later, and those of which most was still there.
+    pub aged: u32,
+    pub standing: u32,
     pub faults: Faults,
     /// Failed drafts and reviews are in it too.
     pub used: Used,
@@ -78,6 +99,9 @@ pub struct Model {
     /// Rounds that ended with this model's draft, and how many of those landed. Only for a writer.
     pub ended: u32,
     pub landed: u32,
+    /// Of those, how many were looked at again two weeks later, and how many still stood.
+    pub aged: u32,
+    pub standing: u32,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -153,8 +177,11 @@ impl Round {
             ended: None,
             stage: entry.after.stage.name(),
             why: None,
+            trouble: None,
+            tries: 0,
             unaided: false,
             edited: false,
+            aged: None,
             drafts: 0,
             files: 0,
             added: 0,
@@ -172,7 +199,19 @@ impl Round {
         if stage.unfinished() {
             *self.seconds.entry(stage.name()).or_default() += until.saturating_sub(entry.at) / 1000;
         } else {
-            self.ended = Some(entry.at);
+            self.ended.get_or_insert(entry.at);
+        }
+        match &entry.event {
+            Event::Failed {
+                fault: Fault::Ours(what),
+                ..
+            } => {
+                self.trouble = Some(*what);
+                self.tries += 1;
+            }
+            // None of these is progress.
+            Event::Started { .. } | Event::Worked(_) | Event::Intended { .. } | Event::Settled { .. } => {}
+            _ => (self.trouble, self.tries) = (None, 0),
         }
         match &entry.event {
             Event::Committed {
@@ -186,6 +225,12 @@ impl Round {
                 (self.files, self.added, self.removed) = (*files, *added, *removed);
                 let mut writers = self.sessions.iter().rev().filter(|work| work.role == Role::Writer);
                 self.last = writers.next().map(|work| (work.agent.model.clone(), head.clone()));
+            }
+            Event::Aged { kept, added } => {
+                self.aged = Some(Aged {
+                    kept: *kept,
+                    added: *added,
+                });
             }
             Event::Worked(work) => self.sessions.push(work.clone()),
             Event::Failed { fault, .. } => self.faults.add(*fault),
@@ -225,6 +270,10 @@ impl fmt::Display for Metrics {
         if let Some(seconds) = self.total.median_seconds_to_land {
             writeln!(out, "Half landed within {} minutes", seconds.div_ceil(60))?;
         }
+        if self.total.aged > 0 {
+            let Total { aged, standing, .. } = self.total;
+            writeln!(out, "Two weeks after landing, {standing} of {aged} still stand")?;
+        }
         writeln!(
             out,
             "\n{:<24} {:<9} {:>8} {:>8} {:>12} {:>10}  landed",
@@ -236,6 +285,7 @@ impl fmt::Display for Metrics {
             used,
             ended,
             landed,
+            ..
         } in &self.models
         {
             let (role, landed) = match role {
@@ -284,6 +334,9 @@ fn total(rounds: &[Round]) -> Total {
             stage if stage == Stage::Withdrawn.name() => &mut total.withdrawn,
             _ => &mut total.unfinished,
         }) += 1;
+        let stands = round.aged.and_then(Aged::stands);
+        total.aged += u32::from(stands.is_some());
+        total.standing += u32::from(stands == Some(true));
         waits.extend(
             round
                 .ended
@@ -312,6 +365,8 @@ fn models(rounds: &[Round]) -> Vec<Model> {
                 used: Used::default(),
                 ended: 0,
                 landed: 0,
+                aged: 0,
+                standing: 0,
             });
             known.used.add(work);
         }
@@ -319,6 +374,9 @@ fn models(rounds: &[Round]) -> Vec<Model> {
         if let Some(known) = last.and_then(|(model, _)| models.get_mut(&(model, false))) {
             known.ended += 1;
             known.landed += u32::from(round.stage == Stage::Landed.name());
+            let stands = round.aged.and_then(Aged::stands);
+            known.aged += u32::from(stands.is_some());
+            known.standing += u32::from(stands == Some(true));
         }
     }
     models.into_values().collect()
@@ -326,7 +384,7 @@ fn models(rounds: &[Round]) -> Vec<Model> {
 
 #[cfg(test)]
 mod tests {
-    use praxis_core::{Agent, Draft, Item, ItemId, Ours, Seconds};
+    use praxis_core::{Agent, Draft, Item, ItemId, Seconds};
 
     use super::*;
 
@@ -418,6 +476,7 @@ mod tests {
                     by: "x".into(),
                 },
                 merged("b+", MergedBy::Praxis),
+                Event::Aged { kept: 4, added: 9 },
             ],
         );
         all.extend(entries(
@@ -439,6 +498,8 @@ mod tests {
             (total.taken, total.landed, total.unaided, total.unfinished),
             (3, 2, 1, 1)
         );
+        // One was looked at two weeks later, and less than half of it was left.
+        assert_eq!((total.aged, total.standing), (1, 0));
         assert_eq!((total.faults.ours, total.faults.draft), (1, 1));
         // Work that failed is paid for too, and an unknown cost is not a cost of zero.
         assert_eq!(
@@ -465,5 +526,11 @@ mod tests {
         assert_eq!(rounds[0].seconds.values().sum::<u64>(), 16);
         assert_eq!(rounds[2].seconds["ready"], 9, "the wait until now is missing");
         assert!(Metrics::of(&all, 1, 9000).rounds.is_empty());
+
+        // What still goes wrong shows, and what is over doesn't.
+        let stuck = &all[..7];
+        let round = &Metrics::of(stuck, 0, 9000).rounds[0];
+        assert_eq!((round.trouble, round.tries), (Some(Ours::AgentStopped), 1));
+        assert_eq!((rounds[0].trouble, rounds[0].tries), (None, 0));
     }
 }

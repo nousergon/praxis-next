@@ -8,6 +8,13 @@ check = "make check"
 # level = "land"
 # Only a person may merge a change to these.
 hold = ["migrations"]
+# Where its tests are. `praxis compare` grades each model with the tests of a change that was made before.
+# A model passes only if every test ran that passes with the real change, so the check has to write a JUnit report to
+# `$REPORT`. If the whole check takes long, let it run only `$TESTS`, which names that change's test files and is empty
+# everywhere else, as in "pytest -q --junitxml=$REPORT $TESTS".
+tests = ["tests"]
+# What says how the tests run, if it isn't among them. No model is graded with its own.
+# test_settings = ["pyproject.toml", "conftest.py"]
 # Set it if the check starts servers, as many tests do. Whatever a draft runs can then also reach every other server on
 # this machine, such as a database, so don't where that matters.
 local_servers = false
@@ -42,7 +49,11 @@ price = { input = 0.3, output = 1.2, cached = 0.03 }
 # of a session. For a limit that nothing passes, give the router's key a budget too.
 daily_usd = 5.0
 
-# Tried in this order. A review comes from another family of models, unless review_by is "any" or "off".
+# Those that write are tried in this order. A review comes from another family of models, unless review_by is "any" or "off".
 [roles]
 write = ["deepseek", "codex"]
 review = ["codex", "deepseek"]
+# Once `praxis compare` has graded every writer on at least ten of the same tasks, the cheapest one that solves at least
+# half of them goes first. `kinds` are labels that tell easy issues from hard ones, and each kind has its own best.
+best_first = true
+kinds = ["easy", "hard"]

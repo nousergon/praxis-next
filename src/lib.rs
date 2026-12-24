@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod alert;
+pub mod compare;
 pub mod config;
 pub mod engine;
 pub mod git;
@@ -9,5 +10,6 @@ pub mod ledger;
 pub mod local;
 pub mod metrics;
 pub mod pi;
+pub mod report;
 pub mod sandbox;
 pub mod workshop;

@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::{
     alert::Alerts,
+    compare::Choice,
     engine::{Agent, ReviewBy, Settings},
     github::{self, App, Github, SignIn},
     installed,
@@ -99,7 +100,9 @@ struct GithubSettings {
 struct Repository {
     name: String,
     level: Option<Level>,
-    /// One command. Its exit code is the answer.
+    /// One command. Its exit code is the answer. In `praxis compare`, `$TESTS` names the test files that matter, so it
+    /// can run those alone, and it has to write a `JUnit` report to `$REPORT`. Everywhere else the first is empty and
+    /// nobody reads the second.
     check: String,
     #[serde(default)]
     env: BTreeMap<String, String>,
@@ -111,6 +114,12 @@ struct Repository {
     /// repository's name. It is no shell line, where a failure can go unseen.
     #[serde(default)]
     hold_command: Vec<String>,
+    /// Where its tests are: folders, files and patterns. Only `praxis compare` needs it.
+    #[serde(default)]
+    tests: Vec<String>,
+    /// What says how they run, if it isn't among them. A model may change it, but isn't graded with its own.
+    #[serde(default)]
+    test_settings: Vec<String>,
     install: Option<InstallSettings>,
     /// Lets the check start servers on this machine. What a draft runs can then reach every other one here too.
     #[serde(default)]
@@ -164,6 +173,12 @@ struct AgentSettings {
 #[serde(deny_unknown_fields)]
 struct Roles {
     write: Vec<String>,
+    /// Lets the results of `praxis compare` decide who writes: the cheapest that solves at least half goes first.
+    #[serde(default)]
+    best_first: bool,
+    /// Labels that tell kinds of issues apart, such as easy from hard. Each kind then has its own best.
+    #[serde(default)]
+    kinds: Vec<String>,
     #[serde(default)]
     review: Vec<String>,
     #[serde(default = "other_family")]
@@ -200,6 +215,18 @@ struct SandboxSettings {
     /// Folders with the tools that agents and checks may read and run.
     #[serde(default)]
     tools: Vec<PathBuf>,
+}
+
+impl AgentSettings {
+    fn runs<'a>(&'a self, name: &'a str) -> &'a str {
+        let other = if self.model.is_some() { "pi" } else { name };
+        self.runs.as_deref().unwrap_or(other)
+    }
+
+    fn model(&self, name: &str) -> String {
+        let model = self.model.clone();
+        model.unwrap_or_else(|| format!("{}'s default", self.runs(name)))
+    }
 }
 
 impl Config {
@@ -301,30 +328,51 @@ impl Config {
         id.map_err(|_| wrong(format!("{:?} is not owner/name", repo.name)))
     }
 
-    pub fn settings(&self) -> Result<Settings, Error> {
-        let agents = |names: &[String]| {
-            let agent = |name: &String| {
-                let settings = self.agent(name)?;
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "a negative limit is zero"
-                )]
-                let daily_cost = settings.daily_usd.map(|usd| (usd * 1e6) as u64);
-                Ok(Agent {
-                    name: name.clone(),
-                    family: settings.family.clone(),
-                    daily_cost,
-                    daily_tokens: settings.daily_tokens,
-                })
-            };
-            names.iter().map(agent).collect::<Result<Vec<_>, Error>>()
+    /// Where the results of `praxis compare` are.
+    pub fn comparisons(&self) -> PathBuf {
+        self.folder.join("compare")
+    }
+
+    /// Each agent and its model, as the record of its work names it.
+    pub fn models(&self) -> BTreeMap<String, String> {
+        let model = |(name, agent): (&String, &AgentSettings)| (name.clone(), agent.model(name));
+        self.agents.iter().map(model).collect()
+    }
+
+    /// These agents, or all that write if none is named.
+    pub fn writers(&self, names: &[String]) -> Result<Vec<Agent>, Error> {
+        self.with_limits(if names.is_empty() { &self.roles.write } else { names })
+    }
+
+    fn with_limits(&self, names: &[String]) -> Result<Vec<Agent>, Error> {
+        let agent = |name: &String| {
+            let settings = self.agent(name)?;
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a negative limit is zero"
+            )]
+            let daily_cost = settings.daily_usd.map(|usd| (usd * 1e6) as u64);
+            Ok(Agent {
+                name: name.clone(),
+                family: settings.family.clone(),
+                daily_cost,
+                daily_tokens: settings.daily_tokens,
+            })
         };
+        names.iter().map(agent).collect()
+    }
+
+    pub fn settings(&self) -> Result<Settings, Error> {
         Ok(Settings {
             priority_labels: self.priority_labels.clone(),
             repos: self.works_on().map(str::to_lowercase).collect(),
-            writers: agents(&self.roles.write)?,
-            reviewers: agents(&self.roles.review)?,
+            writers: self.writers(&[])?,
+            reviewers: self.with_limits(&self.roles.review)?,
+            choice: self
+                .roles
+                .best_first
+                .then(|| Choice::new(self.comparisons(), self.roles.kinds.clone(), self.models())),
             review_by: self.roles.review_by,
             unreviewed_labels: self.roles.unreviewed_labels.clone(),
             attempts: self.limits.attempts,
@@ -368,6 +416,8 @@ impl Config {
                     .chain(repo.hold.clone())
                     .collect(),
                 hold_command: repo.hold_command.clone(),
+                tests: repo.tests.clone(),
+                test_settings: repo.test_settings.clone(),
                 install: install.transpose()?,
                 local_servers: repo.local_servers,
                 tools: programs
@@ -403,13 +453,10 @@ impl Config {
 
     fn program(&self, name: &str, variable: &impl Fn(&str) -> Option<String>) -> Result<Program, Error> {
         let agent = self.agent(name)?;
-        let runs = agent
-            .runs
-            .as_deref()
-            .unwrap_or(if agent.model.is_some() { "pi" } else { name });
+        let runs = agent.runs(name);
         let mut program = Program {
             command: vec![],
-            model: agent.model.clone().unwrap_or_else(|| format!("{runs}'s default")),
+            model: agent.model(name),
             family: agent.family.clone(),
             write_mode: None,
             review_mode: None,
@@ -446,8 +493,9 @@ impl Config {
             "codex" => {
                 program.command = vec!["codex-acp".into()];
                 from = Some("@agentclientprotocol/codex-acp");
-                program.write_mode = Some("agent".into());
-                program.review_mode = Some("read-only".into());
+                // Its own sandbox can't start inside ours on Linux, and ours holds it to the same limits.
+                program.write_mode = Some("agent-full-access".into());
+                program.review_mode = Some("agent-full-access".into());
                 program.hosts = hosts(&["chatgpt.com:443", "api.openai.com:443", "auth.openai.com:443"])?;
                 program.knows_cost = false;
                 let home = variable("HOME").unwrap_or_default();

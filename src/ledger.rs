@@ -127,6 +127,28 @@ impl Reader {
         Ok(waiting)
     }
 
+    /// Changes that landed before `until` and were never looked at again: the item, its commit and when it landed.
+    /// One whose issue was labelled again is left out, because the work on it goes on.
+    pub fn unaged(&self, until: u64) -> Result<Vec<(ItemId, String, u64)>, Error> {
+        let mut landed = self.0.prepare_cached(
+            "SELECT item, event ->> 'commit', at FROM entry AS e
+             WHERE kind = 'merged' AND at <= ?1 AND to_stage = (
+                 SELECT to_stage FROM entry WHERE item = e.item ORDER BY seq DESC LIMIT 1
+             ) AND NOT EXISTS (
+                 SELECT 1 FROM entry WHERE item = e.item AND seq > e.seq AND kind IN ('aged', 'merged')
+             )",
+        )?;
+        let mut rows = landed.query([i64::try_from(until).unwrap_or(i64::MAX)])?;
+        let mut found = vec![];
+        while let Some(row) = rows.next()? {
+            let (item, commit, at): (String, String, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            if let Ok(id) = item.parse() {
+                found.push((id, commit, at.unsigned_abs()));
+            }
+        }
+        Ok(found)
+    }
+
     /// What went wrong last, in words. They can hold what an outside program said, so they never go into the log.
     pub fn last_failure(&self, id: &ItemId) -> Result<Option<String>, Error> {
         let failure = self.0.query_row(

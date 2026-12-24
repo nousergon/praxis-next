@@ -4,7 +4,8 @@
 #     tests/agents.sh PRAXIS
 #
 # Claude Code and Codex get a sign-in that is made up, and must get as far as being told so by their model's own
-# server. Pi gets a stand-in for a model, and must bring an issue to a reviewed change.
+# server. Pi and Codex get a stand-in for a model, and must bring an issue to a reviewed change. So the commands that an
+# agent runs must work in the sandbox, whatever sandbox the agent has of its own.
 set -eu
 praxis=$1
 here=$(dirname "$0")
@@ -24,6 +25,7 @@ model=$!
 read -r port < "$work/port"
 
 failed=0
+config=
 # An agent, what must be in the log, and what else its settings say.
 try() {
     cat > "$work/$1.toml" << END
@@ -41,7 +43,7 @@ review_by = "any"
 [limits]
 write_minutes = 1
 END
-    HOME=$work/home ANTHROPIC_API_KEY=made-up ROUTER_KEY=made-up PATH=$work/node_modules/.bin:$PATH \
+    HOME=$work/home CODEX_CONFIG=$config ANTHROPIC_API_KEY=made-up ROUTER_KEY=made-up PATH=$work/node_modules/.bin:$PATH \
         "$praxis" --config "$work/$1.toml" try "$work/issue.md" --code "$work/code" > "$work/said" 2>&1 || true
     if grep -q "$2" "$work/said"; then
         echo "$1: works"
@@ -53,6 +55,9 @@ END
 }
 try claude '"fault":"Ours(Credential)"' ''
 try codex '"fault":"Ours(Credential)"' ''
+config="{\"model_provider\":\"it\",\"model_providers\":{\"it\":{\"name\":\"it\",\"base_url\":\"http://127.0.0.1:$port/v1\",\"wire_api\":\"responses\"}}}"
+try codex '^The change is on the branch' "env = ['CODEX_CONFIG']
+hosts = ['127.0.0.1:$port']"
 try pi '^The change is on the branch' "model = 'stand-in'
 [router]
 url = 'http://127.0.0.1:$port/v1'

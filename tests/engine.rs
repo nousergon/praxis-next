@@ -7,7 +7,7 @@ use std::{
         Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use praxis::{
@@ -187,6 +187,9 @@ impl Workshop for &World {
     fn catch_up(&self, _: &ItemId, head: &str) -> Result<String, Failure> {
         Ok(self.call(|_| format!("{head}+")))
     }
+    fn kept(&self, _: &ItemId, _: &str, _: u64) -> Result<(u32, u32), Trouble> {
+        Ok(self.call(|_| (3, 10)))
+    }
     fn held(&self, _: &ItemId, _: &str) -> Result<Vec<String>, Failure> {
         Ok(self.call(|s| s.held.clone()))
     }
@@ -268,6 +271,7 @@ fn settings() -> Settings {
         repos: vec!["acme/app".into()],
         priority_labels: vec!["P0".into(), "P1".into()],
         writers: agents[..2].to_vec(),
+        choice: None,
         reviewers: agents,
         review_by: ReviewBy::OtherFamily,
         unreviewed_labels: vec!["small".into()],
@@ -819,4 +823,23 @@ fn an_urgent_issue_waits_behind_the_others_or_begun_work_is_left_lying() {
     });
     let opened: Vec<_> = setup.world.state().opened.iter().map(ItemId::number).collect();
     assert_eq!(opened, [4, 3, 2, 1]);
+}
+
+#[test]
+fn a_landed_change_is_never_looked_at_again_or_too_soon_or_twice() {
+    let setup = Setup::new();
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed);
+    let day = Duration::from_secs(24 * 60 * 60);
+    let engine = setup.engine();
+    let aged = |days| {
+        engine.look_back(SystemTime::now() + day * days).unwrap();
+        let reader = Reader::open(&setup.dir.path().join("praxis.db")).unwrap();
+        let entries = reader.entries().unwrap();
+        entries
+            .iter()
+            .filter(|entry| matches!(entry.event, Event::Aged { .. }))
+            .count()
+    };
+    assert_eq!((aged(13), aged(15), aged(16)), (0, 1, 1));
 }
