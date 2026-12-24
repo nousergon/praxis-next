@@ -9,7 +9,7 @@ Shipru runs any coding agent on your GitHub issues. One agent writes the change,
 ## What will make it different
 
 - **Any model.** Claude Code, Codex, a model behind a router, or one on your own machine.
-- **Safe to leave running.** An agent reaches its own copy of the code and its model, and nothing else. A reviewer can't edit what it approves.
+- **Safe to leave running.** An agent reaches its own copy of the code and its model, and nothing else. A reviewer can't edit what it approves. [What it protects, and what it doesn't](SECURITY.md).
 - **Nothing gets lost.** Every step of every issue is one row in one file that only grows, and the rows must add up.
 
 ## Try it on your own code
