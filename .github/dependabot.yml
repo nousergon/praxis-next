@@ -14,3 +14,9 @@ updates:
     schedule: { interval: weekly }
     cooldown: { default-days: 14 }
     groups: { all: { patterns: ["*"] } }
+  # The agents that a release is tested with. CI starts each new version before it can merge.
+  - package-ecosystem: npm
+    directory: /agents
+    schedule: { interval: weekly }
+    cooldown: { default-days: 14 }
+    groups: { all: { patterns: ["*"] } }
