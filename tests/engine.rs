@@ -46,6 +46,8 @@ struct State {
     writes: Vec<Failure>,
     /// The writer says that there is nothing to change.
     already_done: bool,
+    /// The default branch changes once after the review.
+    moved: bool,
     held: Vec<String>,
     blocked: Vec<Blocked>,
     group: Option<String>,
@@ -191,7 +193,8 @@ impl Hub for &World {
 
 impl Workshop for &World {
     fn catch_up(&self, _: &ItemId, head: &str) -> Result<String, Failure> {
-        Ok(self.call(|_| format!("{head}+")))
+        let newer = self.call(|s| !s.already_done || std::mem::take(&mut s.moved));
+        Ok(if newer { format!("{head}+") } else { head.into() })
     }
     fn kept(&self, _: &ItemId, _: &str, _: u64) -> Result<(u32, u32), Trouble> {
         Ok(self.call(|_| (3, 10)))
@@ -470,6 +473,24 @@ fn a_writer_that_says_there_is_nothing_to_do_is_believed() {
     );
     // Where a person merges, a person closes the issue too.
     assert_eq!(setup.changes(), ["comment"]);
+}
+
+#[test]
+fn an_issue_is_closed_on_a_claim_that_nobody_reviewed_or_about_older_code() {
+    let mut setup = Setup::new();
+    setup.world.state().already_done = true;
+    setup.world.state().moved = true;
+    setup.drive();
+    let asked = setup.world.state().asked.clone();
+    assert_eq!(asked[1..], ["two reviews c1", "two reviews c1+"]);
+    assert_eq!(setup.changes(), ["comment", "close"]);
+
+    setup = Setup::new();
+    setup.settings.review_by = ReviewBy::Off;
+    setup.world.state().already_done = true;
+    setup.drive();
+    assert_eq!(setup.changes(), ["comment"]);
+    assert_eq!(setup.item().stage, Stage::AlreadyDone);
 }
 
 #[test]
@@ -876,6 +897,12 @@ fn a_pause_starts_new_work_or_leaves_begun_work_lying() {
     setup.world.state().issues.insert(begun.clone(), issue);
     let engine = setup.engine();
     engine.admit().unwrap();
+    // One whose draft failed was begun too.
+    setup.world.state().checks = vec![Err(Failure {
+        fault: Fault::Draft(Draft::CheckFailed),
+        detail: "red".into(),
+    })];
+    engine.step(&begun).unwrap();
     engine.step(&begun).unwrap();
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -887,7 +914,7 @@ fn a_pause_starts_new_work_or_leaves_begun_work_lying() {
         run.join().unwrap().unwrap();
     });
     assert_eq!(setup.world.state().opened, [begun]);
-    assert_eq!(setup.world.state().drafts, 1);
+    assert_eq!(setup.world.state().drafts, 2);
 }
 
 #[test]

@@ -26,6 +26,8 @@ pub struct Entry {
 pub struct Waiting {
     pub id: ItemId,
     pub stage: Stage,
+    /// An agent has worked on it since it was labelled.
+    pub begun: bool,
     pub labels: Vec<String>,
     /// When it was labelled, in milliseconds since 1970, UTC.
     pub since: u64,
@@ -109,7 +111,9 @@ impl Reader {
     /// The items Shipru still has work on, oldest first.
     pub fn unfinished(&self) -> Result<Vec<Waiting>, Error> {
         let mut latest = self.0.prepare_cached(
-            "SELECT e.item, e.to_stage, taken.event ->> 'labels', taken.at FROM entry AS e
+            "SELECT e.item, e.to_stage, taken.event ->> 'labels', taken.at,
+                 EXISTS (SELECT 1 FROM entry WHERE item = e.item AND kind = 'started' AND seq > taken.seq)
+             FROM entry AS e
              JOIN entry AS taken ON taken.item = e.item AND taken.seq = (
                  SELECT max(seq) FROM entry WHERE item = e.item AND kind IN ('admitted', 'relabelled')
              )
@@ -127,6 +131,7 @@ impl Reader {
                 waiting.push(Waiting {
                     id,
                     stage,
+                    begun: row.get(4)?,
                     labels,
                     since,
                 });

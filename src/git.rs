@@ -126,6 +126,9 @@ impl Repo {
         if self.contains(commit, default)? {
             return Ok(Some(commit.to_owned()));
         }
+        if self.contains(default, commit)? {
+            return Ok(Some(default.to_owned()));
+        }
         let Ok(tree) = self.git(["merge-tree", "--write-tree", "--name-only", commit, default]) else {
             return Ok(None);
         };

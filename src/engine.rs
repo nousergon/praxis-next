@@ -334,12 +334,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let paused = self.settings.pause_file.exists();
         items.retain(|item| {
             let known = self.settings.repos.iter().any(|repo| repo == item.id.repo());
-            known && !(paused && item.stage == Stage::Ready)
+            known && (item.begun || !paused)
         });
         let urgent = &self.settings.priority_labels;
         items.sort_by_key(|item| {
             let place = urgent.iter().position(|label| item.labels.contains(label));
-            (item.stage == Stage::Ready, place.unwrap_or(urgent.len()))
+            (!item.begun, place.unwrap_or(urgent.len()))
         });
         items.into_iter().map(|item| item.id).collect()
     }
@@ -859,9 +859,22 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         self.settings.land.iter().any(|repo| repo == id.repo())
     }
 
-    /// Says on the issue that there was nothing to do, and closes it where Shipru may also merge.
+    /// Says on the issue that there was nothing to do. Closes it only where Shipru may also merge, a reviewer agreed, and
+    /// that is still about the newest code.
     fn already_done(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str) -> Result<Next, Interrupted> {
-        let mark = format!("already-done-{}", item.label);
+        let closes = self.lands(id) && matches!(item.review, Some(Review::By(_)));
+        if closes && issue.open {
+            let newest = self.workshop.catch_up(id, head);
+            let newest = newest.map_err(|failure| Interrupted::Failed(failure, None))?;
+            if newest != head {
+                if item.caught_up == CATCH_UPS {
+                    return self.stop(id, item, StopReason::Outpaced);
+                }
+                self.record(id, &Event::CaughtUp { head: newest })?;
+                return Ok(Next::Again);
+            }
+        }
+        let mark = format!("already-done-{}-{head}", item.label);
         let text = format!(
             "The code already does what this issue asks, as of {head}, so nothing was changed. {}\n\n\
              If that is wrong, say what is missing, open the issue, and remove the label and add it again.",
@@ -871,7 +884,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         self.once(id, Action::Comment, told, || {
             self.hub.comment(id, &mark, &text).map(|()| true)
         })?;
-        if self.lands(id) {
+        if closes {
             let closed = || Ok(!issue.open);
             self.once(id, Action::Close, closed, || self.hub.close(id).map(|()| true))?;
         }
