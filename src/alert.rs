@@ -73,8 +73,8 @@ impl Alerts {
             ),
             Ours::Sandbox => (1, "fault_sandbox", "Run `praxis doctor`"),
             Ours::Git => (1, "fault_git", "Check the disk that Praxis uses"),
-            // The next reviewer is asked, and a stop is by choice.
-            Ours::NoVerdict | Ours::Interrupted => return,
+            // The next agent is asked, and a stop or a limit is by choice.
+            Ours::NoVerdict | Ours::Interrupted | Ours::Spent => return,
         };
         let now = Instant::now();
         let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);

@@ -129,9 +129,17 @@ pub struct Change {
 
 /// The agents, the sandbox and the local copies of the code.
 pub trait Workshop: Sync {
-    fn write(&self, id: &ItemId, issue: &Issue, writer: &str, findings: Option<&str>) -> Session<Change>;
+    /// `budget` is what the session may cost, in millionths of a US dollar.
+    fn write(
+        &self,
+        id: &ItemId,
+        issue: &Issue,
+        writer: &str,
+        findings: Option<&str>,
+        budget: Option<u64>,
+    ) -> Session<Change>;
     fn check(&self, id: &ItemId, head: &str) -> Result<(), Failure>;
-    fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str) -> Session<Verdict>;
+    fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str, budget: Option<u64>) -> Session<Verdict>;
     /// The same change with the newest code merged into it.
     fn catch_up(&self, id: &ItemId, head: &str) -> Result<String, Failure>;
     /// The files in a change that only a person may merge.
@@ -142,7 +150,7 @@ pub trait Workshop: Sync {
 pub struct Agent {
     pub name: String,
     pub family: String,
-    /// The most it may use in 24 hours: millionths of a dollar, and tokens.
+    /// It stops once it says that it used this much in 24 hours: millionths of a dollar, and tokens.
     pub daily_cost: Option<u64>,
     pub daily_tokens: Option<u64>,
 }
@@ -217,6 +225,25 @@ pub struct Engine<H, W> {
     alerts: Alerts,
     /// Agents that failed us: how often in a row, and when to try them again.
     resting: Mutex<HashMap<String, (u32, Instant)>>,
+    /// The sessions now running with a budget: how many each agent has, and what they may still cost together.
+    held: Mutex<HashMap<String, (usize, u64)>>,
+}
+
+/// A session's part of what its agent may spend. No other session can have it until this one's cost is in the ledger.
+struct Allowance<'a> {
+    held: &'a Mutex<HashMap<String, (usize, u64)>>,
+    agent: &'a str,
+    /// `None` if the agent has no limit.
+    budget: Option<u64>,
+}
+
+impl Drop for Allowance<'_> {
+    fn drop(&mut self) {
+        if let (Some(budget), Some((sessions, sum))) = (self.budget, lock(self.held).get_mut(self.agent)) {
+            *sessions -= 1;
+            *sum -= budget;
+        }
+    }
 }
 
 impl<H: Hub, W: Workshop> Engine<H, W> {
@@ -228,13 +255,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             settings,
             alerts,
             resting: Mutex::default(),
+            held: Mutex::default(),
         }
     }
 
     /// Works until `stop` is set. A ledger that can't be trusted ends it at once.
     pub fn run(&self, stop: &AtomicBool) -> Result<(), ledger::Error> {
-        // Before the first look at GitHub, which can be slow.
-        self.ledger().alive()?;
         let queue = Queue::default();
         std::thread::scope(|scope| {
             let workers: Vec<_> = (0..self.settings.parallel.max(1))
@@ -245,7 +271,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             while !stop.load(Ordering::Relaxed) {
                 if looked.is_none_or(|at| at.elapsed() >= REST) {
                     looked = Some(Instant::now());
-                    result = self.admit().and_then(|()| self.ledger().alive());
+                    result = self.admit();
                 }
                 // A worker only ends early if the ledger failed or it panicked. Then nothing may go on.
                 if result.is_err() || workers.iter().any(std::thread::ScopedJoinHandle::is_finished) {
@@ -289,7 +315,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         items.into_iter().map(|item| item.id).collect()
     }
 
-    /// Takes in every issue that was labelled since the last look.
+    /// Takes in every issue that was labelled since the last look, and shows that it could look.
     pub fn admit(&self) -> Result<(), ledger::Error> {
         let ready = match self.hub.ready() {
             Ok(ready) => ready,
@@ -309,7 +335,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             };
             self.record(&id, &event)?;
         }
-        Ok(())
+        // Only now, because a Praxis that can't see its issues is as good as dead.
+        self.ledger().alive()
     }
 
     /// Does the next thing for one item, and records it.
@@ -538,7 +565,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         }
         let turn = item.failed_drafts as usize % writers.len();
         writers.rotate_left(turn);
-        let Some(writer) = writers.into_iter().find(|agent| self.free(agent)) else {
+        let allowed = writers.into_iter().find_map(|agent| Some((agent, self.allow(agent)?)));
+        let Some((writer, allowance)) = allowed else {
             return Ok(Next::Later);
         };
 
@@ -548,14 +576,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 writer: writer.name.clone(),
             },
         )?;
-        let session = self.workshop.write(id, issue, &writer.name, item.findings.as_deref());
-        let change = self.finish(id, &writer.name, session)?;
+        let session = self
+            .workshop
+            .write(id, issue, &writer.name, item.findings.as_deref(), allowance.budget);
+        let change = self.finish(id, &writer.name, session);
+        drop(allowance);
         let Change {
             head,
             files,
             added,
             removed,
-        } = change;
+        } = change?;
         self.record(
             id,
             &Event::Committed {
@@ -599,18 +630,20 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             };
             return self.stop(id, item, why);
         }
-        let Some(reviewer) = left.find(|agent| self.free(agent)) else {
+        let Some((reviewer, allowance)) = left.find_map(|agent| Some((agent, self.allow(agent)?))) else {
             return Ok(Next::Later);
         };
 
-        let session = self.workshop.review(id, issue, head, &reviewer.name);
+        let session = self.workshop.review(id, issue, head, &reviewer.name, allowance.budget);
+        let verdict = self.finish(id, &reviewer.name, session);
+        drop(allowance);
         let failed = |fault, detail| {
             Err(Interrupted::Failed(
                 Failure { fault, detail },
                 Some(reviewer.name.clone()),
             ))
         };
-        match self.finish(id, &reviewer.name, session)? {
+        match verdict? {
             Verdict::Pass => {
                 self.record(
                     id,
@@ -688,15 +721,44 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         }
     }
 
-    /// Whether an agent is neither resting nor at its daily limit.
-    fn free(&self, agent: &Agent) -> bool {
-        let rested = lock(&self.resting)
+    /// Gives an agent a part of what is left of its day, unless it rests or has used that.
+    fn allow<'a>(&'a self, agent: &'a Agent) -> Option<Allowance<'a>> {
+        let resting = lock(&self.resting);
+        if resting
             .get(&agent.name)
-            .is_none_or(|(_, until)| *until <= Instant::now());
+            .is_some_and(|(_, until)| *until > Instant::now())
+        {
+            return None;
+        }
+        drop(resting);
+        // One session at a time asks, so no two get the same money.
+        let mut held = lock(&self.held);
         // If the ledger can't say what was used, nothing more may be.
-        let (cost, tokens) = self.ledger().used(&agent.name, DAY).unwrap_or((u64::MAX, u64::MAX));
-        let below = |limit: Option<u64>, used| limit.is_none_or(|limit| used < limit);
-        rested && below(agent.daily_cost, cost) && below(agent.daily_tokens, tokens)
+        let used = self.ledger().used(&agent.name, DAY).ok()?;
+        if agent.daily_tokens.is_some_and(|limit| used.tokens >= limit) {
+            return None;
+        }
+        let budget = match agent.daily_cost {
+            None => None,
+            Some(limit) => {
+                let (sessions, sum) = held.entry(agent.name.clone()).or_default();
+                let left = limit.saturating_sub(used.cost).saturating_sub(*sum);
+                // With less than its dearest session cost, the next one would likely be ended halfway.
+                if left == 0 || left < used.dearest {
+                    return None;
+                }
+                let others = self.settings.parallel.saturating_sub(*sessions).max(1);
+                let budget = (left / others as u64).max(used.dearest).max(1);
+                *sessions += 1;
+                *sum += budget;
+                Some(budget)
+            }
+        };
+        Some(Allowance {
+            held: &self.held,
+            agent: &agent.name,
+            budget,
+        })
     }
 
     /// Tells the issue's author why, then stops. In that order, so a crash can't leave them untold.

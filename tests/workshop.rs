@@ -110,7 +110,7 @@ impl Setup {
     }
 
     fn write(&self) -> Session<Change> {
-        self.shop.write(&self.id, &issue(), "fake", None)
+        self.shop.write(&self.id, &issue(), "fake", None, None)
     }
 
     fn written(&self) -> Change {
@@ -118,7 +118,7 @@ impl Setup {
     }
 
     fn review(&self, head: &str) -> Session<Verdict> {
-        self.shop.review(&self.id, &issue(), head, "fake")
+        self.shop.review(&self.id, &issue(), head, "fake", None)
     }
 
     fn show(&self, what: &str) -> String {
@@ -283,6 +283,22 @@ fn a_failed_check_that_does_not_say_why() {
     let failure = setup.shop.check(&setup.id, &head).unwrap_err();
     assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
     assert!(failure.detail.contains("checking"), "{}", failure.detail);
+}
+
+#[test]
+fn a_session_that_goes_on_after_its_money_is_gone() {
+    // Each session says that it has cost 0.25 dollars.
+    let spend = r#"update '{"sessionUpdate":"usage_update","used":1,"size":9,"cost":{"amount":0.25,"currency":"USD"}}' >&3; sleep 5"#;
+    let setup = Setup::new(&format!("{spend}; echo new > new.txt"), "Done");
+    let write = |budget| setup.shop.write(&setup.id, &issue(), "fake", None, Some(budget));
+    let session = write(250_000);
+    assert_eq!(
+        session.work.as_ref().unwrap().cost,
+        Some(250_000),
+        "it must still count"
+    );
+    assert_eq!(fault(session).0, Fault::Ours(Ours::Spent));
+    assert!(write(250_001).result.is_ok());
 }
 
 #[test]

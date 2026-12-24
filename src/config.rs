@@ -144,7 +144,7 @@ struct AgentSettings {
     /// A name the router knows.
     model: Option<String>,
     family: String,
-    /// The most it may use in 24 hours, where it reports that.
+    /// When to stop it, by what it says it used in 24 hours.
     daily_usd: Option<f64>,
     daily_tokens: Option<u64>,
     /// For a model whose price the agent can't know, so its cost is counted.
@@ -448,6 +448,7 @@ impl Config {
                 program.write_mode = Some("agent".into());
                 program.review_mode = Some("read-only".into());
                 program.hosts = hosts(&["chatgpt.com:443", "api.openai.com:443", "auth.openai.com:443"])?;
+                program.knows_cost = false;
                 let home = variable("HOME").unwrap_or_default();
                 program.sign_in = Some(SignInFile {
                     from: PathBuf::from(home).join(".codex/auth.json"),
@@ -475,6 +476,11 @@ impl Config {
                     "{name} runs {runs:?}, which Praxis doesn't know. Give its command too"
                 )));
             }
+        }
+        if agent.daily_usd.is_some() && !program.knows_cost {
+            return Err(wrong(format!(
+                "{name} has daily_usd but its cost can't be counted. For a model behind a router, give its price"
+            )));
         }
         if let Some(command) = &agent.command {
             program.command.clone_from(command);
