@@ -12,7 +12,7 @@ work=$(mktemp -d)
 model=
 trap 'kill $model 2> /dev/null || true; rm -rf "$work"' EXIT
 cp "$here"/../agents/*.json "$work"
-npm ci --silent --ignore-scripts --prefix "$work"
+(cd "$work" && npm ci --loglevel error --no-audit --no-fund --ignore-scripts)
 mkdir -p "$work/home/.codex" "$work/code"
 echo '{"auth_mode":"apikey","OPENAI_API_KEY":"made-up"}' > "$work/home/.codex/auth.json"
 git -C "$work/code" init -q
