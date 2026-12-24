@@ -18,6 +18,7 @@ One row per module. A new module adds its row.
 | `src/agent.rs`                    | One session with any agent, over the Agent Client Protocol |
 | `src/pi.rs` | What only Pi needs: its settings files and its token count |
 | `src/config.rs` | The settings file, and what each known agent needs |
+| `src/report.rs` | Which tests passed, read from the report that a project's check wrote |
 | `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
 | `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `register.rs` makes the app, `sign_in.rs` gets tokens, `rules.rs` decides whether it is safe to ask for a merge |
 | `src/local.rs` | A folder in place of GitHub, for `praxis try` |

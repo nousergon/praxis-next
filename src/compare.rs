@@ -16,6 +16,7 @@ use tracing::{info, warn};
 use crate::{
     engine::{Agent, Failure, Issue, Trouble, Workshop},
     git::{Remote, Repo},
+    report,
     workshop::{Shop, Source},
 };
 
@@ -199,11 +200,9 @@ pub fn run<O: Source>(
     let mut out: BTreeSet<&str> = BTreeSet::new();
     for task in tasks {
         let id: ItemId = task.issue.parse().map_err(|_| wrong(&task.issue, "is not an issue"))?;
-        let known = book.of(task).next();
-        if matches!(known, Some(Outcome::Unusable { .. })) {
+        if matches!(book.of(task).next(), Some(Outcome::Unusable { .. })) {
             continue;
         }
-        let proven = known.is_some();
         let missing = |agent: &Agent| {
             let model = shop.programs.get(&agent.name).map_or("", |program| &program.model);
             times.saturating_sub(book.graded(task, &agent.name, model))
@@ -217,7 +216,7 @@ pub fn run<O: Source>(
         if sittings.is_empty() || shop.stopping() {
             continue;
         }
-        let exam = match Exam::prepare(origin, shop, task, &id, proven)? {
+        let exam = match Exam::prepare(origin, shop, task, &id)? {
             Ok(exam) => exam,
             Err(why) => {
                 info!(issue = task.issue, why = why.words(), "not usable");
@@ -265,20 +264,20 @@ struct Exam {
     repo: Repo,
     base: String,
     commit: String,
-    /// Where the project has its tests.
+    /// Where the project has its tests and what says how they run. All of it comes from the change, never from a draft.
     places: Vec<String>,
     /// The test files that the change added or altered, with a space between them.
     tests: String,
+    /// Every test that passes with the change.
+    passed: BTreeSet<String>,
 }
 
 impl Exam {
-    /// `proven` if this was already shown.
     fn prepare<O: Source>(
         origin: &O,
         shop: &Shop<Past>,
         task: &Task,
         id: &ItemId,
-        proven: bool,
     ) -> Result<Result<Self, Unusable>, Failure> {
         let project = shop
             .projects
@@ -293,44 +292,60 @@ impl Exam {
         repo.end_at(&base, &shop.source.place(id.repo()))?;
         let mut tests = repo.touched(&base, &commit, &project.tests)?;
         tests.retain(|file| matches!(repo.find(&format!("{commit}:{file}")), Ok(Some(_))));
-        let exam = Self {
+        let mut exam = Self {
             id: id.clone(),
             repo,
             base,
             commit,
-            places: project.tests.clone(),
+            places: [&project.tests[..], &project.test_settings].concat(),
             tests: tests.join(" "),
+            passed: BTreeSet::new(),
         };
         let lists = project.install.iter().flat_map(|install| install.lists.clone());
         let lists: Vec<_> = lists.collect();
-        let unusable = if proven {
-            None
-        } else if exam.tests.is_empty() {
-            Some(Unusable::NoTests)
-        } else if !exam.repo.touched(&exam.base, &exam.commit, &lists)?.is_empty() {
-            Some(Unusable::NewDependency)
-        } else if !exam.passes(shop, &exam.commit)? {
-            Some(Unusable::BrokenAfter)
-        } else if exam.passes(shop, &exam.with_tests(&exam.base)?)? {
-            Some(Unusable::ProvesNothing)
-        } else {
-            None
+        if exam.tests.is_empty() {
+            return Ok(Err(Unusable::NoTests));
+        }
+        if !exam.repo.touched(&exam.base, &exam.commit, &lists)?.is_empty() {
+            return Ok(Err(Unusable::NewDependency));
+        }
+        let Some(passed) = exam.passed(shop, &exam.commit)? else {
+            return Ok(Err(Unusable::BrokenAfter));
         };
+        if passed.is_empty() {
+            return Err(wrong(id.repo(), "has a check that writes no JUnit report to $REPORT"));
+        }
+        exam.passed = passed;
+        if exam.grade(shop, &exam.base)?.is_ok() {
+            return Ok(Err(Unusable::ProvesNothing));
+        }
         // The whole change passes, so a draft that starts from here can too.
         shop.trust(id, &exam.base);
-        Ok(unusable.map_or(Ok(exam), Err))
+        Ok(Ok(exam))
     }
 
-    fn with_tests(&self, head: &str) -> Result<String, Trouble> {
-        self.repo.overlay(head, &self.base, &self.commit, &self.places)
+    /// The tests that pass here, or nothing if the check fails.
+    fn passed(&self, shop: &Shop<Past>, commit: &str) -> Result<Option<BTreeSet<String>>, Failure> {
+        let report = shop.check_with(&self.id, commit, &self.tests)?;
+        Ok(report.ok().map(|report| passed(&report)))
     }
 
-    fn passes(&self, shop: &Shop<Past>, commit: &str) -> Result<bool, Failure> {
-        match shop.check_with(&self.id, commit, &self.tests) {
-            Ok(()) => Ok(true),
-            Err(failure) if failure.fault == Fault::Draft(Draft::CheckFailed) => Ok(false),
-            Err(failure) => Err(failure),
-        }
+    /// A check that ends well proves little, because code under test can end it early. So every test that passes with
+    /// the real change has to have run and passed here too.
+    fn grade(&self, shop: &Shop<Past>, head: &str) -> Result<Result<(), Failure>, Failure> {
+        let head = self.repo.overlay(head, &self.commit, &self.places)?;
+        let report = shop.check_with(&self.id, &head, &self.tests)?;
+        Ok(report.and_then(|report| {
+            let passed = passed(&report);
+            let missing: Vec<_> = self.passed.difference(&passed).map(String::as_str).collect();
+            if missing.is_empty() {
+                return Ok(());
+            }
+            Err(Failure {
+                fault: Fault::Draft(Draft::CheckFailed),
+                detail: format!("These tests did not pass: {}", missing.join(", ")),
+            })
+        }))
     }
 
     fn sit(
@@ -350,12 +365,14 @@ impl Exam {
             ..Issue::default()
         };
         let session = shop.write(&self.id, &issue, agent, None, budget);
-        let graded = session.result.and_then(|change| {
-            let head = self.with_tests(&change.head)?;
-            shop.check_with(&self.id, &head, &self.tests)
-        });
+        let graded = session.result.and_then(|change| self.grade(shop, &change.head)?);
         (session.work, graded)
     }
+}
+
+fn passed(report: &str) -> BTreeSet<String> {
+    let tests = report::read(report).unwrap_or_default().into_iter();
+    tests.filter_map(|(name, passed)| passed.then_some(name)).collect()
 }
 
 /// The user's wish that the cheapest model with a good record goes first.

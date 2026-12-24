@@ -10,5 +10,6 @@ pub mod ledger;
 pub mod local;
 pub mod metrics;
 pub mod pi;
+pub mod report;
 pub mod sandbox;
 pub mod workshop;

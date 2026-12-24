@@ -344,10 +344,10 @@ impl Repo {
         .map(drop)
     }
 
-    /// `head`, but with each file in `places` that changed between two commits as it is in the later one.
-    pub fn overlay(&self, head: &str, before: &str, after: &str, places: &[String]) -> Result<String, Trouble> {
+    /// `head`, but with everything in `places` exactly as it is in another commit.
+    pub fn overlay(&self, head: &str, other: &str, places: &[String]) -> Result<String, Trouble> {
         let index = self.dir.join(format!("index-{}", Uuid::new_v4()));
-        let args = ["diff-tree", "-r", "-z", "--no-renames", before, after, "--"];
+        let args = ["diff-tree", "-r", "-z", "--no-renames", head, other, "--"];
         let changed = self.command(args.into_iter().chain(places.iter().map(String::as_str)));
         let changed = output(changed)?;
         // From `:mode mode name name status` and a path, to `mode name` and a path. A file that is gone has mode 0.

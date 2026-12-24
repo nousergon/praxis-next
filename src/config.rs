@@ -101,7 +101,8 @@ struct Repository {
     name: String,
     level: Option<Level>,
     /// One command. Its exit code is the answer. In `praxis compare`, `$TESTS` names the test files that matter, so it
-    /// can run those alone. Everywhere else that is empty.
+    /// can run those alone, and it has to write a `JUnit` report to `$REPORT`. Everywhere else the first is empty and
+    /// nobody reads the second.
     check: String,
     #[serde(default)]
     env: BTreeMap<String, String>,
@@ -116,6 +117,9 @@ struct Repository {
     /// Where its tests are: folders, files and patterns. Only `praxis compare` needs it.
     #[serde(default)]
     tests: Vec<String>,
+    /// What says how they run, if it isn't among them. A model may change it, but isn't graded with its own.
+    #[serde(default)]
+    test_settings: Vec<String>,
     install: Option<InstallSettings>,
     /// Lets the check start servers on this machine. What a draft runs can then reach every other one here too.
     #[serde(default)]
@@ -413,6 +417,7 @@ impl Config {
                     .collect(),
                 hold_command: repo.hold_command.clone(),
                 tests: repo.tests.clone(),
+                test_settings: repo.test_settings.clone(),
                 install: install.transpose()?,
                 local_servers: repo.local_servers,
                 tools: programs

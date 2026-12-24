@@ -66,6 +66,7 @@ impl Setup {
             hold: vec![".github".into(), "*.lock".into()],
             hold_command: vec![],
             tests: vec![],
+            test_settings: vec![],
             install: None,
             local_servers: false,
             tools: vec![],
@@ -481,6 +482,8 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
     let origin = setup.dir.path().join("origin");
     fs::create_dir(origin.join("tests")).unwrap();
     setup.publish("tests/a.sh", "test -f kept.txt");
+    fs::write(origin.join("runner.sh"), "").unwrap();
+    git(&origin, &["add", "."]);
     fs::write(origin.join("answer.txt"), "yes").unwrap();
     setup.publish("tests/b.sh", "grep yes answer.txt");
     let solved = git(&origin, &["rev-parse", "HEAD"]);
@@ -488,8 +491,13 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
     let untested = git(&origin, &["rev-parse", "HEAD"]);
 
     let project = setup.shop.projects.get_mut("o/r").unwrap();
-    project.check = "for test in ${TESTS:-tests/*}; do sh $test || exit 1; done".into();
+    // A runner that lets the project say how tests run, and the code under test end it early, as real ones do.
+    project.check = r#"for test in ${TESTS:-tests/*}; do . ./runner.sh; ! test -f quit || exit 0
+        sh $test && how= || how='<failure/>'; cases="$cases<testcase name='$test'>$how</testcase>"; done
+        printf '<testsuite>%s</testsuite>' "$cases" > "$REPORT"; ! test "$how""#
+        .into();
     project.tests = vec!["tests".into()];
+    project.test_settings = vec!["runner.sh".into()];
     let model = |act: &str| {
         let mut program = setup.shop.programs["fake"].clone();
         (program.env[0].1, program.model) = (act.to_owned(), act.to_owned());
@@ -498,6 +506,11 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
     let programs = HashMap::from([
         ("able".into(), model("echo yes > answer.txt")),
         ("cheat".into(), model("echo no > answer.txt; echo true > tests/b.sh")),
+        (
+            "rigs".into(),
+            model("echo no > answer.txt; echo 'sh() { true; }' > runner.sh"),
+        ),
+        ("quits".into(), model("echo no > answer.txt; touch quit")),
         (
             "peeks".into(),
             model(
@@ -524,7 +537,7 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
         stop: Arc::default(),
         sound: HashMap::new().into(),
     };
-    let agents = ["cheat", "down", "peeks", "able"].map(|name| Agent {
+    let agents = ["cheat", "rigs", "quits", "down", "peeks", "able"].map(|name| Agent {
         name: name.into(),
         family: "x".into(),
         daily_cost: None,
@@ -554,7 +567,16 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
         .iter()
         .map(|one| (one.agent.as_str(), one.solved, one.tried))
         .collect();
-    assert_eq!(standings, [("able", 2, 2), ("cheat", 0, 2), ("peeks", 0, 2)]);
+    assert_eq!(
+        standings,
+        [
+            ("able", 2, 2),
+            ("cheat", 0, 2),
+            ("peeks", 0, 2),
+            ("quits", 0, 2),
+            ("rigs", 0, 2)
+        ]
+    );
     let said = comparison.to_string();
     assert!(
         said.contains("o/r#1: the change has no tests") && said.contains("too few"),
