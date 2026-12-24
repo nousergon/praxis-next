@@ -30,6 +30,8 @@ pub enum Event {
     CaughtUp { head: String },
     /// GitHub merged the pull request.
     Merged { head: String, commit: String, by: MergedBy },
+    /// Two weeks after it landed: how many of the lines it added were still there, unchanged.
+    Aged { kept: u32, added: u32 },
     /// A step failed.
     Failed {
         fault: Fault,

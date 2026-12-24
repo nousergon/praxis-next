@@ -10,7 +10,8 @@ use std::{
 };
 
 use praxis::{
-    engine::{Change, Failure, Issue, Session, Trouble, Workshop},
+    compare::{self, Book, Comparison, Past, lines},
+    engine::{Agent, Change, Failure, Issue, Session, Trouble, Workshop},
     git::{Remote, Repo},
     workshop::{Install, Limits, Program, Project, Shop, Source},
 };
@@ -64,6 +65,7 @@ impl Setup {
             env: vec![],
             hold: vec![".github".into(), "*.lock".into()],
             hold_command: vec![],
+            tests: vec![],
             install: None,
             local_servers: false,
             tools: vec![],
@@ -471,4 +473,114 @@ fn a_check_that_reaches_a_server_on_this_machine_unasked() {
     assert!(refused.detail.contains("local_servers"), "{}", refused.detail);
     setup.shop.projects.get_mut("o/r").unwrap().local_servers = true;
     setup.shop.check(&setup.id, &head).unwrap();
+}
+
+#[test]
+fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
+    let mut setup = Setup::new("", "Done");
+    let origin = setup.dir.path().join("origin");
+    fs::create_dir(origin.join("tests")).unwrap();
+    setup.publish("tests/a.sh", "test -f kept.txt");
+    fs::write(origin.join("answer.txt"), "yes").unwrap();
+    setup.publish("tests/b.sh", "grep yes answer.txt");
+    let solved = git(&origin, &["rev-parse", "HEAD"]);
+    setup.publish("new.txt", "no tests\n");
+    let untested = git(&origin, &["rev-parse", "HEAD"]);
+
+    let project = setup.shop.projects.get_mut("o/r").unwrap();
+    project.check = "for test in tests/*; do sh $test || exit 1; done".into();
+    project.tests = vec!["tests".into()];
+    let model = |act: &str| {
+        let mut program = setup.shop.programs["fake"].clone();
+        (program.env[0].1, program.model) = (act.to_owned(), act.to_owned());
+        program
+    };
+    let programs = HashMap::from([
+        ("able".into(), model("echo yes > answer.txt")),
+        ("cheat".into(), model("echo no > answer.txt; echo true > tests/b.sh")),
+        (
+            "peeks".into(),
+            model(
+                "(git log --all -p; git cat-file --batch-all-objects --batch) > log; ! grep yes log || echo yes > answer.txt",
+            ),
+        ),
+        (
+            "down".into(),
+            Program {
+                command: vec!["/bin/cat".into()],
+                ..model("")
+            },
+        ),
+    ]);
+    let folder = setup.dir.path().join("compare");
+    fs::create_dir(&folder).unwrap();
+    let shop = Shop {
+        dir: folder.clone(),
+        source: Past(folder.clone()),
+        programs,
+        projects: setup.shop.projects.clone(),
+        tools: setup.shop.tools.clone(),
+        limits: setup.shop.limits,
+        stop: Arc::default(),
+        sound: HashMap::new().into(),
+    };
+    let agents = ["cheat", "down", "peeks", "able"].map(|name| Agent {
+        name: name.into(),
+        family: "x".into(),
+        daily_cost: None,
+        daily_tokens: None,
+    });
+    let task = |number, commit: &str| {
+        format!(
+            r#"{{"issue":"o/r#{number}","commit":"{}","title":"Answer","body":"Say yes."}}"#,
+            commit.trim()
+        )
+    };
+    let tasks = lines(&[task(1, &untested), task(2, &solved)].join("\n")).unwrap();
+    let run = || {
+        let mut book = Book::open(&folder).unwrap();
+        compare::run(&setup.shop.source, &shop, &agents, &tasks, 2, &mut book).unwrap();
+        book.records
+    };
+    let records = run();
+    let comparison = Comparison::of(&records);
+    let standings: Vec<_> = comparison
+        .models
+        .iter()
+        .map(|one| (one.agent.as_str(), one.solved, one.tried))
+        .collect();
+    assert_eq!(standings, [("able", 2, 2), ("cheat", 0, 2), ("peeks", 0, 2)]);
+    let said = comparison.to_string();
+    assert!(
+        said.contains("o/r#1: the change has no tests") && said.contains("too few"),
+        "{said}"
+    );
+    // What was paid for once is not done again, except for whoever could not work.
+    let again = run().len() - records.len();
+    assert!(again <= 1, "{again} more");
+}
+
+#[test]
+fn a_change_that_was_undone_or_moved_is_counted_wrongly() {
+    let setup = Setup::new("", "Done");
+    let origin = setup.dir.path().join("origin");
+    setup.publish("new.txt", "a\nb\nc\nd\ne\nf\n");
+    let landed = git(&origin, &["rev-parse", "HEAD"]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
+    git(&origin, &["mv", "new.txt", "moved.txt"]);
+    setup.publish("moved.txt", "a\nb\nc\nd\ne\nchanged\n");
+    let kept = |then| setup.shop.kept(&setup.id, landed.trim(), then).unwrap();
+    assert_eq!(kept(now + 100), (5, 6), "it moved, and one line changed");
+
+    fs::remove_file(origin.join("moved.txt")).unwrap();
+    git(&origin, &["add", "."]);
+    let undo = Command::new("git")
+        .args(["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "undo"])
+        .current_dir(&origin)
+        .env("GIT_COMMITTER_DATE", format!("@{} +0000", now + 1000))
+        .status();
+    assert!(undo.unwrap().success());
+    assert_eq!(kept(now + 100), (5, 6), "what came later does not count");
+    assert_eq!(kept(now + 2000), (0, 6));
 }

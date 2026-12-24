@@ -9,7 +9,7 @@ use std::{
         Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use praxis_core::{
@@ -30,7 +30,12 @@ const CATCH_UPS: u32 = 10;
 /// How long an agent that failed us rests at first, and how often an unmerged pull request is looked at.
 const REST: Duration = Duration::from_secs(60);
 
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long after a change landed it is looked at again.
+const AGED: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 /// Something that went wrong, and what to say about it.
 #[derive(Debug, Clone)]
@@ -142,6 +147,8 @@ pub trait Workshop: Sync {
     fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str, budget: Option<u64>) -> Session<Verdict>;
     /// The same change with the newest code merged into it.
     fn catch_up(&self, id: &ItemId, head: &str) -> Result<String, Failure>;
+    /// How many lines a landed change added, and how many were still there at `then`, in seconds since 1970.
+    fn kept(&self, id: &ItemId, commit: &str, then: u64) -> Result<(u32, u32), Trouble>;
     /// The files in a change that only a person may merge.
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure>;
 }
@@ -268,10 +275,15 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 .collect();
             let mut result = Ok(());
             let mut looked: Option<Instant> = None;
+            let mut looked_back: Option<Instant> = None;
             while !stop.load(Ordering::Relaxed) {
                 if looked.is_none_or(|at| at.elapsed() >= REST) {
                     looked = Some(Instant::now());
                     result = self.admit();
+                }
+                if result.is_ok() && looked_back.is_none_or(|at| at.elapsed() >= HOUR) {
+                    looked_back = Some(Instant::now());
+                    result = self.look_back(SystemTime::now());
                 }
                 // A worker only ends early if the ledger failed or it panicked. Then nothing may go on.
                 if result.is_err() || workers.iter().any(std::thread::ScopedJoinHandle::is_finished) {
@@ -337,6 +349,24 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         }
         // Only now, because a Praxis that can't see its issues is as good as dead.
         self.ledger().alive()
+    }
+
+    /// Looks again at what landed two weeks ago. A weak test lets much land, and little of that stays.
+    pub fn look_back(&self, now: SystemTime) -> Result<(), ledger::Error> {
+        let age = u64::try_from(AGED.as_millis()).unwrap_or(u64::MAX);
+        let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let until = u64::try_from(now).unwrap_or(u64::MAX).saturating_sub(age);
+        let landed = self.ledger().unaged(until)?;
+        for (id, commit, at) in landed {
+            if !self.settings.repos.iter().any(|repo| repo == id.repo()) {
+                continue;
+            }
+            match self.workshop.kept(&id, &commit, (at + age) / 1000) {
+                Ok((kept, added)) => drop(self.record(&id, &Event::Aged { kept, added })?),
+                Err(trouble) => warn!(item = %id, fault = ?trouble.what, "can't look at it again"),
+            }
+        }
+        Ok(())
     }
 
     /// Does the next thing for one item, and records it.

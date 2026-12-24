@@ -10,6 +10,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use praxis::{
     alert::Alerts,
+    compare::{self, Book, Comparison, Past, Task, lines},
     config::Config,
     engine::{Engine, Hub, Next},
     git::{branch, free_number},
@@ -65,6 +66,22 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Find out which model is best at your code, on issues that were solved before. GitHub sees nothing of it.
+    /// What it costs is counted apart from `praxis run`, against the same daily limits
+    Compare {
+        /// What to try. Each line is JSON with the `issue`, the `commit` that solved it, its `title` and `body`.
+        /// Without it, only the results so far are shown
+        tasks: Option<PathBuf>,
+        /// Agents from the settings, instead of all that write
+        #[arg(long, value_delimiter = ',')]
+        agents: Vec<String>,
+        /// How often each agent gets each task
+        #[arg(long, default_value_t = 1)]
+        times: usize,
+        /// Everything, for another program to read
+        #[arg(long)]
+        json: bool,
+    },
     /// Prove that no item was lost, and count the items in each stage
     Verify,
 }
@@ -90,6 +107,25 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
                 println!("{}", serde_json::to_string(&metrics)?);
             } else {
                 print!("{metrics}");
+            }
+        }
+        Command::Compare {
+            tasks,
+            agents,
+            times,
+            json,
+        } => {
+            let folder = config.folder.join("compare");
+            fs::create_dir_all(&folder)?;
+            let mut book = Book::open(&folder)?;
+            if let Some(tasks) = tasks {
+                compare(&config, &folder, tasks, agents, *times, &mut book)?;
+            }
+            let comparison = Comparison::of(&book.records);
+            if *json {
+                println!("{}", serde_json::to_string(&comparison)?);
+            } else {
+                print!("{comparison}");
             }
         }
         Command::Verify => {
@@ -218,12 +254,7 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
     if config.works_on().next().is_none() {
         return Err("level = \"observe\" changes nothing. Use `praxis scan`, or set another level".into());
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM] {
-        // The first one lets every step end cleanly. The second ends Praxis at once, which is safe too.
-        signal_hook::flag::register_conditional_shutdown(signal, 1, Arc::clone(&stop))?;
-        signal_hook::flag::register(signal, Arc::clone(&stop))?;
-    }
+    let stop = stopped_by_signals()?;
     let github = &config.github(variable)?;
     for repo in config.lands() {
         let problems = github
@@ -246,6 +277,34 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
     engine.run(&stop)?;
     info!("stopped");
     Ok(())
+}
+
+fn stopped_by_signals() -> io::Result<Arc<AtomicBool>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        // The first one lets every step end cleanly. The second ends Praxis at once, which is safe too.
+        signal_hook::flag::register_conditional_shutdown(signal, 1, Arc::clone(&stop))?;
+        signal_hook::flag::register(signal, Arc::clone(&stop))?;
+    }
+    Ok(stop)
+}
+
+fn compare(
+    config: &Config,
+    folder: &Path,
+    tasks: &Path,
+    agents: &[String],
+    times: usize,
+    book: &mut Book,
+) -> Result<(), Box<dyn Error>> {
+    let text = fs::read_to_string(tasks).map_err(|error| format!("{} can't be read: {error}", tasks.display()))?;
+    let tasks: Vec<Task> = lines(&text).map_err(|error| format!("{}: {error}", tasks.display()))?;
+    let folder = folder.canonicalize()?;
+    let mut shop = config.shop(Past(folder.clone()), stopped_by_signals()?, variable)?;
+    shop.dir = folder;
+    let agents = config.writers(agents)?;
+    let github = &config.github(variable)?;
+    compare::run(&github, &shop, &agents, &tasks, times, book).map_err(|failure| failure.detail.into())
 }
 
 fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Error>> {

@@ -293,6 +293,7 @@ impl Item {
                 asked: item.asked || (*done && *action == Action::Merge),
                 ..item.clone()
             }),
+            (Stage::Landed, Event::Aged { .. }) => Ok(item.clone()),
             // Work is recorded even if the item moved on, because it was still paid for.
             (_, Event::Worked(_)) => Ok(item.clone()),
 

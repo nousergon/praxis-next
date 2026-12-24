@@ -9,7 +9,10 @@ use std::{
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -69,6 +72,8 @@ pub struct Project {
     pub hold: Vec<String>,
     /// A program that looks at a change, and holds it for a person by failing. What it prints says why.
     pub hold_command: Vec<String>,
+    /// Where its tests are, for comparing models.
+    pub tests: Vec<String>,
     pub install: Option<Install>,
     /// Whether the check may start servers on this machine, which lets it reach every other one here too.
     pub local_servers: bool,
@@ -241,6 +246,10 @@ impl<S: Source> Workshop for Shop<S> {
         })
     }
 
+    fn kept(&self, id: &ItemId, commit: &str, then: u64) -> Result<(u32, u32), Trouble> {
+        self.update(id)?.0.kept(commit, then)
+    }
+
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure> {
         let (repo, default) = self.update(id)?;
         let project = self.project(id)?;
@@ -270,6 +279,11 @@ impl<S: Source> Workshop for Shop<S> {
 }
 
 impl<S: Source> Shop<S> {
+    /// Whether Praxis was asked to stop.
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
     fn repo(&self, id: &ItemId) -> Result<Repo, Trouble> {
         Repo::open(&self.dir, id.repo())
     }

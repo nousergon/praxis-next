@@ -111,6 +111,9 @@ struct Repository {
     /// repository's name. It is no shell line, where a failure can go unseen.
     #[serde(default)]
     hold_command: Vec<String>,
+    /// Where its tests are: folders, files and patterns. Only `praxis compare` needs it.
+    #[serde(default)]
+    tests: Vec<String>,
     install: Option<InstallSettings>,
     /// Lets the check start servers on this machine. What a draft runs can then reach every other one here too.
     #[serde(default)]
@@ -301,30 +304,36 @@ impl Config {
         id.map_err(|_| wrong(format!("{:?} is not owner/name", repo.name)))
     }
 
-    pub fn settings(&self) -> Result<Settings, Error> {
-        let agents = |names: &[String]| {
-            let agent = |name: &String| {
-                let settings = self.agent(name)?;
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "a negative limit is zero"
-                )]
-                let daily_cost = settings.daily_usd.map(|usd| (usd * 1e6) as u64);
-                Ok(Agent {
-                    name: name.clone(),
-                    family: settings.family.clone(),
-                    daily_cost,
-                    daily_tokens: settings.daily_tokens,
-                })
-            };
-            names.iter().map(agent).collect::<Result<Vec<_>, Error>>()
+    /// These agents, or all that write if none is named.
+    pub fn writers(&self, names: &[String]) -> Result<Vec<Agent>, Error> {
+        self.with_limits(if names.is_empty() { &self.roles.write } else { names })
+    }
+
+    fn with_limits(&self, names: &[String]) -> Result<Vec<Agent>, Error> {
+        let agent = |name: &String| {
+            let settings = self.agent(name)?;
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a negative limit is zero"
+            )]
+            let daily_cost = settings.daily_usd.map(|usd| (usd * 1e6) as u64);
+            Ok(Agent {
+                name: name.clone(),
+                family: settings.family.clone(),
+                daily_cost,
+                daily_tokens: settings.daily_tokens,
+            })
         };
+        names.iter().map(agent).collect()
+    }
+
+    pub fn settings(&self) -> Result<Settings, Error> {
         Ok(Settings {
             priority_labels: self.priority_labels.clone(),
             repos: self.works_on().map(str::to_lowercase).collect(),
-            writers: agents(&self.roles.write)?,
-            reviewers: agents(&self.roles.review)?,
+            writers: self.writers(&[])?,
+            reviewers: self.with_limits(&self.roles.review)?,
             review_by: self.roles.review_by,
             unreviewed_labels: self.roles.unreviewed_labels.clone(),
             attempts: self.limits.attempts,
@@ -368,6 +377,7 @@ impl Config {
                     .chain(repo.hold.clone())
                     .collect(),
                 hold_command: repo.hold_command.clone(),
+                tests: repo.tests.clone(),
                 install: install.transpose()?,
                 local_servers: repo.local_servers,
                 tools: programs

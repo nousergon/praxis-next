@@ -38,6 +38,7 @@ You get a branch that passed your check, with the review printed above it, or th
 | `praxis run`    | Work on labelled issues until stopped                                           |
 | `praxis status` | Say whether it is running and what it is doing. It fails if it is stuck, so a monitor can use it |
 | `praxis metrics` | Show what was done, how well and at what cost. `--json` is for other programs |
+| `praxis compare` | Let your models solve tasks you solved before, and grade them with your own tests |
 | `praxis verify` | Prove that no item was lost, and count the items in each stage                  |
 
 To work on Praxis itself, `make check` runs what CI runs and `make fix` repairs format and simple findings.
