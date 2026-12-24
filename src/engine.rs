@@ -21,6 +21,7 @@ use tracing::{field::debug, info, warn};
 
 use crate::{
     alert::Alerts,
+    compare::Choice,
     ledger::{self, Ledger, Waiting},
 };
 
@@ -178,6 +179,8 @@ pub struct Settings {
     pub priority_labels: Vec<String>,
     /// Tried in order.
     pub writers: Vec<Agent>,
+    /// Puts them in another order for each issue.
+    pub choice: Option<Choice>,
     pub reviewers: Vec<Agent>,
     pub review_by: ReviewBy,
     pub unreviewed_labels: Vec<String>,
@@ -592,6 +595,11 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let mut writers: Vec<_> = self.settings.writers.iter().filter(usable).collect();
         if writers.is_empty() {
             return self.stop(id, item, StopReason::NoAgent);
+        }
+        if let Some(choice) = &self.settings.choice
+            && let Err(error) = choice.sort(&mut writers, &issue.labels)
+        {
+            warn!(%error, "the results of praxis compare can't be read");
         }
         let turn = item.failed_drafts as usize % writers.len();
         writers.rotate_left(turn);

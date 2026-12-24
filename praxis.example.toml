@@ -44,7 +44,11 @@ price = { input = 0.3, output = 1.2, cached = 0.03 }
 # of a session. For a limit that nothing passes, give the router's key a budget too.
 daily_usd = 5.0
 
-# Tried in this order. A review comes from another family of models, unless review_by is "any" or "off".
+# Those that write are tried in this order. A review comes from another family of models, unless review_by is "any" or "off".
 [roles]
 write = ["deepseek", "codex"]
 review = ["codex", "deepseek"]
+# Once `praxis compare` has graded every writer on at least ten of the same tasks, the cheapest one that solves at least
+# half of them goes first. `kinds` are labels that tell easy issues from hard ones, and each kind has its own best.
+best_first = true
+kinds = ["easy", "hard"]

@@ -1,7 +1,7 @@
 //! Real git, the real sandbox and the real agent protocol, with an agent that does as it is told.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -543,7 +543,12 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
         book.records
     };
     let records = run();
-    let comparison = Comparison::of(&records);
+    let models: BTreeMap<_, _> = shop
+        .programs
+        .iter()
+        .map(|(name, one)| (name.clone(), one.model.clone()))
+        .collect();
+    let comparison = Comparison::of(&records, &models);
     let standings: Vec<_> = comparison
         .models
         .iter()

@@ -355,6 +355,57 @@ impl Exam {
     }
 }
 
+/// The user's wish that the cheapest model with a good record goes first.
+#[derive(Debug, Clone)]
+pub struct Choice {
+    folder: PathBuf,
+    /// Labels that tell one kind of issue from another. An issue is of the first kind it has.
+    kinds: Vec<String>,
+    /// Each agent and the model it has now. What another model did says nothing about it.
+    models: BTreeMap<String, String>,
+}
+
+impl Choice {
+    pub fn new(folder: PathBuf, kinds: Vec<String>, models: BTreeMap<String, String>) -> Self {
+        Self { folder, kinds, models }
+    }
+
+    /// Sorts agents for an issue with these labels. First those that solved at least half of what they were given,
+    /// by what a solved task cost them. Then those with too short a record, as the user wrote them. Then the rest.
+    pub fn sort(&self, agents: &mut [&Agent], labels: &[String]) -> io::Result<()> {
+        let kind = |labels: &[String]| self.kinds.iter().find(|kind| labels.contains(kind)).cloned();
+        let wanted = kind(labels);
+        let records: Vec<_> = Book::open(&self.folder)?
+            .records
+            .into_iter()
+            .filter(|record| kind(&record.labels) == wanted)
+            .collect();
+        let comparison = Comparison::of(&records, &self.models);
+        if comparison.tasks < ENOUGH {
+            return Ok(());
+        }
+        let place = |agent: &Agent| {
+            let one = comparison.models.iter().find(|one| one.agent == agent.name);
+            one.map_or((1, false, 0), |one| {
+                let bad = one.solved * 2 < one.tried;
+                (
+                    if bad { 2 } else { 0 },
+                    one.unknown_cost > 0,
+                    one.cost / u64::from(one.solved.max(1)),
+                )
+            })
+        };
+        agents.sort_by_key(|agent| place(agent));
+        info!(
+            kind = wanted,
+            tasks = comparison.tasks,
+            first = agents.first().map(|agent| &agent.name),
+            "chose by record"
+        );
+        Ok(())
+    }
+}
+
 /// Every number that compares models, computed from the record and nothing else.
 #[derive(Debug, Serialize)]
 pub struct Comparison<'a> {
@@ -380,7 +431,8 @@ pub struct Standing {
 }
 
 impl<'a> Comparison<'a> {
-    pub fn of(records: &'a [Record]) -> Self {
+    /// `models` has each agent that counts, and the model it has now.
+    pub fn of(records: &'a [Record], models: &BTreeMap<String, String>) -> Self {
         let mut graded: BTreeMap<(&str, &str), BTreeSet<(&str, &str)>> = BTreeMap::new();
         let tries = || {
             records.iter().filter_map(|record| match &record.outcome {
@@ -388,7 +440,7 @@ impl<'a> Comparison<'a> {
                     work,
                     solved: Some(solved),
                     ..
-                } => Some((
+                } if models.get(&work.agent.name) == Some(&work.agent.model) => Some((
                     (work.agent.name.as_str(), work.agent.model.as_str()),
                     (record.issue.as_str(), record.commit.as_str()),
                     work,
@@ -403,9 +455,9 @@ impl<'a> Comparison<'a> {
         let mut sets = graded.values().cloned();
         let first = sets.next().unwrap_or_default();
         let shared = sets.fold(first, |all, next| &all & &next);
-        let mut models: BTreeMap<_, Standing> = BTreeMap::new();
+        let mut standings: BTreeMap<_, Standing> = BTreeMap::new();
         for (who, task, work, solved) in tries() {
-            let standing = models.entry(who).or_insert_with(|| Standing {
+            let standing = standings.entry(who).or_insert_with(|| Standing {
                 agent: who.0.to_owned(),
                 model: who.1.to_owned(),
                 ..Standing::default()
@@ -418,7 +470,7 @@ impl<'a> Comparison<'a> {
                 standing.unknown_cost += u32::from(work.cost.is_none());
             }
         }
-        let mut models: Vec<_> = models.into_values().collect();
+        let mut models: Vec<_> = standings.into_values().collect();
         models.sort_by(|a, b| {
             let share = |x: &Standing, y: &Standing| u64::from(x.solved) * u64::from(y.tried);
             let cost = |x: &Standing, y: &Standing| (x.unknown_cost > 0, x.cost * u64::from(y.tried));
@@ -485,4 +537,79 @@ fn wrong(what: &str, why: &str) -> Failure {
 
 fn unwritten(error: io::Error) -> Failure {
     wrong("the record of comparisons", &format!("can't be written: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use praxis_core::{Role, Seconds};
+
+    use super::*;
+
+    /// One agent's results on ten tasks of a kind, `solved` of them good, each at this cost.
+    fn results(agent: &str, model: &str, kind: &str, solved: usize, cost: Option<u64>) -> Vec<Record> {
+        let record = |n| Record {
+            at: 0,
+            issue: format!("o/r#{n}"),
+            commit: "c".into(),
+            labels: vec![kind.into()],
+            outcome: Outcome::Tried {
+                work: Work {
+                    role: Role::Writer,
+                    agent: praxis_core::Agent {
+                        name: agent.into(),
+                        program: "p".into(),
+                        model: model.into(),
+                        family: "f".into(),
+                    },
+                    instructions: String::new(),
+                    took: Seconds(1),
+                    tokens: None,
+                    cost,
+                    findings: None,
+                },
+                solved: Some(n < solved),
+                fault: None,
+            },
+        };
+        (0..ENOUGH).map(record).collect()
+    }
+
+    #[test]
+    fn a_model_is_chosen_for_its_price_alone_or_without_a_record() {
+        let agents = ["dear", "bad", "new", "cheap", "unpriced"].map(|name| Agent {
+            name: name.into(),
+            family: "f".into(),
+            daily_cost: None,
+            daily_tokens: None,
+        });
+        let models = agents.iter().map(|agent| (agent.name.clone(), "now".into())).collect();
+        let first = |records: &[Record], label: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let lines = records
+                .iter()
+                .map(|record| serde_json::to_string(record).unwrap() + "\n");
+            fs::write(dir.path().join("compare.jsonl"), lines.collect::<String>()).unwrap();
+            let choice = Choice::new(
+                dir.path().into(),
+                vec!["easy".into(), "hard".into()],
+                BTreeMap::clone(&models),
+            );
+            let mut order: Vec<_> = agents.iter().collect();
+            choice.sort(&mut order, &["bug".into(), label.into()]).unwrap();
+            order.iter().map(|agent| agent.name.clone()).collect::<Vec<_>>()
+        };
+        let mut all = [
+            results("dear", "now", "hard", 10, Some(10)),
+            results("cheap", "now", "hard", 5, Some(4)),
+            results("bad", "now", "hard", 4, Some(1)),
+            results("unpriced", "now", "hard", 10, None),
+            // Another model had this agent's name then.
+            results("new", "before", "hard", 10, Some(1)),
+        ]
+        .concat();
+        assert_eq!(first(&all, "hard"), ["cheap", "dear", "unpriced", "new", "bad"]);
+        assert_eq!(first(&all, "easy")[0], "dear", "nothing is known about easy ones");
+        all.retain(|record| record.issue != "o/r#0");
+        assert_eq!(first(&all, "hard")[0], "dear", "nine tasks are too few");
+    }
 }

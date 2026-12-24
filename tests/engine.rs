@@ -271,6 +271,7 @@ fn settings() -> Settings {
         repos: vec!["acme/app".into()],
         priority_labels: vec!["P0".into(), "P1".into()],
         writers: agents[..2].to_vec(),
+        choice: None,
         reviewers: agents,
         review_by: ReviewBy::OtherFamily,
         unreviewed_labels: vec!["small".into()],

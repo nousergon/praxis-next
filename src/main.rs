@@ -115,13 +115,14 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
             times,
             json,
         } => {
-            let folder = config.folder.join("compare");
+            let folder = config.comparisons();
             fs::create_dir_all(&folder)?;
             let mut book = Book::open(&folder)?;
             if let Some(tasks) = tasks {
                 compare(&config, &folder, tasks, agents, *times, &mut book)?;
             }
-            let comparison = Comparison::of(&book.records);
+            let models = config.models();
+            let comparison = Comparison::of(&book.records, &models);
             if *json {
                 println!("{}", serde_json::to_string(&comparison)?);
             } else {

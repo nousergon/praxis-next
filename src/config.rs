@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::{
     alert::Alerts,
+    compare::Choice,
     engine::{Agent, ReviewBy, Settings},
     github::{self, App, Github, SignIn},
     installed,
@@ -167,6 +168,12 @@ struct AgentSettings {
 #[serde(deny_unknown_fields)]
 struct Roles {
     write: Vec<String>,
+    /// Lets the results of `praxis compare` decide who writes: the cheapest that solves at least half goes first.
+    #[serde(default)]
+    best_first: bool,
+    /// Labels that tell kinds of issues apart, such as easy from hard. Each kind then has its own best.
+    #[serde(default)]
+    kinds: Vec<String>,
     #[serde(default)]
     review: Vec<String>,
     #[serde(default = "other_family")]
@@ -203,6 +210,18 @@ struct SandboxSettings {
     /// Folders with the tools that agents and checks may read and run.
     #[serde(default)]
     tools: Vec<PathBuf>,
+}
+
+impl AgentSettings {
+    fn runs<'a>(&'a self, name: &'a str) -> &'a str {
+        let other = if self.model.is_some() { "pi" } else { name };
+        self.runs.as_deref().unwrap_or(other)
+    }
+
+    fn model(&self, name: &str) -> String {
+        let model = self.model.clone();
+        model.unwrap_or_else(|| format!("{}'s default", self.runs(name)))
+    }
 }
 
 impl Config {
@@ -304,6 +323,17 @@ impl Config {
         id.map_err(|_| wrong(format!("{:?} is not owner/name", repo.name)))
     }
 
+    /// Where the results of `praxis compare` are.
+    pub fn comparisons(&self) -> PathBuf {
+        self.folder.join("compare")
+    }
+
+    /// Each agent and its model, as the record of its work names it.
+    pub fn models(&self) -> BTreeMap<String, String> {
+        let model = |(name, agent): (&String, &AgentSettings)| (name.clone(), agent.model(name));
+        self.agents.iter().map(model).collect()
+    }
+
     /// These agents, or all that write if none is named.
     pub fn writers(&self, names: &[String]) -> Result<Vec<Agent>, Error> {
         self.with_limits(if names.is_empty() { &self.roles.write } else { names })
@@ -334,6 +364,10 @@ impl Config {
             repos: self.works_on().map(str::to_lowercase).collect(),
             writers: self.writers(&[])?,
             reviewers: self.with_limits(&self.roles.review)?,
+            choice: self
+                .roles
+                .best_first
+                .then(|| Choice::new(self.comparisons(), self.roles.kinds.clone(), self.models())),
             review_by: self.roles.review_by,
             unreviewed_labels: self.roles.unreviewed_labels.clone(),
             attempts: self.limits.attempts,
@@ -413,13 +447,10 @@ impl Config {
 
     fn program(&self, name: &str, variable: &impl Fn(&str) -> Option<String>) -> Result<Program, Error> {
         let agent = self.agent(name)?;
-        let runs = agent
-            .runs
-            .as_deref()
-            .unwrap_or(if agent.model.is_some() { "pi" } else { name });
+        let runs = agent.runs(name);
         let mut program = Program {
             command: vec![],
-            model: agent.model.clone().unwrap_or_else(|| format!("{runs}'s default")),
+            model: agent.model(name),
             family: agent.family.clone(),
             write_mode: None,
             review_mode: None,
