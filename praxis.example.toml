@@ -6,12 +6,19 @@ name = "Owner/Name"
 check = "make check"
 # Only a person may merge a change to these.
 hold = ["migrations"]
+# Set it if the check starts servers, as many tests do. Whatever a draft runs can then also reach every other server on
+# this machine, such as a database, so don't where that matters.
+local_servers = false
 
 # Only if the check needs packages. Nothing else that runs for a project has a network.
 [repo.install]
 command = "npm ci"
 lists = ["package.json", "package-lock.json"]
 hosts = ["registry.npmjs.org"]
+
+# Only if the check needs a program that Praxis can't see in its command, such as one that `make` starts.
+[sandbox]
+tools = ["/home/me/.cargo", "/home/me/.rustup"]
 
 # Only for agents with a `model`. Any address that speaks the OpenAI-compatible interface.
 [router]

@@ -22,7 +22,7 @@ use crate::{
     engine::{Change, Failure, Issue, Session, Trouble, Workshop},
     git::{Extra, Remote, Repo},
     pi,
-    sandbox::{Host, Sandbox},
+    sandbox::{Host, Net, Sandbox},
 };
 
 /// A review prompt holds the change itself up to this size. A larger one goes in a file.
@@ -70,6 +70,10 @@ pub struct Project {
     /// A program that looks at a change, and holds it for a person by failing. What it prints says why.
     pub hold_command: Vec<String>,
     pub install: Option<Install>,
+    /// Whether the check may start servers on this machine, which lets it reach every other one here too.
+    pub local_servers: bool,
+    /// Where the programs that these commands name are installed.
+    pub tools: Vec<PathBuf>,
 }
 
 /// How a project gets what it depends on, before anything runs without a network.
@@ -241,8 +245,8 @@ impl<S: Source> Workshop for Shop<S> {
                 code: &room.code,
                 may_write: false,
                 home: &room.home,
-                tools: &self.tools,
-                hosts: &[],
+                tools: &self.tools(id),
+                net: Net::Nothing,
                 env: &[("REPO".into(), id.repo().into()), ("HEAD".into(), head.into())],
             };
             let mut command = Command::new(program);
@@ -325,8 +329,8 @@ impl<S: Source> Shop<S> {
             code: &room.code,
             may_write: true,
             home: &kept,
-            tools: &self.tools,
-            hosts: &install.hosts,
+            tools: &self.tools(id),
+            net: Net::Hosts(&install.hosts),
             env: &project.env,
         };
         self.confine(shell(&install.command), &sandbox)?
@@ -347,7 +351,12 @@ impl<S: Source> Shop<S> {
     /// What everything that runs for a project may read and run.
     fn tools(&self, id: &ItemId) -> Vec<PathBuf> {
         let kept = Some(self.kept(id)).filter(|kept| kept.exists());
-        self.tools.iter().cloned().chain(kept).collect()
+        let named = self
+            .projects
+            .get(id.repo())
+            .into_iter()
+            .flat_map(|project| &project.tools);
+        self.tools.iter().chain(named).cloned().chain(kept).collect()
     }
 
     /// Runs the project's check on a commit. The inner error is what a failed check printed last.
@@ -360,7 +369,11 @@ impl<S: Source> Shop<S> {
             may_write: true,
             home: &room.home,
             tools: &self.tools(id),
-            hosts: &[],
+            net: if project.local_servers {
+                Net::Machine
+            } else {
+                Net::Nothing
+            },
             env: &project.env,
         };
         Ok(self.confine(shell(&project.check), &sandbox)?)
@@ -413,6 +426,16 @@ impl<S: Source> Shop<S> {
         if output.timed_out {
             let _ = write!(last, "\nIt took more than {} s.", self.limits.check.as_secs());
         }
+        if ["EPERM", "EACCES", "not permitted", "ermission denied"]
+            .iter()
+            .any(|sign| output.text.contains(sign))
+        {
+            last.push_str("\nThe sandbox may have refused something. If the check starts a server on this machine, see `local_servers` in praxis.example.toml.");
+        }
+        // How a shell says that it found no such program, or could not run it.
+        if matches!(output.status.code(), Some(126 | 127)) {
+            last.push_str("\nIf a program is installed but not found here, name its folder in `tools` under [sandbox] in the settings.");
+        }
         Ok(Err(last))
     }
 
@@ -447,7 +470,7 @@ impl<S: Source> Shop<S> {
             may_write: writes,
             home: &room.home,
             tools: &tools,
-            hosts: &program.hosts,
+            net: Net::Hosts(&program.hosts),
             env: &program.env,
         };
         let digest = Sha256::digest(&prompt);

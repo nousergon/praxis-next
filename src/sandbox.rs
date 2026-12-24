@@ -10,7 +10,7 @@ use std::{
 use praxis_core::Ours;
 use procage::{
     AsyncChild, Cage, CageOptions,
-    policy::{Access, Allowlist, FsRule, FsTarget, HardDenyClass, Network, presets},
+    policy::{Access, Allowlist, FsRule, FsTarget, HardDenyClass, Network, Ports, presets},
     proxy::Flow,
 };
 
@@ -32,6 +32,15 @@ pub struct Host {
     pub port: u16,
 }
 
+/// What one run may reach.
+#[derive(Debug, Clone, Copy)]
+pub enum Net<'a> {
+    Nothing,
+    Hosts(&'a [Host]),
+    /// Servers on this machine: those it starts itself, but also every other one.
+    Machine,
+}
+
 /// What one run may touch. Everything else is refused.
 #[derive(Debug, Clone)]
 pub struct Sandbox<'a> {
@@ -42,7 +51,7 @@ pub struct Sandbox<'a> {
     pub home: &'a Path,
     /// Tools it may read and run.
     pub tools: &'a [PathBuf],
-    pub hosts: &'a [Host],
+    pub net: Net<'a>,
     pub env: &'a [(String, String)],
 }
 
@@ -114,14 +123,18 @@ impl Sandbox<'_> {
         // that inside a folder that may be written, and we don't need it: nothing in there is ever trusted.
         policy.waive.insert(HardDenyClass::TrustHandoff);
         let mut options = CageOptions::default().with_output_limit(OUTPUT);
-        if !self.hosts.is_empty() {
-            policy.net = Network::Proxy(Allowlist::new([""; 0]).map_err(refused)?);
-            let hosts = self.hosts.to_vec();
-            options = options.with_local_decisions().with_proxy_decider(move |flow: &Flow| {
-                hosts
-                    .iter()
-                    .any(|host| host.name == flow.host && host.port == flow.port)
-            });
+        match self.net {
+            Net::Nothing | Net::Hosts([]) => {}
+            Net::Machine => policy.net = Network::Loopback(Ports::Any),
+            Net::Hosts(hosts) => {
+                policy.net = Network::Proxy(Allowlist::new([""; 0]).map_err(refused)?);
+                let hosts = hosts.to_vec();
+                options = options.with_local_decisions().with_proxy_decider(move |flow: &Flow| {
+                    hosts
+                        .iter()
+                        .any(|host| host.name == flow.host && host.port == flow.port)
+                });
+            }
         }
         Cage::with_options(&policy, &options).map_err(refused)
     }
