@@ -219,6 +219,13 @@ impl Config {
             if repo.name.split('/').filter(|part| !part.is_empty()).count() != 2 {
                 return Err(wrong(format!("the repository {:?} is not owner/name", repo.name)));
             }
+            let same = |other: &&Repository| other.name.eq_ignore_ascii_case(&repo.name);
+            if config.repo.iter().filter(same).count() > 1 {
+                return Err(wrong(format!(
+                    "the repository {} has more than one [[repo]]",
+                    repo.name
+                )));
+            }
         }
         Ok(config)
     }
