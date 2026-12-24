@@ -2,10 +2,11 @@
 members = ["crates/shipru-core"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
+repository = "https://github.com/nousergon/shipru"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -21,6 +22,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+repository.workspace = true
+description = "Runs any coding agent on your GitHub issues"
 
 [dependencies]
 agent-client-protocol = "5.10"
@@ -50,3 +53,11 @@ tiny_http = "0.12.0"
 
 [lints]
 workspace = true
+
+# dist builds only what may be published to crates.io, unless told so.
+[package.metadata.dist]
+dist = true
+
+[profile.dist]
+inherits = "release"
+strip = true
