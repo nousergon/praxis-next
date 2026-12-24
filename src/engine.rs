@@ -12,11 +12,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use praxis_core::{
+use serde::Deserialize;
+use shipru_core::{
     Action, Cancelled, Draft, Event, Fault, Item, ItemId, MergedBy, Ours, Review, Stage, StopReason, Unreviewed,
     Verdict, Work,
 };
-use serde::Deserialize;
 use tracing::{field::debug, info, warn};
 
 use crate::{
@@ -70,7 +70,7 @@ pub struct Issue {
     /// The latest act of putting the ready label on. `None` if the label is off.
     pub label: Option<String>,
     /// Why it can't be worked on as it is.
-    pub problem: Option<praxis_core::Issue>,
+    pub problem: Option<shipru_core::Issue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,7 +186,7 @@ pub struct Settings {
     pub unreviewed_labels: Vec<String>,
     /// Failed drafts before the item stops.
     pub attempts: u32,
-    /// The repositories where Praxis asks GitHub to merge. In any other a person does.
+    /// The repositories where Shipru asks GitHub to merge. In any other a person does.
     pub land: Vec<String>,
     /// Items worked on at the same time.
     pub parallel: usize,
@@ -350,7 +350,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             };
             self.record(&id, &event)?;
         }
-        // Only now, because a Praxis that can't see its issues is as good as dead.
+        // Only now, because a Shipru that can't see its issues is as good as dead.
         self.ledger().alive()
     }
 
@@ -441,7 +441,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             // The queue also takes what a person put there, so our own request has to be on record.
             let asked = item.asked || item.pending == Some(Action::Merge);
             let ours = automatic && asked && item.stage == Stage::Landing && item.head.as_ref() == Some(&head);
-            let by = if ours { MergedBy::Praxis } else { MergedBy::Person };
+            let by = if ours { MergedBy::Shipru } else { MergedBy::Person };
             self.record(id, &Event::Merged { head, commit, by })?;
             return Ok(Next::Finished);
         }
@@ -599,7 +599,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         if let Some(choice) = &self.settings.choice
             && let Err(error) = choice.sort(&mut writers, &issue.labels)
         {
-            warn!(%error, "the results of praxis compare can't be read");
+            warn!(%error, "the results of shipru compare can't be read");
         }
         let turn = item.failed_drafts as usize % writers.len();
         writers.rotate_left(turn);
@@ -868,7 +868,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 fn introduce(id: &ItemId, item: &Item) -> String {
     let writer = item.writer.as_deref().unwrap_or("an agent");
     format!(
-        "Closes {}#{}\n\nWritten by {writer}, through Praxis. The review is on the commit.",
+        "Closes {}#{}\n\nWritten by {writer}, through Shipru. The review is on the commit.",
         id.tracker(),
         id.number()
     )
@@ -895,7 +895,7 @@ fn explain(why: StopReason, findings: Option<&str>) -> String {
     let last = findings
         .map(|text| format!("\n\nThe last problem:\n\n{text}"))
         .unwrap_or_default();
-    format!("Praxis stopped because {what}.{last}\n\n{next}, or remove the label and add it again to retry.")
+    format!("Shipru stopped because {what}.{last}\n\n{next}, or remove the label and add it again to retry.")
 }
 
 /// A panic elsewhere never leaves half an entry: the ledger writes in one transaction.

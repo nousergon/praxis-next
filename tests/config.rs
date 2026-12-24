@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
-use praxis::{
+use shipru::{
     config::{Config, Error},
     sandbox::Host,
     workshop::{Program, Shop},
 };
 use tempfile::TempDir;
 
-const WHOLE: &str = include_str!("../praxis.example.toml");
+const WHOLE: &str = include_str!("../shipru.example.toml");
 
 fn shop(text: &str) -> Result<Shop<()>, Error> {
     let bin = TempDir::new().unwrap();
@@ -86,7 +86,7 @@ fn a_check_that_can_not_run_its_program_because_of_where_it_is_installed() {
 }
 
 #[test]
-fn praxis_merges_in_a_repository_that_is_only_to_be_watched() {
+fn shipru_merges_in_a_repository_that_is_only_to_be_watched() {
     let more = "[[repo]]\nname = \"Owner/Lands\"\nlevel = \"land\"\ncheck = \"true\"\n[[repo]]\nname = \"Owner/Default\"\ncheck = \"true\"\n";
     let watched = WHOLE.replace("# level = \"land\"", "level = \"observe\"");
     let config = Config::read(&format!("{watched}\n{more}")).unwrap();
@@ -95,4 +95,11 @@ fn praxis_merges_in_a_repository_that_is_only_to_be_watched() {
     assert_eq!(settings.land, ["owner/lands"]);
     let refusal = config.github(|_| Some("token".into())).err().unwrap();
     assert!(refusal.to_string().contains("needs a GitHub app"));
+}
+
+#[test]
+fn an_update_that_starts_an_empty_record_because_it_looks_in_another_folder() {
+    let example = include_str!("../shipru.example.toml").replace("folder = ", "# ");
+    let refused = Config::read(&example).unwrap_err().to_string();
+    assert!(refused.contains("missing field `folder`"), "{refused}");
 }

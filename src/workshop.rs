@@ -16,16 +16,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use praxis_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work};
 use sha2::{Digest, Sha256};
+use shipru_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work};
 use uuid::Uuid;
 
 use crate::{
     agent::{self, Ask, Heard},
+    alone,
     engine::{Change, Failure, Issue, Session, Trouble, Workshop},
     git::{Extra, Remote, Repo},
     pi,
-    sandbox::{Host, Net, Sandbox},
+    sandbox::{Host, Net, Output, Sandbox},
 };
 
 /// A review prompt holds the change itself up to this size. A larger one goes in a file.
@@ -78,7 +79,7 @@ pub struct Project {
     pub tests: Vec<String>,
     pub test_settings: Vec<String>,
     pub install: Option<Install>,
-    /// Whether the check may start servers on this machine, which lets it reach every other one here too.
+    /// Whether the check may reach every server on this machine. It can start its own with this, or with `Shop::helper`.
     pub local_servers: bool,
     /// Where the programs that these commands name are installed.
     pub tools: Vec<PathBuf>,
@@ -114,6 +115,8 @@ pub struct Shop<S> {
     pub projects: HashMap<String, Project>,
     /// Folders with the tools that agents and checks may read and run.
     pub tools: Vec<PathBuf>,
+    /// Our own program, where it can give each check a network of its own.
+    pub helper: Option<PathBuf>,
     pub limits: Limits,
     pub stop: Arc<AtomicBool>,
     /// One lock for each repository, and the newest commit whose own check passed.
@@ -277,7 +280,7 @@ impl<S: Source> Workshop for Shop<S> {
 }
 
 impl<S: Source> Shop<S> {
-    /// Whether Praxis was asked to stop.
+    /// Whether Shipru was asked to stop.
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -429,10 +432,13 @@ impl<S: Source> Shop<S> {
             },
             env: &[&project.env[..], &told].concat(),
         };
-        let output = self.confine(shell(&project.check), &sandbox)?;
+        let output = match self.helper.as_ref().filter(|_| !project.local_servers) {
+            Some(helper) => alone::run(helper, &sandbox, &project.check, self.limits.check)?,
+            None => sandbox.run(shell(&project.check), self.limits.check)?,
+        };
         // What runs there can write any amount, or put a link there.
         let sound = fs::symlink_metadata(&report).is_ok_and(|file| file.is_file() && file.len() <= REPORT);
-        Ok(output.map(|()| {
+        Ok(self.judge(&output).map(|()| {
             let text = sound.then(|| fs::read_to_string(&report).ok());
             text.flatten().unwrap_or_default()
         }))
@@ -477,9 +483,12 @@ impl<S: Source> Shop<S> {
 
     /// Runs a command in a sandbox. The inner error is what it printed last before it failed.
     fn confine(&self, command: Command, sandbox: &Sandbox) -> Result<Result<(), String>, Trouble> {
-        let output = sandbox.run(command, self.limits.check)?;
+        Ok(self.judge(&sandbox.run(command, self.limits.check)?))
+    }
+
+    fn judge(&self, output: &Output) -> Result<(), String> {
         if output.status.success() && !output.timed_out {
-            return Ok(Ok(()));
+            return Ok(());
         }
         let mut last = tail(&output.text, TAIL).to_owned();
         if output.timed_out {
@@ -489,13 +498,13 @@ impl<S: Source> Shop<S> {
             .iter()
             .any(|sign| output.text.contains(sign))
         {
-            last.push_str("\nThe sandbox may have refused something. If the check starts a server on this machine, see `local_servers` in praxis.example.toml.");
+            last.push_str("\nThe sandbox may have refused something. If the check starts or needs a server on this machine, see `local_servers` in shipru.example.toml.");
         }
         // How a shell says that it found no such program, or could not run it.
         if matches!(output.status.code(), Some(126 | 127)) {
             last.push_str("\nIf a program is installed but not found here, name its folder in `tools` under [sandbox] in the settings.");
         }
-        Ok(Err(last))
+        Err(last)
     }
 
     fn ask(
@@ -565,7 +574,7 @@ impl<S: Source> Shop<S> {
         } = heard;
         let work = Work {
             role,
-            agent: praxis_core::Agent {
+            agent: shipru_core::Agent {
                 name: name.to_owned(),
                 program: told.unwrap_or_else(|| program.command.first().cloned().unwrap_or_default()),
                 model: program.model.clone(),
@@ -640,7 +649,7 @@ impl SignInFile {
             return;
         }
         // Written beside it and moved over it, so it is never half a file.
-        let new = self.from.with_extension("praxis-new");
+        let new = self.from.with_extension("shipru-new");
         let kept = private(&new, &after).and_then(|()| fs::rename(&new, &self.from));
         if let Err(error) = kept {
             tracing::warn!(%error, "a renewed sign-in was not kept");

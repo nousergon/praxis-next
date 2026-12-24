@@ -3,9 +3,9 @@
 
 use std::{fs, path::Path};
 
-use praxis_core::Tokens;
 use serde::Deserialize;
 use serde_json::json;
+use shipru_core::Tokens;
 
 const LOGS: &str = ".pi/agent/sessions";
 

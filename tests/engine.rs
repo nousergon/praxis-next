@@ -10,7 +10,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use praxis::{
+use shipru::{
     alert::Alerts,
     engine::{
         Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Pull, PullState, ReviewBy, Session, Settings,
@@ -18,10 +18,10 @@ use praxis::{
     },
     ledger::{Ledger, Reader},
 };
-use praxis_core::{Draft, Event, Fault, Finding, Item, ItemId, MergedBy, Ours, Role, Seconds, Stage, Verdict, Work};
+use shipru_core::{Draft, Event, Fault, Finding, Item, ItemId, MergedBy, Ours, Role, Seconds, Stage, Verdict, Work};
 use tempfile::TempDir;
 
-/// Everything outside Praxis. It outlives a crash, as GitHub does.
+/// Everything outside Shipru. It outlives a crash, as GitHub does.
 #[derive(Default)]
 struct World(Mutex<State>);
 
@@ -242,7 +242,7 @@ impl Workshop for &World {
 fn work(name: &str, role: Role) -> Work {
     Work {
         role,
-        agent: praxis_core::Agent {
+        agent: shipru_core::Agent {
             name: name.into(),
             program: "fake".into(),
             model: "fake".into(),
@@ -320,7 +320,7 @@ impl Setup {
     }
 
     fn engine(&self) -> Engine<&World, &World> {
-        let ledger = Ledger::open(&self.dir.path().join("praxis.db")).unwrap();
+        let ledger = Ledger::open(&self.dir.path().join("shipru.db")).unwrap();
         Engine::new(
             ledger,
             &self.world,
@@ -355,7 +355,7 @@ impl Setup {
     }
 
     fn item(&self) -> Item {
-        Ledger::open(&self.dir.path().join("praxis.db"))
+        Ledger::open(&self.dir.path().join("shipru.db"))
             .unwrap()
             .item(&id())
             .unwrap()
@@ -363,7 +363,7 @@ impl Setup {
     }
 
     fn merged_by(&self) -> MergedBy {
-        let reader = Reader::open(&self.dir.path().join("praxis.db")).unwrap();
+        let reader = Reader::open(&self.dir.path().join("shipru.db")).unwrap();
         let mut merges = reader
             .entries()
             .unwrap()
@@ -392,7 +392,7 @@ fn a_crash_does_something_twice_or_never() {
             setup.drive();
 
             assert_eq!(setup.item().stage, Stage::Landed, "crash at call {calls}");
-            assert_eq!(setup.merged_by(), MergedBy::Praxis, "crash at call {calls}");
+            assert_eq!(setup.merged_by(), MergedBy::Shipru, "crash at call {calls}");
             let changes: Vec<_> = setup.changes().iter().map(|c| c.replace("c2", "c1")).collect();
             assert_eq!(changes, all, "crash at call {calls}, before it: {before}");
             if !crashed {
@@ -518,7 +518,7 @@ fn work_goes_on_after_the_issue_was_closed() {
 }
 
 #[test]
-fn praxis_merges_when_a_person_should() {
+fn shipru_merges_when_a_person_should() {
     let mut setup = Setup::new();
     setup.settings.land = vec!["acme/other".into()];
     setup.drive();
@@ -547,7 +547,7 @@ fn many_items_at_once_get_mixed_up() {
         stop.store(true, Ordering::Relaxed);
     });
     drop(engine);
-    let ledger = Ledger::open(&setup.dir.path().join("praxis.db")).unwrap();
+    let ledger = Ledger::open(&setup.dir.path().join("shipru.db")).unwrap();
     assert_eq!(ledger.verify().unwrap()[&Stage::Landing], 20);
     assert_eq!(setup.changes().len(), 80);
 }
@@ -655,10 +655,10 @@ fn sessions_at_the_same_time_that_are_each_given_all_the_money() {
 }
 
 #[test]
-fn a_praxis_that_cannot_see_its_issues_looks_healthy() {
+fn a_shipru_that_cannot_see_its_issues_looks_healthy() {
     let setup = Setup::new();
     let seen = || {
-        Reader::seen(&setup.dir.path().join("praxis.db"))
+        Reader::seen(&setup.dir.path().join("shipru.db"))
             .unwrap()
             .unwrap()
             .as_secs()
@@ -688,7 +688,7 @@ fn a_change_to_the_rules_that_merges_by_itself() {
 fn an_item_of_a_former_repository_is_worked_on() {
     let setup = Setup::new();
     let former: ItemId = "acme/old#1".parse().unwrap();
-    let mut ledger = Ledger::open(&setup.dir.path().join("praxis.db")).unwrap();
+    let mut ledger = Ledger::open(&setup.dir.path().join("shipru.db")).unwrap();
     let labelled = Event::Admitted {
         label: "1".into(),
         labels: vec![],
@@ -744,7 +744,7 @@ fn a_merge_by_a_person_counts_as_unaided() {
         setup.drive();
         setup.merged_by()
     };
-    assert_eq!(by(Setup::new()), MergedBy::Praxis);
+    assert_eq!(by(Setup::new()), MergedBy::Shipru);
 
     let clicked = Setup::new();
     clicked.world.state().clicked = true;
@@ -793,7 +793,7 @@ fn an_urgent_issue_waits_behind_the_others_or_begun_work_is_left_lying() {
     let mut setup = Setup::new();
     setup.settings.parallel = 1;
     let issue = setup.world.state().issues.remove(&id()).unwrap();
-    let mut ledger = Ledger::open(&setup.dir.path().join("praxis.db")).unwrap();
+    let mut ledger = Ledger::open(&setup.dir.path().join("shipru.db")).unwrap();
     for (number, label) in [(1, "none"), (2, "P1"), (3, "P0"), (4, "none")] {
         let id: ItemId = format!("acme/app#{number}").parse().unwrap();
         let labels = vec![label.to_owned()];
@@ -834,7 +834,7 @@ fn a_landed_change_is_never_looked_at_again_or_too_soon_or_twice() {
     let engine = setup.engine();
     let aged = |days| {
         engine.look_back(SystemTime::now() + day * days).unwrap();
-        let reader = Reader::open(&setup.dir.path().join("praxis.db")).unwrap();
+        let reader = Reader::open(&setup.dir.path().join("shipru.db")).unwrap();
         let entries = reader.entries().unwrap();
         entries
             .iter()

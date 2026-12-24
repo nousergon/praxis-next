@@ -1,5 +1,5 @@
-//! Whether GitHub's own rules hold back a change that Praxis asks it to merge.
-//! Praxis could have a fault too, so it may only ask where GitHub checks as well.
+//! Whether GitHub's own rules hold back a change that Shipru asks it to merge.
+//! Shipru could have a fault too, so it may only ask where GitHub checks as well.
 
 use serde_json::Value;
 
@@ -24,7 +24,7 @@ impl Github {
         Ok(about["default_branch"].as_str().unwrap_or("main").to_owned())
     }
 
-    /// What has to change on GitHub before Praxis may merge here. Nothing means it may.
+    /// What has to change on GitHub before Shipru may merge here. Nothing means it may.
     pub fn unsafe_to_land(&self, repo: &str, reviewed: bool) -> Result<Vec<String>, Trouble> {
         let token = self.token(repo, Purpose::Read)?;
         let branch = &self.default_branch(repo)?;
@@ -48,12 +48,12 @@ impl Github {
         let ours = |(name, from): &(String, Option<u64>)| name == VERDICT && from.is_some() && *from == app;
         if reviewed && !rules.checks.iter().any(ours) {
             problems.push(format!(
-                "GitHub does not require the check \"{VERDICT}\" on {branch} from your Praxis app only. Add it to the rules, with the app as its source"
+                "GitHub does not require the check \"{VERDICT}\" on {branch} from your Shipru app only. Add it to the rules, with the app as its source"
             ));
         }
         if rules.queue {
             problems.push(format!(
-                "{branch} has a merge queue, which Praxis can't use yet. Use level = \"propose\" there"
+                "{branch} has a merge queue, which Shipru can't use yet. Use level = \"propose\" there"
             ));
         }
         Ok(problems)

@@ -34,7 +34,7 @@ pub enum Ours {
     BrokenBase,
     /// A review said "fail" without naming a file, a line and a defect.
     NoVerdict,
-    /// Praxis itself was stopped in the middle of a step.
+    /// Shipru itself was stopped in the middle of a step.
     Interrupted,
 }
 
@@ -50,7 +50,7 @@ impl Ours {
             Self::Git => "its copy of the code can't be used",
             Self::BrokenBase => "the check fails without any change",
             Self::NoVerdict => "the review gave no verdict",
-            Self::Interrupted => "Praxis was stopped",
+            Self::Interrupted => "Shipru was stopped",
         }
     }
 }

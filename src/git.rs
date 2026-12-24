@@ -16,8 +16,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-use praxis_core::Ours;
 use sha2::{Digest, Sha256};
+use shipru_core::Ours;
 use uuid::Uuid;
 
 use crate::engine::{Change, Trouble};
@@ -66,15 +66,15 @@ impl Repo {
             "--quiet",
             "--no-tags",
             &remote.url,
-            "+HEAD:refs/praxis/default",
-            "+refs/heads/praxis/*:refs/praxis/pushed/*",
+            "+HEAD:refs/shipru/default",
+            "+refs/heads/shipru/*:refs/shipru/pushed/*",
         ]);
         sign_in(&mut command, remote);
         output(command).map_err(|error| Trouble {
             what: Ours::Unreachable,
             ..error
         })?;
-        self.git(["rev-parse", "refs/praxis/default"])
+        self.git(["rev-parse", "refs/shipru/default"])
     }
 
     /// Pushes exactly this commit. `false` if someone else pushed first, which is never overwritten.
@@ -105,7 +105,7 @@ impl Repo {
     /// code merged in. If the two conflict, the new code wins and the draft is
     /// written again on top, so the branch only ever moves forward.
     pub fn start(&self, key: &str, default: &str) -> Result<String, Trouble> {
-        let pushed = self.find(&format!("refs/praxis/pushed/{key}"))?;
+        let pushed = self.find(&format!("refs/shipru/pushed/{key}"))?;
         let ours = self.find(&draft_ref(key))?;
         let last = match (pushed, ours) {
             (Some(pushed), Some(ours)) if self.contains(&ours, &pushed)? => Some(ours),
@@ -277,7 +277,7 @@ impl Repo {
     /// How many lines a landed change added, and how many of those the default branch still had at `then`, in
     /// seconds since 1970. A line that moved with its file counts as kept.
     pub fn kept(&self, commit: &str, then: u64) -> Result<(u32, u32), Trouble> {
-        let default = "refs/praxis/default";
+        let default = "refs/shipru/default";
         let before = format!("--before=@{then}");
         let end = self.git(["rev-list", "-1", "--first-parent", &before, default])?;
         // A merge commit brings several, and each line names the one it came from.
@@ -312,7 +312,7 @@ impl Repo {
 
     /// A commit of the default branch, in full, and the one before it.
     pub fn step(&self, commit: &str) -> Result<(String, String), Trouble> {
-        if !self.contains("refs/praxis/default", commit)? {
+        if !self.contains("refs/shipru/default", commit)? {
             return Err(broken(io::Error::other(format!(
                 "{commit} is not on the default branch"
             ))));
@@ -437,7 +437,7 @@ fn print(path: &Path) -> io::Result<Vec<u8>> {
 
 /// The branch for an issue's pull request.
 pub fn branch(key: &str) -> String {
-    format!("praxis/{key}")
+    format!("shipru/{key}")
 }
 
 /// The first number whose branch is still free in somebody's repository.
@@ -446,14 +446,14 @@ pub fn free_number(code: &Path) -> Result<u64, Trouble> {
     command
         .arg("-C")
         .arg(code)
-        .args(["for-each-ref", "--format=%(refname:lstrip=3)", "refs/heads/praxis"]);
+        .args(["for-each-ref", "--format=%(refname:lstrip=3)", "refs/heads/shipru"]);
     let taken = output(command)?;
     let taken = taken.lines().filter_map(|number| number.parse::<u64>().ok());
     Ok(taken.max().unwrap_or(0) + 1)
 }
 
 fn draft_ref(key: &str) -> String {
-    format!("refs/praxis/draft/{key}")
+    format!("refs/shipru/draft/{key}")
 }
 
 /// Git with none of the machine's settings, so it does the same everywhere.
@@ -471,10 +471,10 @@ fn git() -> Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_AUTHOR_NAME", "Praxis")
-        .env("GIT_AUTHOR_EMAIL", "praxis@localhost")
-        .env("GIT_COMMITTER_NAME", "Praxis")
-        .env("GIT_COMMITTER_EMAIL", "praxis@localhost")
+        .env("GIT_AUTHOR_NAME", "Shipru")
+        .env("GIT_AUTHOR_EMAIL", "shipru@localhost")
+        .env("GIT_COMMITTER_NAME", "Shipru")
+        .env("GIT_COMMITTER_EMAIL", "shipru@localhost")
         .stdin(Stdio::null());
     command
 }
@@ -483,12 +483,12 @@ fn git() -> Command {
 fn sign_in(command: &mut Command, remote: &Remote) {
     if let Some(token) = &remote.token {
         command
-            .env("PRAXIS_TOKEN", token)
+            .env("SHIPRU_TOKEN", token)
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "credential.helper")
             .env(
                 "GIT_CONFIG_VALUE_0",
-                "!f() { echo username=x-access-token; echo \"password=$PRAXIS_TOKEN\"; }; f",
+                "!f() { echo username=x-access-token; echo \"password=$SHIPRU_TOKEN\"; }; f",
             );
     }
 }

@@ -8,8 +8,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use praxis_core::{Event, Illegal, Item, ItemId, Stage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
+use shipru_core::{Event, Illegal, Item, ItemId, Stage};
 
 /// One row, with the item as it was after it.
 #[derive(Debug, Clone)]
@@ -34,11 +34,11 @@ const FORMAT: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("another Praxis is already using {}", .0.display())]
+    #[error("another Shipru is already using {}", .0.display())]
     InUse(PathBuf),
     #[error("there is no ledger at {}", .0.display())]
     Missing(PathBuf),
-    #[error("the ledger has format {found}, and this Praxis reads format {FORMAT}. Install the version that wrote it")]
+    #[error("the ledger has format {found}, and this Shipru reads format {FORMAT}. Install the version that wrote it")]
     OtherFormat { found: i64 },
     #[error("{item}: {source}")]
     Illegal { item: ItemId, source: Illegal },
@@ -66,7 +66,7 @@ pub struct Used {
     pub tokens: u64,
 }
 
-/// A ledger opened for reading. Any number may be open while Praxis runs.
+/// A ledger opened for reading. Any number may be open while Shipru runs.
 pub struct Reader(Connection);
 
 /// The only ledger that can be written. It holds the lock until it is dropped or its process dies.
@@ -104,7 +104,7 @@ impl Reader {
         Ok(replay(&self.0, &id.to_string(), |_| ())?.map(|(item, _)| item))
     }
 
-    /// The items Praxis still has work on, oldest first.
+    /// The items Shipru still has work on, oldest first.
     pub fn unfinished(&self) -> Result<Vec<Waiting>, Error> {
         let mut latest = self.0.prepare_cached(
             "SELECT item, to_stage, (
@@ -204,7 +204,7 @@ impl Reader {
 
     /// Computes every item again, and shows each entry on the way.
     fn each(&self, mut show: impl FnMut(Entry)) -> Result<Vec<Item>, Error> {
-        // One view of the file, even while Praxis writes to it.
+        // One view of the file, even while Shipru writes to it.
         let view = self.0.unchecked_transaction()?;
         let ids: Vec<String> = view
             .prepare("SELECT item FROM entry GROUP BY item ORDER BY min(id)")?
@@ -241,7 +241,7 @@ impl Ledger {
         lock.set_modified(UNIX_EPOCH).map_err(Error::Lock)?;
 
         let mut db = Connection::open(path)?;
-        // Readers and backups can work while Praxis writes, and a written entry survives a power cut.
+        // Readers and backups can work while Shipru writes, and a written entry survives a power cut.
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         let setup = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

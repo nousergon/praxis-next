@@ -30,6 +30,10 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: make check
+      - name: A check has a network of its own
+        run: |
+          sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+          cargo test --locked --quiet --test workshop -- --ignored
       - name: GitHub still understands our questions
         run: cargo test --locked --quiet --lib -- --ignored
         env:
@@ -47,7 +51,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --locked --no-run
-      - run: tests/agents.sh target/debug/praxis
+      - run: tests/agents.sh target/debug/shipru
         timeout-minutes: 3
       - run: cargo test --workspace --locked
         timeout-minutes: 3
@@ -55,8 +59,8 @@ jobs:
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: praxis-mac
-          path: target/release/praxis
+          name: shipru-mac
+          path: target/release/shipru
           retention-days: 7
 
   package:
@@ -77,9 +81,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
         with:
-          name: praxis-next-release-candidate-${{ github.run_attempt }}
+          name: shipru-release-candidate-${{ github.run_attempt }}
           path: |
             candidate/*.whl
-            candidate/praxis-wheel.json
-            candidate/praxis-host.lock
+            candidate/shipru-wheel.json
+            candidate/shipru-host.lock
           if-no-files-found: error

@@ -13,9 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use praxis_core::{Draft, ItemId, Ours};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use shipru_core::{Draft, ItemId, Ours};
 use tracing::warn;
 
 pub(crate) use self::http::web;
@@ -37,7 +37,7 @@ use crate::{
 };
 
 /// The name of our verdict on a commit. GitHub's rules can require it.
-pub const VERDICT: &str = "Praxis review";
+pub const VERDICT: &str = "Shipru review";
 
 /// Who merges what is in a merge queue.
 const QUEUE_BOT: &str = "github-merge-queue";
@@ -216,12 +216,12 @@ impl Github {
         Ok((at, pull))
     }
 
-    fn problem(&self, repo: &str, issue: &IssueNode) -> Result<Option<praxis_core::Issue>, Trouble> {
+    fn problem(&self, repo: &str, issue: &IssueNode) -> Result<Option<shipru_core::Issue>, Trouble> {
         let Some(label) = issue.label(&self.ready_label) else {
             return Ok(None);
         };
         if !self.may_change(repo, label.actor.as_ref())? {
-            return Ok(Some(praxis_core::Issue::LabelledByStranger));
+            return Ok(Some(shipru_core::Issue::LabelledByStranger));
         }
         let edits = issue.user_content_edits.nodes.iter();
         let edits = edits.map(|edit| (&edit.edited_at, &edit.editor));
@@ -232,10 +232,10 @@ impl Github {
             .filter(|event| event.is("RenamedTitleEvent"));
         for (at, by) in edits.chain(renames.map(|event| (&event.created_at, &event.actor))) {
             if *at > label.created_at && !self.may_change(repo, by.as_ref())? {
-                return Ok(Some(praxis_core::Issue::ChangedAfterLabel));
+                return Ok(Some(shipru_core::Issue::ChangedAfterLabel));
             }
         }
-        Ok(praxis_core::Issue::missing_from(&issue.body))
+        Ok(shipru_core::Issue::missing_from(&issue.body))
     }
 
     /// Whether this account may change the repository anyway.
@@ -271,7 +271,7 @@ impl Github {
         Ok(may)
     }
 
-    fn describe(&self, node: IssueNode, problem: Option<praxis_core::Issue>) -> Issue {
+    fn describe(&self, node: IssueNode, problem: Option<shipru_core::Issue>) -> Issue {
         Issue {
             label: node
                 .label(&self.ready_label)
@@ -565,7 +565,7 @@ fn address(repo: &str) -> Remote {
 }
 
 fn hidden(mark: &str) -> String {
-    format!("<!-- praxis {mark} -->")
+    format!("<!-- shipru {mark} -->")
 }
 
 fn shorten(text: &str, most: usize) -> String {

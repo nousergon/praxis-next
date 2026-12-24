@@ -15,8 +15,8 @@ made=$(nousergon-release-channel record candidate "$(git rev-parse HEAD)")
 url=$(echo "$made" | jq -r .wheel_url)
 wheel=$PWD/candidate/$(echo "$made" | jq -r .wheel)
 host=$(mktemp -d)
-sed "s|$url|file://$wheel|" candidate/praxis-host.lock > "$host/lock"
+sed "s|$url|file://$wheel|" candidate/shipru-host.lock > "$host/lock"
 uv venv --quiet --python 3.12 "$host/venv"
 uv pip install --quiet --python "$host/venv" --no-deps --require-hashes -r "$host/lock"
-"$host/venv/bin/praxis" --version
-tests/agents.sh "$host/venv/bin/praxis"
+"$host/venv/bin/shipru" --version
+tests/agents.sh "$host/venv/bin/shipru"

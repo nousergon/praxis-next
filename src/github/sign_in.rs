@@ -8,8 +8,8 @@ use std::{
 };
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use praxis_core::Ours;
 use serde_json::{Value, json};
+use shipru_core::Ours;
 
 use super::http::{Http, trouble};
 use crate::engine::Trouble;

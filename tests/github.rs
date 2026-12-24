@@ -1,4 +1,4 @@
-//! What Praxis asks GitHub and makes of the answers, against a stand-in server.
+//! What Shipru asks GitHub and makes of the answers, against a stand-in server.
 
 use std::{
     fs,
@@ -8,12 +8,12 @@ use std::{
     thread::JoinHandle,
 };
 
-use praxis::{
+use serde_json::{Value, json};
+use shipru::{
     engine::{Blocked, Hub, PullState},
     github::{App, Github, Registration, SignIn, VERDICT},
 };
-use praxis_core::{Draft, Issue, ItemId, Ours};
-use serde_json::{Value, json};
+use shipru_core::{Draft, Issue, ItemId, Ours};
 use tempfile::TempDir;
 use tiny_http::{Header, Response, Server};
 
@@ -81,7 +81,7 @@ impl Setup {
                     });
                     (
                         200,
-                        json!({ "data": { "viewer": { "login": "praxis-for-o[bot]" }, "tracker": { "issue": issue }, "repository": repository } }),
+                        json!({ "data": { "viewer": { "login": "shipru-for-o[bot]" }, "tracker": { "issue": issue }, "repository": repository } }),
                     )
                 }
                 "GET /repos/o/r/collaborators/owner/permission" => (200, json!({ "permission": "admin" })),
@@ -135,7 +135,7 @@ fn pull(number: u64, state: &str, ended: Option<&str>, fork: bool) -> Value {
         "id": format!("P{number}"), "number": number, "state": state, "headRefOid": format!("c{number}"),
         "closedAt": ended, "isCrossRepository": fork,
         "mergeCommit": (state == "MERGED").then(|| json!({ "oid": "m" })),
-        "mergedBy": (state == "MERGED").then(|| json!({ "login": "praxis-for-o" })),
+        "mergedBy": (state == "MERGED").then(|| json!({ "login": "shipru-for-o" })),
         "autoMergeRequest": null, "mergeQueueEntry": null,
     })
 }
@@ -229,7 +229,7 @@ fn a_merge_of_something_other_than_the_checked_commit() {
     assert_eq!(merged, [json!({ "sha": "c9", "merge_method": "squash" })]);
 }
 
-/// What Praxis makes of a pull request: its last event, and whether its failed check is a required one.
+/// What Shipru makes of a pull request: its last event, and whether its failed check is a required one.
 fn blocked(mergeable: &str, state: &str, required: bool, last: &Value) -> Option<Blocked> {
     let check = json!({ "name": "lint", "conclusion": "FAILURE", "databaseId": 3, "required": required });
     let checks = json!({ "contexts": { "nodes": [check] } });
@@ -242,7 +242,7 @@ fn blocked(mergeable: &str, state: &str, required: bool, last: &Value) -> Option
         Box::new(move |what, body| match what {
             "POST /graphql" if body["variables"]["pull"] == "P9" => (
                 200,
-                json!({ "data": { "viewer": { "login": "praxis[bot]" }, "node": node } }),
+                json!({ "data": { "viewer": { "login": "shipru[bot]" }, "node": node } }),
             ),
             "POST /graphql" => {
                 let pulls = json!({ "nodes": [pull(9, "OPEN", None, false)] });
@@ -283,8 +283,8 @@ fn a_person_who_stops_a_merge_is_overruled_or_a_merge_queue_that_refuses_is_aske
     assert!(detail.contains("failed_checks"), "{detail}");
     assert_eq!(after("RemovedFromMergeQueueEvent", "owner"), Some(Blocked::TakenOver));
     assert_eq!(after("AutoMergeDisabledEvent", "owner"), Some(Blocked::TakenOver));
-    assert_eq!(after("AutoMergeDisabledEvent", "praxis"), None);
-    assert_eq!(after("AddedToMergeQueueEvent", "praxis"), None);
+    assert_eq!(after("AutoMergeDisabledEvent", "shipru"), None);
+    assert_eq!(after("AddedToMergeQueueEvent", "shipru"), None);
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn browse(address: &str, path: &str) -> (u16, String) {
 
 #[test]
 fn an_app_made_by_another_site_or_a_key_that_others_can_read() {
-    let made = json!({ "id": 7, "pem": "the key", "html_url": "https://github.com/apps/praxis-for-o" });
+    let made = json!({ "id": 7, "pem": "the key", "html_url": "https://github.com/apps/shipru-for-o" });
     let setup = Setup::new(
         SignIn::Token(String::new()),
         Box::new(move |what, _| match what {

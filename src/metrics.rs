@@ -1,10 +1,10 @@
-//! Every number Praxis reports, computed from the ledger and nothing else.
+//! Every number Shipru reports, computed from the ledger and nothing else.
 //! What an agent did not say stays unknown, and is counted as unknown.
 
 use std::{collections::BTreeMap, fmt};
 
-use praxis_core::{Event, Fault, MergedBy, Ours, Role, Stage, StopReason, Tokens, Work};
 use serde::Serialize;
+use shipru_core::{Event, Fault, MergedBy, Ours, Role, Stage, StopReason, Tokens, Work};
 
 use crate::ledger::Entry;
 
@@ -33,7 +33,7 @@ pub struct Round {
     /// What keeps it from going on, and how often in a row it did. It is our fault, not the item's.
     pub trouble: Option<Ours>,
     pub tries: u32,
-    /// It landed exactly as an agent wrote it, and Praxis merged it.
+    /// It landed exactly as an agent wrote it, and Shipru merged it.
     pub unaided: bool,
     /// A person merged something other than the last draft.
     pub edited: bool,
@@ -241,7 +241,7 @@ impl Round {
                 }
             }
             Event::Merged { by, head, .. } => {
-                self.unaided = *by == MergedBy::Praxis;
+                self.unaided = *by == MergedBy::Shipru;
                 self.edited = self.last.as_ref().is_none_or(|(_, last)| last != head);
             }
             _ => {}
@@ -384,7 +384,7 @@ fn models(rounds: &[Round]) -> Vec<Model> {
 
 #[cfg(test)]
 mod tests {
-    use praxis_core::{Agent, Draft, Item, ItemId, Seconds};
+    use shipru_core::{Agent, Draft, Item, ItemId, Seconds};
 
     use super::*;
 
@@ -475,7 +475,7 @@ mod tests {
                     head: "b+".into(),
                     by: "x".into(),
                 },
-                merged("b+", MergedBy::Praxis),
+                merged("b+", MergedBy::Shipru),
                 Event::Aged { kept: 4, added: 9 },
             ],
         );

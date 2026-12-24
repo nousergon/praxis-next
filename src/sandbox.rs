@@ -7,12 +7,12 @@ use std::{
     time::Duration,
 };
 
-use praxis_core::Ours;
 use procage::{
     AsyncChild, Cage, CageOptions,
-    policy::{Access, Allowlist, FsRule, FsTarget, HardDenyClass, Network, Ports, presets},
+    policy::{Access, Allowlist, Construct, FsRule, FsTarget, HardDenyClass, Network, Ports, Signals, presets},
     proxy::Flow,
 };
+use shipru_core::Ours;
 
 use crate::engine::Trouble;
 
@@ -25,6 +25,19 @@ const CERTIFICATES: Option<(&str, &str)> = if cfg!(target_os = "macos") {
 } else {
     None
 };
+
+/// What Linux says of the machine. Programs and tests read these to learn how many processors and how much memory there
+/// are, and when it started. The rest of `/proc` shows other processes, so it stays closed. `/proc/self` too: a rule on
+/// it would open our own.
+const MACHINE: [&str; 7] = [
+    "/proc/cpuinfo",
+    "/proc/meminfo",
+    "/proc/stat",
+    "/proc/uptime",
+    "/proc/loadavg",
+    "/proc/sys",
+    "/sys/fs/cgroup",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Host {
@@ -39,6 +52,8 @@ pub enum Net<'a> {
     Hosts(&'a [Host]),
     /// Servers on this machine: those it starts itself, but also every other one.
     Machine,
+    /// Everything on a machine that `alone` made for this run: its network, its list of processes and its shared memory.
+    Own,
 }
 
 /// What one run may touch. Everything else is refused.
@@ -116,10 +131,20 @@ impl Sandbox<'_> {
                 .extend(access.iter().map(|access| FsRule::new(*access, path.clone())));
             Ok(())
         };
-        allow(self.home, &[Access::Write])?;
+        // Tests often write a small program there and start it.
+        allow(self.home, &[Access::Write, Access::Exec])?;
         for tool in self.tools {
             allow(tool, &[Access::Read, Access::Exec])?;
         }
+        if matches!(self.net, Net::Own) {
+            allow(Path::new("/proc"), &[Access::Read])?;
+            allow(Path::new("/dev/shm"), &[Access::Write])?;
+        }
+        for path in MACHINE.map(Path::new).into_iter().filter(|path| path.exists()) {
+            allow(path, &[Access::Read])?;
+        }
+        // Its word for any rule on `/proc`. Ours show no other process, or only those of this run.
+        policy.accept.insert(Construct::ProcOtherProcesses);
 
         // The sandbox would also guard files that other tools trust, such as git hooks. Plain Ubuntu can't do
         // that inside a folder that may be written, and we don't need it: nothing in there is ever trusted.
@@ -128,6 +153,16 @@ impl Sandbox<'_> {
         match self.net {
             Net::Nothing | Net::Hosts([]) => {}
             Net::Machine => policy.net = Network::Loopback(Ports::Any),
+            Net::Own => {
+                policy.net = Network::Ip;
+                policy.ipc.sysv = true;
+                policy.ipc.unix_sockets = vec![code, self.home.try_into().map_err(refused)?];
+                // Older kernels can't refuse the sockets of others by their place. `alone` hides those in `/run`, and the
+                // sandbox any other that is there when the run starts.
+                policy.accept.insert(Construct::IpcUnixSockets);
+                // Only its own are there. Any less, and it would get a second list of processes, which `/proc` doesn't match.
+                policy.process.signals = Signals::SameUser;
+            }
             Net::Hosts(hosts) => {
                 policy.net = Network::Proxy(Allowlist::new([""; 0]).map_err(refused)?);
                 let hosts = hosts.to_vec();
@@ -142,7 +177,7 @@ impl Sandbox<'_> {
     }
 }
 
-fn refused(error: impl std::fmt::Display) -> Trouble {
+pub(crate) fn refused(error: impl std::fmt::Display) -> Trouble {
     Trouble {
         what: Ours::Sandbox,
         detail: format!("the sandbox could not start: {error}"),

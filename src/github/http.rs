@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use praxis_core::Ours;
 use serde_json::{Value, json};
+use shipru_core::Ours;
 use ureq::{Agent, Body, RequestBuilder, http::Response};
 
 use crate::engine::Trouble;
@@ -12,7 +12,7 @@ pub(crate) fn web(limit: Duration) -> Agent {
     let config = Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(limit))
-        .user_agent("praxis")
+        .user_agent("shipru")
         .tls_config(roots.build());
     config.build().into()
 }
