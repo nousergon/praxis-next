@@ -41,7 +41,8 @@ pub struct Ask<'a> {
     pub limit: Duration,
     /// How long it may take to answer at all.
     pub start: Duration,
-    /// What it may cost, in millionths of a US dollar. An agent says what it has used after each answer of its model.
+    /// What it may cost, in millionths of a US dollar. It ends when the agent says that it has used this much, so what
+    /// it asked its model for since then comes on top. Only the model's own side could refuse that.
     pub budget: Option<u64>,
     pub stop: &'a AtomicBool,
 }

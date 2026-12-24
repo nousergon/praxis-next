@@ -37,8 +37,9 @@ model = "deepseek-v4"
 family = "deepseek"
 # In US dollars for a million tokens. Without it the cost isn't known.
 price = { input = 0.3, output = 1.2, cached = 0.03 }
-# The most it may cost in 24 hours. The answer of the model that reaches it is the last one, and ends the session.
-# Claude Code says what it cost only at the end of a session, so there the last session can go over.
+# In 24 hours. Praxis stops when it hears that this much is used, so it can go a little over: each running session may
+# still have asked its model for something, and that is not in its count. Claude Code says what it cost only at the end
+# of a session. For a limit that nothing passes, give the router's key a budget too.
 daily_usd = 5.0
 
 # Tried in this order. A review comes from another family of models, unless review_by is "any" or "off".

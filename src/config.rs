@@ -144,7 +144,7 @@ struct AgentSettings {
     /// A name the router knows.
     model: Option<String>,
     family: String,
-    /// The most it may use in 24 hours, where it reports that.
+    /// When to stop it, by what it says it used in 24 hours.
     daily_usd: Option<f64>,
     daily_tokens: Option<u64>,
     /// For a model whose price the agent can't know, so its cost is counted.

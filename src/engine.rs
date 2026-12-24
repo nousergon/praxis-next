@@ -150,7 +150,7 @@ pub trait Workshop: Sync {
 pub struct Agent {
     pub name: String,
     pub family: String,
-    /// The most it may use in 24 hours: millionths of a dollar, and tokens.
+    /// It stops once it says that it used this much in 24 hours: millionths of a dollar, and tokens.
     pub daily_cost: Option<u64>,
     pub daily_tokens: Option<u64>,
 }
