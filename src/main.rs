@@ -2,6 +2,7 @@ use std::{
     error::Error,
     fs,
     io::{self, Write},
+    net::TcpListener,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
@@ -14,6 +15,7 @@ use shipru::{
     alone,
     compare::{self, Book, Comparison, Past, Task},
     config::Config,
+    dashboard::Dashboard,
     engine::{Engine, Hub, Next},
     git::{branch, free_number},
     github::{self, Registration},
@@ -84,6 +86,11 @@ enum Command {
         /// Everything, for another program to read
         #[arg(long)]
         json: bool,
+    },
+    /// Show all of it on a page in your browser. Only this machine can open it, and it changes nothing
+    Dashboard {
+        #[arg(long, default_value_t = 4747)]
+        port: u16,
     },
     /// Find out which model is best at your code, on issues that were solved before. GitHub sees nothing of it.
     /// What it costs is counted apart from `shipru run`, against the same daily limits
@@ -170,6 +177,14 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
             } else {
                 print!("{comparison}");
             }
+        }
+        Command::Dashboard { port } => {
+            // One that never ran has nothing to show yet, but its page can wait for it.
+            fs::create_dir_all(&config.folder)?;
+            let listener = TcpListener::bind(("127.0.0.1", *port))?;
+            println!("Open http://{} in a browser on this machine.", listener.local_addr()?);
+            let stuck = STUCK;
+            Dashboard { config, ledger, stuck }.serve(&listener);
         }
         Command::Verify => {
             let balance = Reader::open(&ledger)?.verify()?;
