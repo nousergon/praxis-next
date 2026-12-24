@@ -5,6 +5,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::{
         Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -118,6 +119,8 @@ pub trait Hub: Sync {
     /// `mark` is hidden in the comment and finds it again.
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble>;
     fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble>;
+    /// Closes the issue as completed.
+    fn close(&self, id: &ItemId) -> Result<(), Trouble>;
 }
 
 /// What an agent session gave back, with what it used even if it failed.
@@ -128,6 +131,7 @@ pub struct Session<T> {
 
 pub struct Change {
     pub head: String,
+    /// None, if the writer says that the code already does what the issue asks. Then `head` is that code.
     pub files: u32,
     pub added: u32,
     pub removed: u32,
@@ -186,6 +190,10 @@ pub struct Settings {
     pub unreviewed_labels: Vec<String>,
     /// Failed drafts before the item stops.
     pub attempts: u32,
+    /// Tells a person if fewer were finished in 24 hours while others waited all that time.
+    pub finished_a_day: Option<u32>,
+    /// While this file is there, no new issue is begun.
+    pub pause_file: PathBuf,
     /// The repositories where Shipru asks GitHub to merge. In any other a person does.
     pub land: Vec<String>,
     /// Items worked on at the same time.
@@ -286,7 +294,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 }
                 if result.is_ok() && looked_back.is_none_or(|at| at.elapsed() >= HOUR) {
                     looked_back = Some(Instant::now());
-                    result = self.look_back(SystemTime::now());
+                    result = self
+                        .look_back(SystemTime::now())
+                        .and_then(|()| self.keeps_up(SystemTime::now()));
                 }
                 // A worker only ends early if the ledger failed or it panicked. Then nothing may go on.
                 if result.is_err() || workers.iter().any(std::thread::ScopedJoinHandle::is_finished) {
@@ -321,7 +331,11 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     /// What has begun is finished first. Then the most urgent, then the oldest.
     fn in_order(&self, mut items: Vec<Waiting>) -> Vec<ItemId> {
-        items.retain(|item| self.settings.repos.iter().any(|repo| repo == item.id.repo()));
+        let paused = self.settings.pause_file.exists();
+        items.retain(|item| {
+            let known = self.settings.repos.iter().any(|repo| repo == item.id.repo());
+            known && !(paused && item.stage == Stage::Ready)
+        });
         let urgent = &self.settings.priority_labels;
         items.sort_by_key(|item| {
             let place = urgent.iter().position(|label| item.labels.contains(label));
@@ -368,6 +382,24 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 Ok((kept, added)) => drop(self.record(&id, &Event::Aged { kept, added })?),
                 Err(trouble) => warn!(item = %id, fault = ?trouble.what, "can't look at it again"),
             }
+        }
+        Ok(())
+    }
+
+    /// Tells a person if too little was finished in the last day although there was work all along. An empty queue is
+    /// fine, and so is a change that waits for a person to merge it.
+    pub fn keeps_up(&self, now: SystemTime) -> Result<(), ledger::Error> {
+        let Some(wanted) = self.settings.finished_a_day else {
+            return Ok(());
+        };
+        let day_ago = now.duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(DAY);
+        let day_ago = u64::try_from(day_ago.as_millis()).unwrap_or(u64::MAX);
+        let finished = self.ledger().finished(day_ago)?;
+        let mut waiting = self.ledger().unfinished()?;
+        waiting.retain(|item| item.since <= day_ago && (item.stage != Stage::Landing || self.lands(&item.id)));
+        if finished < wanted && !waiting.is_empty() && !self.settings.pause_file.exists() {
+            let waiting: Vec<_> = waiting.iter().map(|item| item.id.to_string()).collect();
+            self.alerts.slow(finished, wanted, &waiting);
         }
         Ok(())
     }
@@ -445,17 +477,21 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             self.record(id, &Event::Merged { head, commit, by })?;
             return Ok(Next::Finished);
         }
-        // A crash hid whether GitHub got our request to merge. That decides later who merged it.
+        // A crash hid whether GitHub got our request. That decides later who merged or closed it.
         let settled;
-        let item = if item.pending == Some(Action::Merge) {
-            let done = self.hub.merge_requested(id, item.head.as_deref().unwrap_or_default())?;
-            let action = Action::Merge;
+        let item = if let Some(action @ (Action::Merge | Action::Close)) = item.pending {
+            let done = match action {
+                Action::Merge => self.hub.merge_requested(id, item.head.as_deref().unwrap_or_default())?,
+                _ => !issue.open,
+            };
             settled = self.record(id, &Event::Settled { action, done })?;
             &settled
         } else {
             item
         };
-        if !issue.open || issue.label.is_none() {
+        // Whoever closes an issue that was just found done agrees with that.
+        let found_done = item.no_change && item.stage == Stage::Landing;
+        if issue.label.is_none() || !(issue.open || found_done) {
             let why = if issue.open {
                 Cancelled::Unlabelled
             } else {
@@ -487,6 +523,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 self.record(id, &Event::CheckPassed { head: head.to_owned() })?;
                 Ok(Next::Again)
             }
+            Stage::Reviewing if item.no_change => self.review(id, item, &issue, head),
             Stage::Reviewing => {
                 if pull.is_some_and(|pull| pull.state == PullState::Closed) {
                     return self.stop(id, item, StopReason::TakenOver);
@@ -512,8 +549,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 )?;
                 self.review(id, item, &issue, head)
             }
+            Stage::Landing if item.no_change => self.already_done(id, item, &issue, head),
             Stage::Landing => {
-                let land = self.settings.land.iter().any(|repo| repo == id.repo());
+                let land = self.lands(id);
                 if pull.is_none_or(|pull| pull.state == PullState::Closed || pull.head != head) {
                     return self.stop(id, item, StopReason::TakenOver);
                 }
@@ -582,7 +620,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 }
                 Ok(Next::Later)
             }
-            Stage::Landed | Stage::Stopped | Stage::Withdrawn => Ok(Next::Finished),
+            Stage::Landed | Stage::AlreadyDone | Stage::Stopped | Stage::Withdrawn => Ok(Next::Finished),
         }
     }
 
@@ -638,7 +676,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     }
 
     fn review(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str) -> Result<Next, Interrupted> {
-        if let Some(why) = self.skips_review(issue) {
+        let skips = self.skips_review(issue);
+        // The check says nothing about a claim that no change is needed. So a label alone doesn't excuse it.
+        if let Some(why) = skips.filter(|why| !item.no_change || *why == Unreviewed::Off) {
             self.record(
                 id,
                 &Event::ReviewSkipped {
@@ -751,7 +791,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     // The settings changed since.
                     _ => "a family of models that is no longer known",
                 };
-                format!("Written by {writer}. Reviewed and passed by {reviewer}, from {kin}.")
+                let did = if item.no_change { "Found" } else { "Written" };
+                format!("{did} by {writer}. Reviewed and passed by {reviewer}, from {kin}.")
             }
             Some(Review::Skipped(Unreviewed::Label)) => "Not reviewed. The issue's label says it needs none.".into(),
             Some(Review::Skipped(Unreviewed::Off)) => "Not reviewed. The settings turn review off.".into(),
@@ -811,6 +852,30 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         )?;
         self.record(id, &Event::Stopped { why })?;
         self.alerts.stopped(&id.to_string(), why);
+        Ok(Next::Finished)
+    }
+
+    fn lands(&self, id: &ItemId) -> bool {
+        self.settings.land.iter().any(|repo| repo == id.repo())
+    }
+
+    /// Says on the issue that there was nothing to do, and closes it where Shipru may also merge.
+    fn already_done(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str) -> Result<Next, Interrupted> {
+        let mark = format!("already-done-{}", item.label);
+        let text = format!(
+            "The code already does what this issue asks, as of {head}, so nothing was changed. {}\n\n\
+             If that is wrong, say what is missing, open the issue, and remove the label and add it again.",
+            self.reviewed(item)
+        );
+        let told = || self.hub.has_comment(id, &mark);
+        self.once(id, Action::Comment, told, || {
+            self.hub.comment(id, &mark, &text).map(|()| true)
+        })?;
+        if self.lands(id) {
+            let closed = || Ok(!issue.open);
+            self.once(id, Action::Close, closed, || self.hub.close(id).map(|()| true))?;
+        }
+        self.record(id, &Event::AlreadyDone { head: head.to_owned() })?;
         Ok(Next::Finished)
     }
 

@@ -21,7 +21,7 @@ use shipru::{
     metrics::Metrics,
     sandbox::{Net, Sandbox},
 };
-use shipru_core::Event;
+use shipru_core::{Event, Stage};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use tracing::{Subscriber, error, info, info_span};
 use tracing_subscriber::fmt::MakeWriter;
@@ -58,6 +58,15 @@ enum Command {
     },
     /// Say whether Shipru is running, and what it is doing. It fails if it is not running or stuck
     Status,
+    /// Begin no new issue, but finish those that were begun. It works at once, also on a Shipru that is running
+    Pause,
+    /// Begin new issues again after a pause
+    Resume,
+    /// Show everything that happened to one issue
+    Log {
+        /// Such as owner/name#12
+        issue: String,
+    },
     /// Show what was done, how well and at what cost
     Metrics {
         /// Only issues taken in the last so many days
@@ -106,7 +115,19 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         Command::Inside => {}
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
-        Command::Status => status(&ledger)?,
+        Command::Status => status(&ledger, &config.pause_file())?,
+        Command::Pause => {
+            fs::create_dir_all(&config.folder)?;
+            fs::write(config.pause_file(), "")?;
+            println!("Paused. What was begun is finished. `shipru resume` ends the pause.");
+        }
+        Command::Resume => {
+            if config.pause_file().exists() {
+                fs::remove_file(config.pause_file())?;
+            }
+            println!("Not paused.");
+        }
+        Command::Log { issue } => log(&ledger, issue)?,
         Command::Metrics { days, json } => {
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let since = days.map_or(0, |days| now.saturating_sub(days.saturating_mul(86_400)));
@@ -152,7 +173,24 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
 /// The loop looks around every minute, but a slow GitHub can take it a few.
 const STUCK: Duration = Duration::from_secs(10 * 60);
 
-fn status(ledger: &Path) -> Result<(), Box<dyn Error>> {
+fn log(ledger: &Path, issue: &str) -> Result<(), Box<dyn Error>> {
+    let id = issue.parse()?;
+    let entries = Reader::open(ledger)?.log(&id)?;
+    if entries.is_empty() {
+        return Err(format!("{id} was never taken").into());
+    }
+    for (at, stage, event) in entries {
+        let mut event: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&event)?;
+        let mut text = |name| event.remove(name).and_then(|value| value.as_str().map(str::to_owned));
+        let (kind, detail) = (text("kind").unwrap_or_default(), text("detail").unwrap_or_default());
+        println!("{at}  {stage:<12} {kind:<14} {}", serde_json::Value::Object(event));
+        // What an agent or a check said has many lines.
+        detail.lines().for_each(|line| println!("    {line}"));
+    }
+    Ok(())
+}
+
+fn status(ledger: &Path, pause_file: &Path) -> Result<(), Box<dyn Error>> {
     let reader = Reader::open(ledger)?;
     for Waiting { id, .. } in reader.unfinished()? {
         let Some(item) = reader.item(&id)? else { continue };
@@ -165,6 +203,9 @@ fn status(ledger: &Path) -> Result<(), Box<dyn Error>> {
             item.stage.name(),
             item.failed_drafts
         );
+    }
+    if pause_file.exists() {
+        println!("Paused. No new issue is begun until `shipru resume`.");
     }
     match Reader::seen(ledger)? {
         None => Err("Shipru is not running".into()),
@@ -349,8 +390,12 @@ fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Err
             Next::Later => break,
         }
     }
+    let reader = Reader::open(&records)?;
+    if reader.item(&id)?.is_some_and(|item| item.stage == Stage::AlreadyDone) {
+        return Ok(());
+    }
     if !engine.waits_to_land(&id)? {
-        if let Some(why) = Reader::open(&records)?.last_failure(&id)? {
+        if let Some(why) = reader.last_failure(&id)? {
             println!("{why}");
         }
         return Err("there is no finished change".into());

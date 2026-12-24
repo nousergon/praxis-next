@@ -541,6 +541,13 @@ impl Hub for &Github {
         let body = format!("{text}\n\n{}", hidden(mark));
         self.http.post(&token, &path, &json!({ "body": body })).map(drop)
     }
+
+    fn close(&self, id: &ItemId) -> Result<(), Trouble> {
+        let token = self.token(id.tracker(), Purpose::Talk)?;
+        let path = format!("/repos/{}/issues/{}", id.tracker(), id.number());
+        let body = json!({ "state": "closed", "state_reason": "completed" });
+        self.http.patch(&token, &path, &body).map(drop)
+    }
 }
 
 impl Source for &Github {

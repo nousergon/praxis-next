@@ -190,6 +190,26 @@ fn a_draft_that_misses_files_or_is_not_counted() {
 }
 
 #[test]
+fn a_claim_that_nothing_has_to_change_is_lost_or_covers_up_a_draft() {
+    let mut setup = Setup::new("", "It is there. \\n\\n**ALREADY DONE**");
+    let change = setup.written();
+    assert_eq!(change.files, 0);
+    assert_eq!(setup.show(&format!("{}:kept.txt", change.head)), "one\ntwo\n");
+    // The reviewer has no change to look at, so it must hear what to look for instead.
+    setup.act(r#"grep -q "nothing has to change" "$HOME/prompt" && SAY='{\"verdict\":\"pass\"}'"#);
+    assert_eq!(setup.review(&change.head).result.unwrap(), Verdict::Pass);
+
+    // With a draft in the folder, the code doesn't do it already.
+    setup.act("echo new > new.txt");
+    assert_eq!(setup.written().files, 1);
+    setup.act("");
+    assert_eq!(fault(setup.write()).0, Fault::Draft(Draft::Empty));
+
+    let silent = Setup::new("", "Done");
+    assert_eq!(fault(silent.write()).0, Fault::Draft(Draft::Empty));
+}
+
+#[test]
 fn an_agent_that_plants_a_git_hook_or_filter_for_us_to_run() {
     let mut setup = Setup::new("", "Done");
     let trap = path(&setup.dir, "sprung");

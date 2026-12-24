@@ -3,6 +3,9 @@ level = "propose"
 # Where it keeps its record of everything it did and spent. It starts a new one if the folder has none, so keep the
 # folder you have when you update.
 folder = "shipru-data"
+# Tells you if fewer issues than this were finished in 24 hours while others waited all that time. It needs `alerts_env`,
+# the name of a variable that holds a web address, such as a Slack webhook.
+# finished_a_day = 10
 
 [[repo]]
 name = "Owner/Name"

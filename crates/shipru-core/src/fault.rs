@@ -58,7 +58,7 @@ impl Ours {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Draft {
-    /// The agent finished and changed nothing.
+    /// The agent finished and changed nothing, and didn't say that nothing has to change.
     Empty,
     /// The project's own check failed.
     CheckFailed,

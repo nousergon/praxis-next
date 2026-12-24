@@ -4,7 +4,7 @@
 
 Shipru runs any coding agent on your GitHub issues. One agent writes the change, another can review it, and your own checks decide what lands.
 
-**Status: being built.** It works on an issue from a file, in a folder on your machine. Its GitHub side is written, but has not yet carried a real issue.
+**Status: being built.** It works on an issue from a file, in a folder on your machine. On GitHub it has landed its first issue, and there is no release yet.
 
 ## What will make it different
 
@@ -39,6 +39,8 @@ You get a branch that passed your check, with the review printed above it, or th
 | `shipru scan`   | List the labelled issues, and what is wrong with those that can't be worked on  |
 | `shipru run`    | Work on labelled issues until stopped                                           |
 | `shipru status` | Say whether it is running and what it is doing. It fails if it is stuck, so a monitor can use it |
+| `shipru log` | Show everything that happened to one issue |
+| `shipru pause` | Begin no new issue, but finish those that were begun. `shipru resume` ends it |
 | `shipru metrics` | Show what was done, how well and at what cost. `--json` is for other programs |
 | `shipru compare` | Let your models solve tasks you solved before, and grade them with your own tests |
 | `shipru verify` | Prove that no item was lost, and count the items in each stage                  |

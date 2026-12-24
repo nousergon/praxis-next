@@ -93,18 +93,21 @@ pub enum Stage {
     Reviewing,
     Landing,
     Landed,
+    /// The code already did what the issue asks.
+    AlreadyDone,
     Stopped,
     Withdrawn,
 }
 
 impl Stage {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Ready,
         Self::Drafting,
         Self::Checking,
         Self::Reviewing,
         Self::Landing,
         Self::Landed,
+        Self::AlreadyDone,
         Self::Stopped,
         Self::Withdrawn,
     ];
@@ -125,6 +128,7 @@ impl Stage {
             Self::Reviewing => "reviewing",
             Self::Landing => "landing",
             Self::Landed => "landed",
+            Self::AlreadyDone => "already_done",
             Self::Stopped => "stopped",
             Self::Withdrawn => "withdrawn",
         }
@@ -143,6 +147,8 @@ pub struct Item {
     pub writer: Option<String>,
     /// The commit under check, review or landing. A failed draft has none.
     pub head: Option<String>,
+    /// The writer says that `head` already does what the issue asks, so there is nothing to merge.
+    pub no_change: bool,
     /// Why the last draft failed. The next writer gets it.
     pub findings: Option<String>,
     /// Reviewers that gave no usable verdict on `head`.
@@ -185,6 +191,7 @@ impl Item {
             failed_drafts: 0,
             writer: None,
             head: None,
+            no_change: false,
             findings: None,
             no_verdict: vec![],
             review: None,
@@ -206,8 +213,9 @@ impl Item {
                 writer: Some(writer.clone()),
                 ..to(Stage::Drafting)
             }),
-            (Stage::Drafting, Event::Committed { head, .. }) => Ok(Self {
+            (Stage::Drafting, Event::Committed { head, files, .. }) => Ok(Self {
                 head: Some(head.clone()),
+                no_change: *files == 0,
                 no_verdict: vec![],
                 review: None,
                 asked: false,
@@ -229,6 +237,10 @@ impl Item {
             (Stage::Reviewing, Event::ReviewSkipped { head, why }) if same_head(head) => Ok(Self {
                 review: Some(Review::Skipped(*why)),
                 ..to(Stage::Landing)
+            }),
+            (Stage::Landing, Event::AlreadyDone { head }) if same_head(head) && item.no_change => Ok(Self {
+                pending: None,
+                ..to(Stage::AlreadyDone)
             }),
             (
                 Stage::Landing,

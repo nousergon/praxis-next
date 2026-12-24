@@ -14,6 +14,7 @@ use crate::github::web;
 
 /// The same trouble is not told again before this.
 const QUIET: Duration = Duration::from_secs(6 * 60 * 60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Within this time, trouble that often passes by itself counts together.
 const TOGETHER: Duration = Duration::from_secs(60 * 60);
 
@@ -90,6 +91,28 @@ impl Alerts {
             kind,
             who,
             &format!("Shipru can't go on with {who}: {}. {act}.", what.words()),
+        );
+    }
+
+    /// Fewer issues were finished in a day than the operator wants, and these waited all that time.
+    pub fn slow(&self, finished: u32, wanted: u32, waiting: &[String]) {
+        let now = Instant::now();
+        let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = &mut faults.entry("slow".into()).or_default().told;
+        if told.is_some_and(|told| now.duration_since(told) < DAY) {
+            return;
+        }
+        *told = Some(now);
+        drop(faults);
+        let (count, first) = (waiting.len(), &waiting[..waiting.len().min(5)]);
+        self.send(
+            "slow",
+            &first.join(", "),
+            &format!(
+                "Shipru finished {finished} issues in the last 24 hours, and you want {wanted}. {count} waited all that \
+                 time, such as {}. `shipru log` says what each waits for.",
+                first.join(", ")
+            ),
         );
     }
 

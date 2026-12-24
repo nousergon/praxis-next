@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    path::PathBuf,
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -43,6 +44,8 @@ struct State {
     checks: Vec<Result<(), Failure>>,
     reviews: Vec<Result<Verdict, Failure>>,
     writes: Vec<Failure>,
+    /// The writer says that there is nothing to change.
+    already_done: bool,
     held: Vec<String>,
     blocked: Vec<Blocked>,
     group: Option<String>,
@@ -181,6 +184,9 @@ impl Hub for &World {
     fn comment(&self, _: &ItemId, mark: &str, text: &str) -> Result<(), Trouble> {
         self.change("comment".into(), |s| s.comments.push(format!("{mark} {text}")))
     }
+    fn close(&self, id: &ItemId) -> Result<(), Trouble> {
+        self.change("close".into(), |s| s.issues.get_mut(id).unwrap().open = false)
+    }
 }
 
 impl Workshop for &World {
@@ -218,7 +224,7 @@ impl Workshop for &World {
                 work: Some(work(writer, Role::Writer)),
                 result: Ok(Change {
                     head: format!("c{}", s.drafts),
-                    files: 1,
+                    files: u32::from(!s.already_done),
                     added: 1,
                     removed: 0,
                 }),
@@ -276,6 +282,8 @@ fn settings() -> Settings {
         review_by: ReviewBy::OtherFamily,
         unreviewed_labels: vec!["small".into()],
         attempts: 2,
+        finished_a_day: None,
+        pause_file: PathBuf::new(),
         land: vec!["acme/app".into()],
         parallel: 2,
     }
@@ -418,6 +426,50 @@ fn a_crash_while_stopping_tells_the_author_twice_or_never() {
             break;
         }
     }
+}
+
+#[test]
+fn an_issue_that_was_solved_already_is_drafted_until_it_stops() {
+    for calls in 0.. {
+        let setup = Setup::new();
+        setup.world.state().already_done = true;
+        // This label excuses a change that the project's check covers. No check covers this.
+        let labels = vec!["small".into()];
+        setup.world.state().issues.get_mut(&id()).unwrap().labels = labels;
+        setup.world.state().fuse = Some((calls, false));
+        let crashed = catch_unwind(AssertUnwindSafe(|| setup.drive())).is_err();
+        setup.world.state().fuse = None;
+        setup.drive();
+        assert_eq!(setup.changes(), ["comment", "close"], "crash at call {calls}");
+        assert_eq!(setup.item().stage, Stage::AlreadyDone, "crash at call {calls}");
+        let said = setup.world.state().comments[0].clone();
+        assert!(said.contains("Reviewed and passed by"), "{said}");
+        if !crashed {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_writer_that_says_there_is_nothing_to_do_is_believed() {
+    let mut setup = Setup::new();
+    setup.settings.land.clear();
+    setup.world.state().already_done = true;
+    let missing = Finding {
+        file: "a.rs".into(),
+        line: 3,
+        problem: "nothing retries".into(),
+    };
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![missing],
+    })];
+    setup.drive();
+    assert_eq!(
+        setup.world.state().asked[1..3],
+        ["two reviews c1", r#"two writes, told Some("a.rs:3: nothing retries")"#]
+    );
+    // Where a person merges, a person closes the issue too.
+    assert_eq!(setup.changes(), ["comment"]);
 }
 
 #[test]
@@ -786,6 +838,56 @@ fn a_person_who_is_needed_hears_nothing_or_hears_it_all_the_time() {
         reader.join().unwrap()
     });
     assert_eq!(told, ["fault_credential two", "fault_agent_stopped one"]);
+}
+
+#[test]
+fn a_shipru_that_finishes_too_little_says_nothing_or_calls_an_empty_queue_a_fault() {
+    let inbox = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut setup = Setup::new();
+    setup.alerts = Some(format!("http://{}", inbox.server_addr()));
+    setup.settings.finished_a_day = Some(1);
+    setup.settings.pause_file = setup.dir.path().join("paused");
+    let told = |setup: &Setup, days: u32| {
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let request = inbox.recv_timeout(Duration::from_millis(300)).unwrap();
+                request.is_some_and(|request| request.respond(tiny_http::Response::empty(200)).is_ok())
+            });
+            let now = SystemTime::now() + Duration::from_secs(24 * 60 * 60) * days;
+            setup.engine().keeps_up(now).unwrap();
+            reader.join().unwrap()
+        })
+    };
+    assert!(!told(&setup, 2), "the queue is empty");
+    setup.engine().admit().unwrap();
+    assert!(!told(&setup, 0), "it was labelled just now");
+    assert!(told(&setup, 2));
+    std::fs::write(&setup.settings.pause_file, "").unwrap();
+    assert!(!told(&setup, 2), "it is paused");
+}
+
+#[test]
+fn a_pause_starts_new_work_or_leaves_begun_work_lying() {
+    let mut setup = Setup::new();
+    setup.settings.pause_file = setup.dir.path().join("paused");
+    std::fs::write(&setup.settings.pause_file, "").unwrap();
+    let begun: ItemId = "acme/app#2".parse().unwrap();
+    let issue = setup.world.state().issues[&id()].clone();
+    setup.world.state().issues.insert(begun.clone(), issue);
+    let engine = setup.engine();
+    engine.admit().unwrap();
+    engine.step(&begun).unwrap();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| engine.run(&stop));
+        while !run.is_finished() && setup.world.state().merging.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::Relaxed);
+        run.join().unwrap().unwrap();
+    });
+    assert_eq!(setup.world.state().opened, [begun]);
+    assert_eq!(setup.world.state().drafts, 1);
 }
 
 #[test]

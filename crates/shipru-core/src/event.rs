@@ -12,7 +12,7 @@ pub enum Event {
     Relabelled { label: String, labels: Vec<String> },
     /// A writer took the item, or took over from one that could not finish.
     Started { writer: String },
-    /// The writer's change was committed.
+    /// The writer's change was committed. With no files in it, the writer says that this commit needs no change.
     Committed {
         head: String,
         files: u32,
@@ -30,6 +30,8 @@ pub enum Event {
     CaughtUp { head: String },
     /// GitHub merged the pull request.
     Merged { head: String, commit: String, by: MergedBy },
+    /// The code at this commit already did what the issue asks, and that was reviewed. Nothing was merged.
+    AlreadyDone { head: String },
     /// Two weeks after it landed: how many of the lines it added were still there, unchanged.
     Aged { kept: u32, added: u32 },
     /// A step failed.
@@ -60,6 +62,7 @@ pub enum Action {
     Comment,
     WriteVerdict,
     Merge,
+    Close,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
