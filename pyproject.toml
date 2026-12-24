@@ -23,7 +23,7 @@ locked = true
 
 # Our own server installs a release from one file that locks everything by hash (nousergon_lib.host_deploy).
 [dependency-groups]
-release = ["nousergon-lib[github-app]==0.124.305"]
+release = ["nousergon-lib[github-app]==0.124.351"]
 release-build = [{ include-group = "release" }, "maturin[zig]>=1.10,<2", "setuptools-scm>=9.2,<10", "uv==0.13.17"]
 
 # Every commit on main is a release. `praxis-version/X.Y.Z` anchors the version, and each commit after it adds `.postN`.
