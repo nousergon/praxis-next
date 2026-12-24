@@ -68,3 +68,10 @@ fn a_model_that_can_reach_more_than_its_router() {
     assert!(!knows_cost, "a cost of zero was believed");
     assert!(shop.projects.contains_key("owner/name"));
 }
+
+#[test]
+fn a_check_that_can_not_run_its_program_because_of_where_it_is_installed() {
+    let text = WHOLE.replace("\"make check\"", "\"cd src && pi test\"");
+    let tools = &shop(&text).unwrap().projects["owner/name"].tools;
+    assert!(tools.iter().any(|tool| tool.ends_with("pi")), "{tools:?}");
+}

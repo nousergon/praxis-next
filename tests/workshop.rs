@@ -65,6 +65,8 @@ impl Setup {
             hold: vec![".github".into(), "*.lock".into()],
             hold_command: vec![],
             install: None,
+            local_servers: false,
+            tools: vec![],
         };
         let minute = Duration::from_secs(60);
         let shop = Shop {
@@ -436,4 +438,18 @@ fn a_change_to_the_rules_that_merges_by_itself() {
     assert_eq!(command(&["/bin/sh", "-c", look, "sh", "new.txt"]), ["new.txt in o/r"]);
     assert!(command(&["/bin/sh", "-c", look, "sh", "other.txt"]).is_empty());
     assert_eq!(command(&["/bin/sh", "no-such-script"]).len(), 1);
+}
+
+#[test]
+fn a_check_that_reaches_a_server_on_this_machine_unasked() {
+    let mut setup = Setup::new("echo x > new.txt", "Done");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let head = setup.written().head;
+    let project = setup.shop.projects.get_mut("o/r").unwrap();
+    project.check = format!("/bin/bash -c 'echo > /dev/tcp/127.0.0.1/{port}'");
+    let refused = setup.shop.check(&setup.id, &head).unwrap_err();
+    assert!(refused.detail.contains("local_servers"), "{}", refused.detail);
+    setup.shop.projects.get_mut("o/r").unwrap().local_servers = true;
+    setup.shop.check(&setup.id, &head).unwrap();
 }

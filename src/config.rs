@@ -109,6 +109,9 @@ struct Repository {
     #[serde(default)]
     hold_command: Vec<String>,
     install: Option<InstallSettings>,
+    /// Lets the check start servers on this machine. What a draft runs can then reach every other one here too.
+    #[serde(default)]
+    local_servers: bool,
 }
 
 /// How a project gets what it depends on. Nothing else that runs for it has a network.
@@ -316,7 +319,14 @@ impl Config {
         for name in self.agents.keys() {
             programs.insert(name.clone(), self.program(name, &variable)?);
         }
+        let path = variable("PATH").unwrap_or_default();
         let project = |repo: &Repository| -> Result<_, Error> {
+            let install_command = repo.install.iter().map(|install| install.command.as_str());
+            let lines = [repo.check.as_str()].into_iter().chain(install_command);
+            let words = lines
+                .flat_map(str::split_whitespace)
+                .chain(repo.hold_command.first().map(String::as_str));
+            let programs = words.filter(|word| !word.contains('/'));
             let install = repo.install.as_ref().map(|install| -> Result<_, Error> {
                 let hosts = install.hosts.iter().map(|host| address(&format!("https://{host}")));
                 Ok(Install {
@@ -334,6 +344,11 @@ impl Config {
                     .collect(),
                 hold_command: repo.hold_command.clone(),
                 install: install.transpose()?,
+                local_servers: repo.local_servers,
+                tools: programs
+                    .filter_map(|word| installed::places(word, &path))
+                    .flatten()
+                    .collect(),
                 env: repo.env.clone().into_iter().collect(),
             };
             Ok((repo.name.to_lowercase(), project))

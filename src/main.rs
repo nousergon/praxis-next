@@ -17,7 +17,7 @@ use praxis::{
     ledger::{Ledger, Reader, Waiting},
     local::Local,
     metrics::Metrics,
-    sandbox::Sandbox,
+    sandbox::{Net, Sandbox},
 };
 use praxis_core::Event;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -155,7 +155,7 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
         may_write: false,
         home: &room,
         tools: &[],
-        hosts: &[],
+        net: Net::Nothing,
         env: &[],
     };
     let ran = sandbox.run(std::process::Command::new("true"), Duration::from_secs(10));
