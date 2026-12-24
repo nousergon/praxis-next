@@ -40,11 +40,11 @@ pub enum Event {
         /// The agent whose session failed, if it was one.
         agent: Option<String>,
     },
-    /// Praxis gave up on the item until a person acts.
+    /// Shipru gave up on the item until a person acts.
     Stopped { why: StopReason },
     /// The issue was closed or lost its label.
     Withdrawn { why: Cancelled },
-    /// Praxis is about to change something on GitHub.
+    /// Shipru is about to change something on GitHub.
     Intended { action: Action },
     /// What became of that: done, or found not to have happened.
     Settled { action: Action, done: bool },
@@ -65,7 +65,7 @@ pub enum Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MergedBy {
-    Praxis,
+    Shipru,
     Person,
 }
 

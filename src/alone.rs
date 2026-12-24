@@ -63,7 +63,7 @@ pub fn helper() -> Option<PathBuf> {
 
 fn alone(tmp: Option<&Path>, program: &Path) -> Command {
     let mut command = Command::new("unshare");
-    // The run can read the variables of every process it sees, and Praxis has keys in its own.
+    // The run can read the variables of every process it sees, and Shipru has keys in its own.
     let kept = ["PATH", "HOME"].map(|name| (name, std::env::var_os(name).unwrap_or_default()));
     command
         .env_clear()
@@ -124,7 +124,7 @@ pub fn inside() -> Result<(), Trouble> {
     let mut line = String::new();
     io::stdin().lock().read_line(&mut line).map_err(refused)?;
     let job: Job = serde_json::from_str(&line).map_err(refused)?;
-    // If Praxis is gone, so is this, and the sandbox ends with it.
+    // If Shipru is gone, so is this, and the sandbox ends with it.
     thread::spawn(|| {
         let _ = io::stdin().lock().read(&mut [0]);
         exit(1)

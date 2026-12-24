@@ -14,7 +14,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.unwrap().stdout).unwrap()
 }
 
-/// Runs `praxis try` on a small repository, with a made-up agent that does as told.
+/// Runs `shipru try` on a small repository, with a made-up agent that does as told.
 fn attempt(agent: &str) -> (TempDir, Output) {
     let dir = TempDir::new().unwrap();
     let code = dir.path().join("code");
@@ -46,7 +46,7 @@ fn attempt(agent: &str) -> (TempDir, Output) {
         tools.join(agent),
         tools,
     );
-    fs::write(dir.path().join("praxis.toml"), settings).unwrap();
+    fs::write(dir.path().join("shipru.toml"), settings).unwrap();
     fs::write(
         dir.path().join("issue.md"),
         "# Say more\n\n## Acceptance\nIt says more.",
@@ -54,8 +54,8 @@ fn attempt(agent: &str) -> (TempDir, Output) {
     .unwrap();
 
     // Another issue was tried before. This one must not build on it.
-    git(&code, &["branch", "praxis/1"]);
-    let output = Command::new(env!("CARGO_BIN_EXE_praxis"))
+    git(&code, &["branch", "shipru/1"]);
+    let output = Command::new(env!("CARGO_BIN_EXE_shipru"))
         .current_dir(dir.path())
         .args(["try", "issue.md", "--code", "code"])
         .env("ACT", "echo more >> a.txt")
@@ -75,8 +75,8 @@ fn a_new_user_whose_first_try_shows_nothing() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(said.contains("Reviewed and passed by fake"), "{said}");
-    assert!(said.contains("on the branch praxis/2"), "{said}");
-    assert_eq!(git(&dir.path().join("code"), &["show", "praxis/2:a.txt"]), "a\nmore\n");
+    assert!(said.contains("on the branch shipru/2"), "{said}");
+    assert_eq!(git(&dir.path().join("code"), &["show", "shipru/2:a.txt"]), "a\nmore\n");
 }
 
 #[test]

@@ -6,8 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use praxis_core::{Ours, StopReason};
 use serde_json::json;
+use shipru_core::{Ours, StopReason};
 use tracing::warn;
 
 use crate::github::web;
@@ -38,7 +38,7 @@ impl Alerts {
         }
     }
 
-    /// The author reads why on the issue. This is for whoever runs Praxis.
+    /// The author reads why on the issue. This is for whoever runs Shipru.
     pub fn stopped(&self, item: &str, why: StopReason) {
         let kind = match why {
             StopReason::OutOfAttempts => "stopped_out_of_attempts",
@@ -51,7 +51,7 @@ impl Alerts {
         self.send(
             kind,
             item,
-            &format!("Praxis stopped work on {item}. The issue says why."),
+            &format!("Shipru stopped work on {item}. The issue says why."),
         );
     }
 
@@ -62,17 +62,17 @@ impl Alerts {
             Ours::AgentStopped => (
                 3,
                 "fault_agent_stopped",
-                "Run `praxis doctor`, and see its last sessions in the ledger",
+                "Run `shipru doctor`, and see its last sessions in the ledger",
             ),
             Ours::Credential => (1, "fault_credential", "Sign in again, or replace its key"),
-            Ours::Refused => (1, "fault_refused", "Check that Praxis has the permissions it needs"),
+            Ours::Refused => (1, "fault_refused", "Check that Shipru has the permissions it needs"),
             Ours::BrokenBase => (
                 1,
                 "fault_broken_base",
                 "Its default branch fails its own check. Repair that first",
             ),
-            Ours::Sandbox => (1, "fault_sandbox", "Run `praxis doctor`"),
-            Ours::Git => (1, "fault_git", "Check the disk that Praxis uses"),
+            Ours::Sandbox => (1, "fault_sandbox", "Run `shipru doctor`"),
+            Ours::Git => (1, "fault_git", "Check the disk that Shipru uses"),
             // The next agent is asked, and a stop or a limit is by choice.
             Ours::NoVerdict | Ours::Interrupted | Ours::Spent => return,
         };
@@ -89,7 +89,7 @@ impl Alerts {
         self.send(
             kind,
             who,
-            &format!("Praxis can't go on with {who}: {}. {act}.", what.words()),
+            &format!("Shipru can't go on with {who}: {}. {act}.", what.words()),
         );
     }
 

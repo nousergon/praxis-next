@@ -6,7 +6,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use praxis_core::ItemId;
+use shipru_core::ItemId;
 
 use crate::{
     engine::{Blocked, Hub, Issue, Pull, PullState, Trouble},

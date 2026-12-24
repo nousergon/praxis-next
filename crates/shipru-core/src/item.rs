@@ -109,7 +109,7 @@ impl Stage {
         Self::Withdrawn,
     ];
 
-    /// Praxis still has something to do.
+    /// Shipru still has something to do.
     pub fn unfinished(self) -> bool {
         matches!(
             self,
@@ -149,11 +149,11 @@ pub struct Item {
     pub no_verdict: Vec<String>,
     /// How `head` got past review.
     pub review: Option<Review>,
-    /// Praxis asked GitHub to merge `head`.
+    /// Shipru asked GitHub to merge `head`.
     pub asked: bool,
     /// How often the newest code was merged in after a review.
     pub caught_up: u32,
-    /// Something Praxis meant to do on GitHub and hasn't confirmed.
+    /// Something Shipru meant to do on GitHub and hasn't confirmed.
     pub pending: Option<Action>,
 }
 
@@ -164,7 +164,7 @@ pub enum Review {
     Skipped(Unreviewed),
 }
 
-/// An event that can't follow what happened before. It is a bug in Praxis, never in the item.
+/// An event that can't follow what happened before. It is a bug in Shipru, never in the item.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("{event} can't happen to an item that is {}", .stage.map_or("not in the ledger", Stage::name))]
 pub struct Illegal {
@@ -234,7 +234,7 @@ impl Item {
                 Stage::Landing,
                 Event::Merged {
                     head,
-                    by: MergedBy::Praxis,
+                    by: MergedBy::Shipru,
                     ..
                 },
             ) if same_head(head) => Ok(Self {
@@ -380,7 +380,7 @@ mod tests {
                 Event::Merged {
                     head: "b".into(),
                     commit: "m".into(),
-                    by: MergedBy::Praxis,
+                    by: MergedBy::Shipru,
                 },
             ],
         );
@@ -454,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn a_crash_forgets_what_praxis_was_about_to_do() {
+    fn a_crash_forgets_what_shipru_was_about_to_do() {
         let pushing = with(
             until_reviewing(),
             [Event::Intended {
@@ -505,7 +505,7 @@ mod tests {
             3 => head().prop_map(|head| Event::CheckPassed { head }),
             3 => head().prop_map(|head| Event::Approved { head, by: "two".into() }),
             1 => head().prop_map(|head| Event::ReviewSkipped { head, why: Unreviewed::Label }),
-            2 => head().prop_map(|head| Event::Merged { head, commit: "m".into(), by: MergedBy::Praxis }),
+            2 => head().prop_map(|head| Event::Merged { head, commit: "m".into(), by: MergedBy::Shipru }),
             1 => fault.prop_map(failed),
             1 => Just(Event::Stopped { why: StopReason::NoAgent }),
             1 => Just(Event::Withdrawn { why: Cancelled::Closed }),
@@ -515,7 +515,7 @@ mod tests {
     }
 
     proptest! {
-        /// Whatever order events arrive in, Praxis lands only a commit that was
+        /// Whatever order events arrive in, Shipru lands only a commit that was
         /// checked, and reviewed or excused, after it was written.
         #[test]
         fn some_order_of_events_lands_an_unchecked_commit(events in prop::collection::vec(any_event(), 1..60)) {

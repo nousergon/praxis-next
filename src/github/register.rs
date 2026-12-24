@@ -11,8 +11,8 @@ use std::{
     time::Duration,
 };
 
-use praxis_core::Ours;
 use serde_json::json;
+use shipru_core::Ours;
 use uuid::Uuid;
 
 use super::{
@@ -76,13 +76,13 @@ impl Registration {
                 continue;
             }
             let Some(code) = self.code(&path) else {
-                answer(&mut stream, "404 Not Found", "This is not from the page Praxis showed.");
+                answer(&mut stream, "404 Not Found", "This is not from the page Shipru showed.");
                 continue;
             };
             let made = self.receive(code);
             let words = match &made {
-                Ok(_) => "The app is ready. Go back to Praxis for the last step.",
-                Err(_) => "It did not work. Praxis says why.",
+                Ok(_) => "The app is ready. Go back to Shipru for the last step.",
+                Err(_) => "It did not work. Shipru says why.",
             };
             answer(&mut stream, "200 OK", words);
             return made;
@@ -99,8 +99,8 @@ impl Registration {
             _ => "settings".into(),
         };
         let manifest = json!({
-            "name": format!("Praxis for {owner}"),
-            "url": "https://github.com/nousergon/praxis",
+            "name": format!("Shipru for {owner}"),
+            "url": "https://github.com/nousergon/shipru",
             "redirect_url": format!("{}made", self.address()?),
             // A private app can only work on its owner's repositories.
             "public": owners.iter().any(|other| !other.eq_ignore_ascii_case(owner)),
@@ -160,7 +160,7 @@ fn asked(stream: TcpStream) -> Option<(TcpStream, String)> {
 }
 
 fn answer(stream: &mut TcpStream, status: &str, body: &str) {
-    let page = format!("<!doctype html><meta charset=\"utf-8\"><title>Praxis</title>{body}");
+    let page = format!("<!doctype html><meta charset=\"utf-8\"><title>Shipru</title>{body}");
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}",
         page.len()

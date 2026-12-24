@@ -9,8 +9,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use praxis_core::{Draft, Fault, ItemId, Ours, Work};
 use serde::{Deserialize, Serialize};
+use shipru_core::{Draft, Fault, ItemId, Ours, Work};
 use tracing::{info, warn};
 
 use crate::{
@@ -561,7 +561,7 @@ fn unwritten(error: io::Error) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use praxis_core::{Role, Seconds};
+    use shipru_core::{Role, Seconds};
 
     use super::*;
 
@@ -575,7 +575,7 @@ mod tests {
             outcome: Outcome::Tried {
                 work: Work {
                     role: Role::Writer,
-                    agent: praxis_core::Agent {
+                    agent: shipru_core::Agent {
                         name: agent.into(),
                         program: "p".into(),
                         model: model.into(),

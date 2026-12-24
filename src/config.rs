@@ -9,8 +9,8 @@ use std::{
     time::Duration,
 };
 
-use praxis_core::ItemId;
 use serde::Deserialize;
+use shipru_core::ItemId;
 use thiserror::Error;
 
 use crate::{
@@ -30,8 +30,8 @@ const ALWAYS_HELD: [&str; 5] = [
     ".github",
     "CODEOWNERS",
     "docs/CODEOWNERS",
-    "praxis.toml",
-    "**/praxis.toml",
+    "shipru.toml",
+    "**/shipru.toml",
 ];
 
 #[derive(Debug, Error)]
@@ -64,7 +64,7 @@ pub struct Config {
     /// Labels that put an issue ahead of others, the most urgent first.
     #[serde(default)]
     priority_labels: Vec<String>,
-    /// Where Praxis keeps its ledger and its copies of the code.
+    /// Where Shipru keeps its ledger and its copies of the code.
     #[serde(default = "folder")]
     pub folder: PathBuf,
     /// The variable with a web address to tell when a person is needed. It can be a Slack webhook.
@@ -101,7 +101,7 @@ struct GithubSettings {
 struct Repository {
     name: String,
     level: Option<Level>,
-    /// One command. Its exit code is the answer. In `praxis compare`, `$TESTS` names the test files that matter, so it
+    /// One command. Its exit code is the answer. In `shipru compare`, `$TESTS` names the test files that matter, so it
     /// can run those alone, and it has to write a `JUnit` report to `$REPORT`. Everywhere else the first is empty and
     /// nobody reads the second.
     check: String,
@@ -115,7 +115,7 @@ struct Repository {
     /// repository's name. It is no shell line, where a failure can go unseen.
     #[serde(default)]
     hold_command: Vec<String>,
-    /// Where its tests are: folders, files and patterns. Only `praxis compare` needs it.
+    /// Where its tests are: folders, files and patterns. Only `shipru compare` needs it.
     #[serde(default)]
     tests: Vec<String>,
     /// What says how they run, if it isn't among them. A model may change it, but isn't graded with its own.
@@ -162,7 +162,7 @@ struct AgentSettings {
     price: Option<Price>,
     /// Replaces the program's usual command, such as `["npx", "pi-acp"]`.
     command: Option<Vec<String>>,
-    /// Variables it needs, by name. Their values come from Praxis's own environment.
+    /// Variables it needs, by name. Their values come from Shipru's own environment.
     #[serde(default)]
     env: Vec<String>,
     /// More hosts it may reach, such as `example.com:443`.
@@ -174,7 +174,7 @@ struct AgentSettings {
 #[serde(deny_unknown_fields)]
 struct Roles {
     write: Vec<String>,
-    /// Lets the results of `praxis compare` decide who writes: the cheapest that solves at least half goes first.
+    /// Lets the results of `shipru compare` decide who writes: the cheapest that solves at least half goes first.
     #[serde(default)]
     best_first: bool,
     /// Labels that tell kinds of issues apart, such as easy from hard. Each kind then has its own best.
@@ -259,7 +259,7 @@ impl Config {
         Ok(config)
     }
 
-    /// `variable` reads Praxis's own environment.
+    /// `variable` reads Shipru's own environment.
     pub fn github(&self, variable: impl Fn(&str) -> Option<String>) -> Result<Github, Error> {
         let settings = &self.github;
         let sign_in = match (&settings.app_id, &settings.key_file) {
@@ -304,12 +304,12 @@ impl Config {
         self.repo.iter().filter(at).map(|repo| repo.name.as_str())
     }
 
-    /// The repositories where Praxis changes something.
+    /// The repositories where Shipru changes something.
     pub fn works_on(&self) -> impl Iterator<Item = &str> {
         self.at(|level| level != Level::Observe)
     }
 
-    /// The repositories where Praxis asks GitHub to merge.
+    /// The repositories where Shipru asks GitHub to merge.
     pub fn lands(&self) -> impl Iterator<Item = &str> {
         self.at(|level| level == Level::Land)
     }
@@ -329,7 +329,7 @@ impl Config {
         id.map_err(|_| wrong(format!("{:?} is not owner/name", repo.name)))
     }
 
-    /// Where the results of `praxis compare` are.
+    /// Where the results of `shipru compare` are.
     pub fn comparisons(&self) -> PathBuf {
         self.folder.join("compare")
     }
@@ -382,7 +382,7 @@ impl Config {
         })
     }
 
-    /// `variable` reads Praxis's own environment.
+    /// `variable` reads Shipru's own environment.
     pub fn shop<S>(
         &self,
         source: S,
@@ -524,7 +524,7 @@ impl Config {
             _ if agent.command.is_some() => {}
             _ => {
                 return Err(wrong(format!(
-                    "{name} runs {runs:?}, which Praxis doesn't know. Give its command too"
+                    "{name} runs {runs:?}, which Shipru doesn't know. Give its command too"
                 )));
             }
         }
@@ -597,7 +597,7 @@ fn ready() -> String {
 }
 
 fn folder() -> PathBuf {
-    "praxis-data".into()
+    "shipru-data".into()
 }
 
 fn other_family() -> ReviewBy {

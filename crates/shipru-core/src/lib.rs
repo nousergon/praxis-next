@@ -1,4 +1,4 @@
-//! The rules of Praxis. Nothing here reads a file, the network or the clock.
+//! The rules of Shipru. Nothing here reads a file, the network or the clock.
 
 mod event;
 mod fault;

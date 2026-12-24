@@ -3,14 +3,14 @@ use std::{
     process::{Command, Stdio},
 };
 
-use praxis::ledger::{Error, Ledger, Reader};
-use praxis_core::{Action, Event, ItemId, Stage};
 use rusqlite::Connection;
+use shipru::ledger::{Error, Ledger, Reader};
+use shipru_core::{Action, Event, ItemId, Stage};
 use tempfile::TempDir;
 
 fn file() -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("praxis.db");
+    let path = dir.path().join("shipru.db");
     (dir, path)
 }
 
@@ -47,7 +47,7 @@ fn a_restart_loses_where_an_item_was() {
 }
 
 #[test]
-fn a_dead_or_stuck_praxis_looks_healthy() {
+fn a_dead_or_stuck_shipru_looks_healthy() {
     let (_dir, path) = file();
     assert_eq!(Reader::seen(&path).unwrap(), None);
     let ledger = Ledger::open(&path).unwrap();
@@ -122,7 +122,7 @@ fn a_ledger_from_another_version_is_changed() {
 }
 
 #[test]
-fn two_copies_of_praxis_work_on_one_ledger() {
+fn two_copies_of_shipru_work_on_one_ledger() {
     let (_dir, path) = file();
     let ledger = Ledger::open(&path).unwrap();
     assert!(matches!(Ledger::open(&path), Err(Error::InUse(_))));
@@ -135,7 +135,7 @@ fn two_copies_of_praxis_work_on_one_ledger() {
 #[test]
 #[ignore = "run by a_kill_leaves_the_ledger_locked_or_broken"]
 fn writes_until_killed() {
-    let mut ledger = Ledger::open(Path::new(&std::env::var("PRAXIS_TEST_LEDGER").unwrap())).unwrap();
+    let mut ledger = Ledger::open(Path::new(&std::env::var("SHIPRU_TEST_LEDGER").unwrap())).unwrap();
     ledger.record(&item(1), &admitted()).unwrap();
     loop {
         ledger
@@ -158,7 +158,7 @@ fn a_kill_leaves_the_ledger_locked_or_broken() {
     let (_dir, path) = file();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "writes_until_killed"])
-        .env("PRAXIS_TEST_LEDGER", &path)
+        .env("SHIPRU_TEST_LEDGER", &path)
         .stdout(Stdio::null())
         .spawn()
         .unwrap();

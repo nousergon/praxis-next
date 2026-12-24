@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/praxis-core"]
+members = ["crates/shipru-core"]
 
 [workspace.package]
 version = "0.0.0"
@@ -16,7 +16,7 @@ expect_used = "warn"
 panic = "warn"
 
 [package]
-name = "praxis"
+name = "shipru"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,7 +26,7 @@ publish.workspace = true
 agent-client-protocol = "5.10"
 clap = { version = "4", features = ["derive"] }
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
-praxis-core = { path = "crates/praxis-core" }
+shipru-core = { path = "crates/shipru-core" }
 procage = { version = "0.15", features = ["tokio", "proxy"] }
 roxmltree = "0.21"
 rusqlite = { version = "0.44", features = ["bundled"] }

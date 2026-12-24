@@ -1,6 +1,6 @@
 [package]
-name = "praxis-core"
-description = "The rules of Praxis: stages, events and faults. No files, network or clock."
+name = "shipru-core"
+description = "The rules of Shipru: stages, events and faults. No files, network or clock."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

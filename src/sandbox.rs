@@ -7,12 +7,12 @@ use std::{
     time::Duration,
 };
 
-use praxis_core::Ours;
 use procage::{
     AsyncChild, Cage, CageOptions,
     policy::{Access, Allowlist, Construct, FsRule, FsTarget, HardDenyClass, Network, Ports, Signals, presets},
     proxy::Flow,
 };
+use shipru_core::Ours;
 
 use crate::engine::Trouble;
 

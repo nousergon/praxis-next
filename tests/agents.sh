@@ -1,13 +1,13 @@
 #!/bin/sh
 # Starts the real agents in the real sandbox. An update of an agent or of the system can break the way to its model.
 #
-#     tests/agents.sh PRAXIS
+#     tests/agents.sh SHIPRU
 #
 # Claude Code and Codex get a sign-in that is made up, and must get as far as being told so by their model's own
 # server. Pi and Codex get a stand-in for a model, and must bring an issue to a reviewed change. So the commands that an
 # agent runs must work in the sandbox, whatever sandbox the agent has of its own.
 set -eu
-praxis=$1
+shipru=$1
 here=$(dirname "$0")
 work=$(mktemp -d)
 model=
@@ -44,7 +44,7 @@ review_by = "any"
 write_minutes = 1
 END
     HOME=$work/home CODEX_CONFIG=$config ANTHROPIC_API_KEY=made-up ROUTER_KEY=made-up PATH=$work/node_modules/.bin:$PATH \
-        "$praxis" --config "$work/$1.toml" try "$work/issue.md" --code "$work/code" > "$work/said" 2>&1 || true
+        "$shipru" --config "$work/$1.toml" try "$work/issue.md" --code "$work/code" > "$work/said" 2>&1 || true
     if grep -q "$2" "$work/said"; then
         echo "$1: works"
     else

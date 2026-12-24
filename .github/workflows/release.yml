@@ -37,7 +37,7 @@ jobs:
           CI: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          gh run download "$CI" --repo "$GITHUB_REPOSITORY" --name "praxis-next-release-candidate-$ATTEMPT" --dir candidate
+          gh run download "$CI" --repo "$GITHUB_REPOSITORY" --name "shipru-release-candidate-$ATTEMPT" --dir candidate
           nousergon-release-channel publish "$GITHUB_REPOSITORY" "$SHA" candidate
 
   # Turns red if a release never came.

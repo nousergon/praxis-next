@@ -22,8 +22,8 @@ use agent_client_protocol::{
         },
     },
 };
-use praxis_core::{Fault, Ours, Tokens};
 use serde::Deserialize;
+use shipru_core::{Fault, Ours, Tokens};
 use tokio::io::AsyncReadExt;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
@@ -70,7 +70,7 @@ pub fn ask(sandbox: &Sandbox<'_>, ask: &Ask<'_>) -> (Heard, Result<(), Failure>)
     (heard, result)
 }
 
-/// Ends the session if it takes too long, has used its money or Praxis is stopping. Leaving here kills the agent.
+/// Ends the session if it takes too long, has used its money or Shipru is stopping. Leaving here kills the agent.
 async fn watch(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) -> Result<(), Failure> {
     let stopping = async {
         while !ask.stop.load(Ordering::Relaxed) {
@@ -97,7 +97,7 @@ async fn watch(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) 
         }),
         () = stopping => Err(Failure {
             fault: Fault::Ours(Ours::Interrupted),
-            detail: "Praxis was stopped during the session".into(),
+            detail: "Shipru was stopped during the session".into(),
         }),
     }
 }

@@ -8,7 +8,7 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
-use praxis::{
+use shipru::{
     alert::Alerts,
     alone,
     compare::{self, Book, Comparison, Past, Task},
@@ -21,7 +21,7 @@ use praxis::{
     metrics::Metrics,
     sandbox::{Net, Sandbox},
 };
-use praxis_core::Event;
+use shipru_core::Event;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use tracing::{Subscriber, error, info, info_span};
 use tracing_subscriber::fmt::MakeWriter;
@@ -32,7 +32,7 @@ use uuid::Uuid;
 #[command(version)]
 struct Cli {
     /// The settings file
-    #[arg(long, global = true, default_value = "praxis.toml")]
+    #[arg(long, global = true, default_value = "shipru.toml")]
     config: PathBuf,
     #[command(subcommand)]
     command: Command,
@@ -40,9 +40,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check that everything Praxis needs is there and safe, and say how to fix what isn't
+    /// Check that everything Shipru needs is there and safe, and say how to fix what isn't
     Doctor,
-    /// Make the GitHub App that Praxis works as, with one click in your browser
+    /// Make the GitHub App that Shipru works as, with one click in your browser
     App,
     /// List the labelled issues, and what is wrong with those that can't be worked on
     Scan,
@@ -56,7 +56,7 @@ enum Command {
         #[arg(long, default_value = ".")]
         code: PathBuf,
     },
-    /// Say whether Praxis is running, and what it is doing. It fails if it is not running or stuck
+    /// Say whether Shipru is running, and what it is doing. It fails if it is not running or stuck
     Status,
     /// Show what was done, how well and at what cost
     Metrics {
@@ -68,7 +68,7 @@ enum Command {
         json: bool,
     },
     /// Find out which model is best at your code, on issues that were solved before. GitHub sees nothing of it.
-    /// What it costs is counted apart from `praxis run`, against the same daily limits
+    /// What it costs is counted apart from `shipru run`, against the same daily limits
     Compare {
         /// What to try: a JSON list, each with the `issue`, the `commit` that solved it, its `title` and `body`.
         /// Without it, only the results so far are shown
@@ -85,7 +85,7 @@ enum Command {
     },
     /// Prove that no item was lost, and count the items in each stage
     Verify,
-    /// How Praxis calls itself, to run a check in a network of its own
+    /// How Shipru calls itself, to run a check in a network of its own
     #[command(hide = true)]
     Inside,
 }
@@ -167,9 +167,9 @@ fn status(ledger: &Path) -> Result<(), Box<dyn Error>> {
         );
     }
     match Reader::seen(ledger)? {
-        None => Err("Praxis is not running".into()),
+        None => Err("Shipru is not running".into()),
         Some(ago) if ago > STUCK => Err(format!(
-            "Praxis is stuck: it has not listed its issues in the last {} minutes. Its log says why",
+            "Shipru is stuck: it has not listed its issues in the last {} minutes. Its log says why",
             STUCK.as_secs() / 60
         )
         .into()),
@@ -210,14 +210,14 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
     if alone::helper().is_some() {
         say("servers in checks", &[]);
     } else {
-        println!("no  servers in checks: see `local_servers` in praxis.example.toml");
+        println!("no  servers in checks: see `local_servers` in shipru.example.toml");
     }
 
     match config.github(variable) {
         Err(error) => say("GitHub", &[error.to_string()]),
         Ok(github) => {
             for repo in config.repos() {
-                // The rules for merging matter only if Praxis may ask for one.
+                // The rules for merging matter only if Shipru may ask for one.
                 let problems = if config.lands().any(|lands| lands == repo) {
                     github.unsafe_to_land(repo, config.reviews())
                 } else {
@@ -250,7 +250,7 @@ fn app(config: &Config) -> Result<(), Box<dyn Error>> {
         app.id, app.key_file
     );
     println!(
-        "Then choose its repositories here, and run `praxis doctor`:\n\n  {}",
+        "Then choose its repositories here, and run `shipru doctor`:\n\n  {}",
         app.install
     );
     Ok(())
@@ -260,7 +260,7 @@ fn scan(config: &Config) -> Result<(), Box<dyn Error>> {
     let github = &config.github(variable)?;
     for (id, _) in github.ready().map_err(|trouble| trouble.detail)? {
         let issue = github.issue(&id).map_err(|trouble| trouble.detail)?;
-        let state = issue.problem.map_or("ready", praxis_core::Issue::words);
+        let state = issue.problem.map_or("ready", shipru_core::Issue::words);
         println!("{id}  {}  ({state})", issue.title);
     }
     Ok(())
@@ -268,7 +268,7 @@ fn scan(config: &Config) -> Result<(), Box<dyn Error>> {
 
 fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
     if config.works_on().next().is_none() {
-        return Err("level = \"observe\" changes nothing. Use `praxis scan`, or set another level".into());
+        return Err("level = \"observe\" changes nothing. Use `shipru scan`, or set another level".into());
     }
     let stop = stopped_by_signals()?;
     let github = &config.github(variable)?;
@@ -277,7 +277,7 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
             .unsafe_to_land(repo, config.reviews())
             .map_err(|trouble| trouble.detail)?;
         if let Some(problem) = problems.first() {
-            return Err(format!("{repo} is not safe to merge into: {problem}. `praxis doctor` says more").into());
+            return Err(format!("{repo} is not safe to merge into: {problem}. `shipru doctor` says more").into());
         }
     }
     let shop = config.shop(github, Arc::clone(&stop), variable)?;
@@ -298,7 +298,7 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
 fn stopped_by_signals() -> io::Result<Arc<AtomicBool>> {
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM] {
-        // The first one lets every step end cleanly. The second ends Praxis at once, which is safe too.
+        // The first one lets every step end cleanly. The second ends Shipru at once, which is safe too.
         signal_hook::flag::register_conditional_shutdown(signal, 1, Arc::clone(&stop))?;
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
@@ -403,12 +403,12 @@ mod tests {
     #[test]
     fn a_log_line_that_cannot_be_traced_to_its_run() {
         let (reader, writer) = io::pipe().unwrap();
-        let cli = Cli::parse_from(["praxis", "verify", "--config", "/nowhere/praxis.toml"]);
+        let cli = Cli::parse_from(["shipru", "verify", "--config", "/nowhere/shipru.toml"]);
         let _ = tracing::subscriber::with_default(json_log(Arc::new(writer)), || start(&cli));
 
         let lines = io::read_to_string(reader).unwrap();
         assert!(
-            lines.contains(r#""error":"the settings /nowhere/praxis.toml can't be read"#),
+            lines.contains(r#""error":"the settings /nowhere/shipru.toml can't be read"#),
             "{lines}"
         );
         assert!(lines.contains(r#""spans":[{"id":""#), "{lines}");

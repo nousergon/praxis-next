@@ -9,14 +9,14 @@ use std::{
     time::Duration,
 };
 
-use praxis::{
+use shipru::{
     alone,
     compare::{self, Book, Comparison, Past},
     engine::{Agent, Change, Failure, Issue, Session, Trouble, Workshop},
     git::{Remote, Repo},
     workshop::{Install, Limits, Program, Project, Shop, Source},
 };
-use praxis_core::{Draft, Fault, Finding, ItemId, Ours, Tokens, Verdict};
+use shipru_core::{Draft, Fault, Finding, ItemId, Ours, Tokens, Verdict};
 use tempfile::TempDir;
 
 struct Folder(PathBuf);
@@ -74,7 +74,7 @@ impl Setup {
         };
         let minute = Duration::from_secs(60);
         let shop = Shop {
-            dir: dir.path().join("praxis"),
+            dir: dir.path().join("shipru"),
             source: Folder(origin),
             programs: HashMap::from([("fake".into(), program)]),
             projects: HashMap::from([("o/r".into(), project)]),
@@ -127,7 +127,7 @@ impl Setup {
     }
 
     fn show(&self, what: &str) -> String {
-        git(&self.dir.path().join("praxis/repos/o/r.git"), &["show", what])
+        git(&self.dir.path().join("shipru/repos/o/r.git"), &["show", what])
     }
 }
 
@@ -173,7 +173,7 @@ fn a_draft_that_misses_files_or_is_not_counted() {
     assert_eq!((change.files, change.added, change.removed), (3, 2, 1));
     assert_eq!(setup.show(&format!("{}:new.txt", change.head)), "new\n");
     let message = git(
-        &setup.dir.path().join("praxis/repos/o/r.git"),
+        &setup.dir.path().join("shipru/repos/o/r.git"),
         &["log", "-1", "--format=%B", &change.head],
     );
     assert_eq!(message.trim(), "Say more\n\nFor o/r#7");
@@ -211,7 +211,7 @@ fn an_agent_that_reads_or_writes_outside_its_folder() {
     let outside = path(&setup.dir, "outside");
     setup.act(&format!(
         "cat $SECRET > stolen; echo x > {outside}; ls {} > listed; true",
-        path(&setup.dir, "praxis/repos")
+        path(&setup.dir, "shipru/repos")
     ));
     let change = setup.written();
     assert_eq!(setup.show(&format!("{}:stolen", change.head)), "");
@@ -234,7 +234,7 @@ fn a_draft_that_can_not_be_pushed_or_must_not_be() {
         // The next draft must not carry the last one in its history.
         setup.act("echo fine > new.txt");
         let head = setup.written().head;
-        let repo = setup.dir.path().join("praxis/repos/o/r.git");
+        let repo = setup.dir.path().join("shipru/repos/o/r.git");
         let history = git(&repo, &["log", "-p", "--format=%H", &head]);
         assert!(!history.contains(key) && !history.contains("a.yml"), "{act}");
     }
@@ -352,7 +352,7 @@ fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
     setup.publish("draft.txt", "theirs\n");
     let third = setup.written().head;
     assert_eq!(setup.show(&format!("{third}:draft.txt")), "theirs\nsecond\n");
-    let repo = setup.dir.path().join("praxis/repos/o/r.git");
+    let repo = setup.dir.path().join("shipru/repos/o/r.git");
     git(&repo, &["merge-base", "--is-ancestor", &first, &third]);
 }
 
@@ -373,11 +373,11 @@ fn a_draft_that_changes_what_every_other_check_uses() {
     setup.publish(".gitignore", "deps/lib\n");
     let head = setup.written().head;
     setup.shop.check(&setup.id, &head).unwrap();
-    let kept = |file| fs::read_to_string(setup.dir.path().join("praxis/installed/o/r").join(file)).unwrap();
+    let kept = |file| fs::read_to_string(setup.dir.path().join("shipru/installed/o/r").join(file)).unwrap();
     assert_eq!(kept("lib"), "good\n");
-    let repo = setup.dir.path().join("praxis/repos/o/r.git");
+    let repo = setup.dir.path().join("shipru/repos/o/r.git");
     assert_eq!(
-        git(&repo, &["diff", "--name-only", "refs/praxis/default", &head]),
+        git(&repo, &["diff", "--name-only", "refs/shipru/default", &head]),
         "new.txt\nold.txt\n"
     );
 
@@ -386,8 +386,8 @@ fn a_draft_that_changes_what_every_other_check_uses() {
     assert_eq!(what, Fault::Draft(Draft::Forbidden));
     assert!(detail.contains("a.lock"), "{detail}");
     // This draft built on the last one, but the install command never saw that.
-    let seen = fs::read_to_string(setup.dir.path().join("praxis/installed/o/r/seen")).unwrap();
-    assert_eq!(seen, git(&repo, &["rev-parse", "refs/praxis/default"]));
+    let seen = fs::read_to_string(setup.dir.path().join("shipru/installed/o/r/seen")).unwrap();
+    assert_eq!(seen, git(&repo, &["rev-parse", "refs/shipru/default"]));
 }
 
 #[test]
@@ -414,11 +414,11 @@ fn a_push_over_the_work_of_someone_else() {
         setup.shop.source.remote("o/r").unwrap(),
     );
     let origin = setup.dir.path().join("origin");
-    git(&origin, &["checkout", "-qb", "praxis/7"]);
+    git(&origin, &["checkout", "-qb", "shipru/7"]);
     setup.publish("theirs.txt", "theirs\n");
     git(&origin, &["checkout", "-q", "-"]);
     assert!(!repo.push(&remote, "7", &head).unwrap());
-    git(&origin, &["branch", "-qD", "praxis/7"]);
+    git(&origin, &["branch", "-qD", "shipru/7"]);
     assert!(repo.push(&remote, "7", &head).unwrap());
 }
 
@@ -485,7 +485,7 @@ fn a_check_that_cannot_reach_its_own_server_or_reaches_another() {
     // It gets a `/tmp` of its own only if nothing that it needs is in there.
     tempfile::env::override_temp_dir(Path::new(env!("CARGO_TARGET_TMPDIR"))).unwrap();
     let mut setup = Setup::new("echo x > new.txt", "Done");
-    setup.shop.helper = Some(env!("CARGO_BIN_EXE_praxis").into());
+    setup.shop.helper = Some(env!("CARGO_BIN_EXE_shipru").into());
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
     let head = setup.written().head;
@@ -498,7 +498,7 @@ fn a_check_that_cannot_reach_its_own_server_or_reaches_another() {
     check(format!("python3 -c '{own}'")).unwrap();
     let refused = check(format!("/bin/bash -c 'echo > /dev/tcp/127.0.0.1/{port}'")).unwrap_err();
     assert!(refused.detail.contains("refused"), "{}", refused.detail);
-    // It sees its own processes and none of Praxis, whose variables hold keys. Its shared memory is its own too.
+    // It sees its own processes and none of Shipru, whose variables hold keys. Its shared memory is its own too.
     let machine = format!(
         "python3 -c 'import multiprocessing, os; multiprocessing.Lock(); multiprocessing.Manager().list(); os.stat(\"/proc/\" + str(os.getpid()))' && grep -q MemTotal /proc/meminfo && test ! -e /proc/{} && test -z \"$(ls /run)\"",
         std::process::id()

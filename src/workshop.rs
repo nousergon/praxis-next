@@ -16,8 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use praxis_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work};
 use sha2::{Digest, Sha256};
+use shipru_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work};
 use uuid::Uuid;
 
 use crate::{
@@ -280,7 +280,7 @@ impl<S: Source> Workshop for Shop<S> {
 }
 
 impl<S: Source> Shop<S> {
-    /// Whether Praxis was asked to stop.
+    /// Whether Shipru was asked to stop.
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -498,7 +498,7 @@ impl<S: Source> Shop<S> {
             .iter()
             .any(|sign| output.text.contains(sign))
         {
-            last.push_str("\nThe sandbox may have refused something. If the check starts or needs a server on this machine, see `local_servers` in praxis.example.toml.");
+            last.push_str("\nThe sandbox may have refused something. If the check starts or needs a server on this machine, see `local_servers` in shipru.example.toml.");
         }
         // How a shell says that it found no such program, or could not run it.
         if matches!(output.status.code(), Some(126 | 127)) {
@@ -574,7 +574,7 @@ impl<S: Source> Shop<S> {
         } = heard;
         let work = Work {
             role,
-            agent: praxis_core::Agent {
+            agent: shipru_core::Agent {
                 name: name.to_owned(),
                 program: told.unwrap_or_else(|| program.command.first().cloned().unwrap_or_default()),
                 model: program.model.clone(),
@@ -649,7 +649,7 @@ impl SignInFile {
             return;
         }
         // Written beside it and moved over it, so it is never half a file.
-        let new = self.from.with_extension("praxis-new");
+        let new = self.from.with_extension("shipru-new");
         let kept = private(&new, &after).and_then(|()| fs::rename(&new, &self.from));
         if let Err(error) = kept {
             tracing::warn!(%error, "a renewed sign-in was not kept");
