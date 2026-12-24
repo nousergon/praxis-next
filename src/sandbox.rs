@@ -9,7 +9,9 @@ use std::{
 
 use procage::{
     AsyncChild, Cage, CageOptions,
-    policy::{Access, Allowlist, Construct, FsRule, FsTarget, HardDenyClass, Network, Ports, Signals, presets},
+    policy::{
+        Access, Allowlist, Construct, FsRule, FsTarget, HardDenyClass, Lifetime, Network, Ports, Signals, presets,
+    },
     proxy::Flow,
 };
 use shipru_core::Ours;
@@ -162,6 +164,8 @@ impl Sandbox<'_> {
                 policy.accept.insert(Construct::IpcUnixSockets);
                 // Only its own are there. Any less, and it would get a second list of processes, which `/proc` doesn't match.
                 policy.process.signals = Signals::SameUser;
+                // Tests start programs in sessions of their own. `alone` ends them all with the run.
+                policy.process.lifetime = Lifetime::Tree;
             }
             Net::Hosts(hosts) => {
                 policy.net = Network::Proxy(Allowlist::new([""; 0]).map_err(refused)?);

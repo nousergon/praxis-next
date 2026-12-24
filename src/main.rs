@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use clap::{Parser, Subcommand};
@@ -42,6 +42,11 @@ struct Cli {
 enum Command {
     /// Check that everything Shipru needs is there and safe, and say how to fix what isn't
     Doctor,
+    /// Run each repository's own check in the sandbox, on its newest code. An issue is worked on only where that passes
+    Check {
+        /// Repositories from the settings, instead of all
+        repos: Vec<String>,
+    },
     /// Make the GitHub App that Shipru works as, with one click in your browser
     App,
     /// List the labelled issues, and what is wrong with those that can't be worked on
@@ -111,6 +116,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
     match &cli.command {
         Command::Try { issue, code } => attempt(&config, issue, code)?,
         Command::Doctor => doctor(&config)?,
+        Command::Check { repos } => check(&config, repos)?,
         Command::App => app(&config)?,
         Command::Inside => {}
         Command::Scan => scan(&config)?,
@@ -275,6 +281,41 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err("not ready, for the reasons above".into())
+    }
+}
+
+fn check(config: &Config, named: &[String]) -> Result<(), Box<dyn Error>> {
+    let github = &config.github(variable)?;
+    let mut shop = config.shop(github, stopped_by_signals()?, variable)?;
+    // A Shipru that runs uses the folder itself.
+    shop.dir = config.folder.join("check");
+    fs::create_dir_all(&shop.dir)?;
+    shop.dir = shop.dir.canonicalize()?;
+    let known: Vec<_> = config.repos().collect();
+    if let Some(name) = named.iter().find(|name| !known.contains(&name.as_str())) {
+        return Err(format!("{name} is not in the settings").into());
+    }
+    let mut healthy = true;
+    for repo in known
+        .into_iter()
+        .filter(|repo| named.is_empty() || named.iter().any(|name| name == repo))
+    {
+        let began = Instant::now();
+        let failure = shop.sound_base(&format!("{repo}#1").parse()?).err();
+        healthy &= failure.is_none();
+        let seconds = began.elapsed().as_secs();
+        println!(
+            "{} {repo}  ({seconds} s)",
+            if failure.is_none() { "ok " } else { "BAD" }
+        );
+        for line in failure.iter().flat_map(|failure| failure.detail.lines()) {
+            println!("      {line}");
+        }
+    }
+    if healthy {
+        Ok(())
+    } else {
+        Err("not every repository passes its own check here".into())
     }
 }
 

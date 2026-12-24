@@ -103,9 +103,9 @@ struct GithubSettings {
 struct Repository {
     name: String,
     level: Option<Level>,
-    /// One command. Its exit code is the answer. In `shipru compare`, `$TESTS` names the test files that matter, so it
-    /// can run those alone, and it has to write a `JUnit` report to `$REPORT`. Everywhere else the first is empty and
-    /// nobody reads the second.
+    /// One command. Its exit code is the answer. `$BASE` is the newest commit without the change. In `shipru compare`,
+    /// `$TESTS` names the test files that matter, so it can run those alone, and it has to write a `JUnit` report to
+    /// `$REPORT`. Everywhere else the first is empty and nobody reads the second.
     check: String,
     #[serde(default)]
     env: BTreeMap<String, String>,

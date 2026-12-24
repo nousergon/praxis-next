@@ -35,6 +35,7 @@ You get a branch that passed your check, with the review printed above it, or th
 | --------------- | ------------------------------------------------------------------------------- |
 | `shipru try`    | Work on one issue from a file, without GitHub                                   |
 | `shipru doctor` | Check that everything is there and safe, and say how to fix what isn't |
+| `shipru check` | Run each repository's own check in the sandbox, on its newest code, before any issue depends on it |
 | `shipru app` | Make the GitHub App that Shipru works as, with one click in your browser |
 | `shipru scan`   | List the labelled issues, and what is wrong with those that can't be worked on  |
 | `shipru run`    | Work on labelled issues until stopped                                           |

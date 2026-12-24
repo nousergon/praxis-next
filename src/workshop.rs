@@ -332,6 +332,12 @@ impl<S: Source> Shop<S> {
         Ok((repo, default))
     }
 
+    /// Whether this repository's own check passes here, without any change.
+    pub fn sound_base(&self, id: &ItemId) -> Result<(), Failure> {
+        let (repo, default) = self.update(id)?;
+        self.prove_base(id, &repo, &default)
+    }
+
     /// The code must pass its own check before anyone changes it. So a later
     /// failure is the draft's, and no agent is paid to work on broken code.
     fn prove_base(&self, id: &ItemId, repo: &Repo, default: &str) -> Result<(), Failure> {
@@ -434,6 +440,7 @@ impl<S: Source> Shop<S> {
         // Outside the code, so that no draft can bring one along.
         let report = room.home.join("report.xml");
         let told = [
+            ("BASE".to_owned(), default.to_owned()),
             ("TESTS".to_owned(), tests.to_owned()),
             ("REPORT".to_owned(), report.display().to_string()),
         ];
