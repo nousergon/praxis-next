@@ -488,7 +488,7 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
     let untested = git(&origin, &["rev-parse", "HEAD"]);
 
     let project = setup.shop.projects.get_mut("o/r").unwrap();
-    project.check = "for test in tests/*; do sh $test || exit 1; done".into();
+    project.check = "for test in ${TESTS:-tests/*}; do sh $test || exit 1; done".into();
     project.tests = vec!["tests".into()];
     let model = |act: &str| {
         let mut program = setup.shop.programs["fake"].clone();

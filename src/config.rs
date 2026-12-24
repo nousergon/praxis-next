@@ -100,7 +100,8 @@ struct GithubSettings {
 struct Repository {
     name: String,
     level: Option<Level>,
-    /// One command. Its exit code is the answer.
+    /// One command. Its exit code is the answer. In `praxis compare`, `$TESTS` names the test files that matter, so it
+    /// can run those alone. Everywhere else that is empty.
     check: String,
     #[serde(default)]
     env: BTreeMap<String, String>,

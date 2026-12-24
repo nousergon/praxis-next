@@ -173,12 +173,7 @@ impl<S: Source> Workshop for Shop<S> {
     }
 
     fn check(&self, id: &ItemId, head: &str) -> Result<(), Failure> {
-        let (repo, default) = self.update(id)?;
-        let output = self.run_check(id, &repo, head, &default)?;
-        output.map_err(|output| Failure {
-            fault: Fault::Draft(Draft::CheckFailed),
-            detail: format!("The project's check failed:\n\n{output}"),
-        })
+        self.check_with(id, head, "")
     }
 
     fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str, budget: Option<u64>) -> Session<Verdict> {
@@ -284,6 +279,21 @@ impl<S: Source> Shop<S> {
         self.stop.load(Ordering::Relaxed)
     }
 
+    /// `tests` are the only ones that matter, for a check that can run some alone. Without any, all do.
+    pub fn check_with(&self, id: &ItemId, head: &str, tests: &str) -> Result<(), Failure> {
+        let (repo, default) = self.update(id)?;
+        let output = self.run_check(id, &repo, head, &default, tests)?;
+        output.map_err(|output| Failure {
+            fault: Fault::Draft(Draft::CheckFailed),
+            detail: format!("The project's check failed:\n\n{output}"),
+        })
+    }
+
+    /// Takes it as shown that nothing is wrong with this code, so its check isn't run before each draft.
+    pub fn trust(&self, id: &ItemId, default: &str) {
+        *self.sound(id).lock().unwrap_or_else(PoisonError::into_inner) = Some(default.to_owned());
+    }
+
     fn repo(&self, id: &ItemId) -> Result<Repo, Trouble> {
         Repo::open(&self.dir, id.repo())
     }
@@ -304,10 +314,11 @@ impl<S: Source> Shop<S> {
         let sound = self.sound(id);
         let mut sound = sound.lock().unwrap_or_else(PoisonError::into_inner);
         if sound.as_deref() != Some(default) {
-            self.run_check(id, repo, default, default)?.map_err(|output| Failure {
-                fault: Fault::Ours(Ours::BrokenBase),
-                detail: format!("the check fails on the default branch, without any change:\n\n{output}"),
-            })?;
+            self.run_check(id, repo, default, default, "")?
+                .map_err(|output| Failure {
+                    fault: Fault::Ours(Ours::BrokenBase),
+                    detail: format!("the check fails on the default branch, without any change:\n\n{output}"),
+                })?;
             *sound = Some(default.to_owned());
         }
         Ok(())
@@ -384,10 +395,18 @@ impl<S: Source> Shop<S> {
     }
 
     /// Runs the project's check on a commit. The inner error is what a failed check printed last.
-    fn run_check(&self, id: &ItemId, repo: &Repo, commit: &str, default: &str) -> Result<Result<(), String>, Failure> {
+    fn run_check(
+        &self,
+        id: &ItemId,
+        repo: &Repo,
+        commit: &str,
+        default: &str,
+        tests: &str,
+    ) -> Result<Result<(), String>, Failure> {
         let room = Room::new(&self.dir, id, "check")?;
         self.fill(id, repo, commit, default, &room)?;
         let project = self.project(id)?;
+        let tests = [("TESTS".to_owned(), tests.to_owned())];
         let sandbox = Sandbox {
             code: &room.code,
             may_write: true,
@@ -398,7 +417,7 @@ impl<S: Source> Shop<S> {
             } else {
                 Net::Nothing
             },
-            env: &project.env,
+            env: &[&project.env[..], &tests].concat(),
         };
         Ok(self.confine(shell(&project.check), &sandbox)?)
     }

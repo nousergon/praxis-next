@@ -9,6 +9,8 @@ check = "make check"
 # Only a person may merge a change to these.
 hold = ["migrations"]
 # Where its tests are. `praxis compare` grades each model with the tests of a change that was made before.
+# If the whole check takes long, let it run only `$TESTS`, which names that change's test files, as in "pytest -q $TESTS".
+# It is empty everywhere else.
 tests = ["tests"]
 # Set it if the check starts servers, as many tests do. Whatever a draft runs can then also reach every other server on
 # this machine, such as a database, so don't where that matters.

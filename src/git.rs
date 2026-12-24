@@ -385,7 +385,8 @@ impl Repo {
         Ok(Some(self.git(["cat-file", "-p", &blob])?.lines().count()))
     }
 
-    fn find(&self, name: &str) -> Result<Option<String>, Trouble> {
+    /// What a name in Git stands for, if anything.
+    pub fn find(&self, name: &str) -> Result<Option<String>, Trouble> {
         let found = self.command(["rev-parse", "--verify", "--quiet", name]).output();
         let found = found.map_err(broken)?;
         let text = String::from_utf8_lossy(&found.stdout).trim().to_owned();

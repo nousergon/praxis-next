@@ -71,9 +71,7 @@ enum Unusable {
     NoTests,
     /// The change needs something that was not installed before it.
     NewDependency,
-    /// The project's check already failed before the change.
-    BrokenBefore,
-    /// The check fails with the whole change too.
+    /// The check fails with the whole change.
     BrokenAfter,
     /// The tests pass without the change.
     ProvesNothing,
@@ -84,7 +82,6 @@ impl Unusable {
         match self {
             Self::NoTests => "the change has no tests",
             Self::NewDependency => "the change needs a new dependency",
-            Self::BrokenBefore => "the check failed before the change",
             Self::BrokenAfter => "the check fails with the change",
             Self::ProvesNothing => "its tests pass without the change",
         }
@@ -268,7 +265,10 @@ struct Exam {
     repo: Repo,
     base: String,
     commit: String,
-    tests: Vec<String>,
+    /// Where the project has its tests.
+    places: Vec<String>,
+    /// The test files that the change added or altered, with a space between them.
+    tests: String,
 }
 
 impl Exam {
@@ -291,23 +291,24 @@ impl Exam {
         repo.fetch(&origin.remote(id.repo())?)?;
         let (base, commit) = repo.step(&task.commit)?;
         repo.end_at(&base, &shop.source.place(id.repo()))?;
+        let mut tests = repo.touched(&base, &commit, &project.tests)?;
+        tests.retain(|file| matches!(repo.find(&format!("{commit}:{file}")), Ok(Some(_))));
         let exam = Self {
             id: id.clone(),
             repo,
             base,
             commit,
-            tests: project.tests.clone(),
+            places: project.tests.clone(),
+            tests: tests.join(" "),
         };
         let lists = project.install.iter().flat_map(|install| install.lists.clone());
         let lists: Vec<_> = lists.collect();
         let unusable = if proven {
             None
-        } else if exam.repo.touched(&exam.base, &exam.commit, &exam.tests)?.is_empty() {
+        } else if exam.tests.is_empty() {
             Some(Unusable::NoTests)
         } else if !exam.repo.touched(&exam.base, &exam.commit, &lists)?.is_empty() {
             Some(Unusable::NewDependency)
-        } else if !exam.passes(shop, &exam.base)? {
-            Some(Unusable::BrokenBefore)
         } else if !exam.passes(shop, &exam.commit)? {
             Some(Unusable::BrokenAfter)
         } else if exam.passes(shop, &exam.with_tests(&exam.base)?)? {
@@ -315,15 +316,17 @@ impl Exam {
         } else {
             None
         };
+        // The whole change passes, so a draft that starts from here can too.
+        shop.trust(id, &exam.base);
         Ok(unusable.map_or(Ok(exam), Err))
     }
 
     fn with_tests(&self, head: &str) -> Result<String, Trouble> {
-        self.repo.overlay(head, &self.base, &self.commit, &self.tests)
+        self.repo.overlay(head, &self.base, &self.commit, &self.places)
     }
 
     fn passes(&self, shop: &Shop<Past>, commit: &str) -> Result<bool, Failure> {
-        match shop.check(&self.id, commit) {
+        match shop.check_with(&self.id, commit, &self.tests) {
             Ok(()) => Ok(true),
             Err(failure) if failure.fault == Fault::Draft(Draft::CheckFailed) => Ok(false),
             Err(failure) => Err(failure),
@@ -349,7 +352,7 @@ impl Exam {
         let session = shop.write(&self.id, &issue, agent, None, budget);
         let graded = session.result.and_then(|change| {
             let head = self.with_tests(&change.head)?;
-            shop.check(&self.id, &head)
+            shop.check_with(&self.id, &head, &self.tests)
         });
         (session.work, graded)
     }
