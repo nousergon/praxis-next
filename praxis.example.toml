@@ -15,8 +15,9 @@ hold = ["migrations"]
 tests = ["tests"]
 # What says how the tests run, if it isn't among them. No model is graded with its own.
 # test_settings = ["pyproject.toml", "conftest.py"]
-# Set it if the check starts servers, as many tests do. Whatever a draft runs can then also reach every other server on
-# this machine, such as a database, so don't where that matters.
+# On most Linux systems a check can start servers and reach only those. On a Mac, and on Ubuntu unless you allow it
+# (sysctl kernel.apparmor_restrict_unprivileged_userns=0), it can start none until you set this. Whatever a draft runs
+# can then also reach every other server on this machine, such as a database, so don't where that matters.
 local_servers = false
 
 # Only if the check needs packages. Nothing else that runs for a project has a network.

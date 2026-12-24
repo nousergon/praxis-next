@@ -10,6 +10,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use praxis::{
     alert::Alerts,
+    alone,
     compare::{self, Book, Comparison, Past, Task},
     config::Config,
     engine::{Engine, Hub, Next},
@@ -84,10 +85,16 @@ enum Command {
     },
     /// Prove that no item was lost, and count the items in each stage
     Verify,
+    /// How Praxis calls itself, to run a check in a network of its own
+    #[command(hide = true)]
+    Inside,
 }
 
 /// Its errors are in our own words, because `main` logs them.
 fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
+    if matches!(cli.command, Command::Inside) {
+        return alone::inside().map_err(|trouble| trouble.detail.into());
+    }
     let text = fs::read_to_string(&cli.config)
         .map_err(|error| format!("the settings {} can't be read: {error}", cli.config.display()))?;
     let config = Config::read(&text)?;
@@ -96,6 +103,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         Command::Try { issue, code } => attempt(&config, issue, code)?,
         Command::Doctor => doctor(&config)?,
         Command::App => app(&config)?,
+        Command::Inside => {}
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
         Command::Status => status(&ledger)?,
@@ -197,6 +205,13 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
     };
     let ran = sandbox.run(std::process::Command::new("true"), Duration::from_secs(10));
     say("sandbox", ran.map_err(|trouble| trouble.detail).err().as_slice());
+
+    // Nothing is wrong without it, so it is only told.
+    if alone::helper().is_some() {
+        say("servers in checks", &[]);
+    } else {
+        println!("no  servers in checks: see `local_servers` in praxis.example.toml");
+    }
 
     match config.github(variable) {
         Err(error) => say("GitHub", &[error.to_string()]),

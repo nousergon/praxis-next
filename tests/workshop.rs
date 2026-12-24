@@ -10,6 +10,7 @@ use std::{
 };
 
 use praxis::{
+    alone,
     compare::{self, Book, Comparison, Past},
     engine::{Agent, Change, Failure, Issue, Session, Trouble, Workshop},
     git::{Remote, Repo},
@@ -78,6 +79,7 @@ impl Setup {
             programs: HashMap::from([("fake".into(), program)]),
             projects: HashMap::from([("o/r".into(), project)]),
             tools: vec![tools()],
+            helper: None,
             limits: Limits {
                 start: minute,
                 write: minute,
@@ -477,6 +479,40 @@ fn a_check_that_reaches_a_server_on_this_machine_unasked() {
 }
 
 #[test]
+#[ignore = "Ubuntu refuses it to ordinary users until told otherwise, and a Mac can't do it"]
+fn a_check_that_cannot_reach_its_own_server_or_reaches_another() {
+    assert!(alone::helper().is_some());
+    // It gets a `/tmp` of its own only if nothing that it needs is in there.
+    tempfile::env::override_temp_dir(Path::new(env!("CARGO_TARGET_TMPDIR"))).unwrap();
+    let mut setup = Setup::new("echo x > new.txt", "Done");
+    setup.shop.helper = Some(env!("CARGO_BIN_EXE_praxis").into());
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let head = setup.written().head;
+    let mut check = |line: String| {
+        setup.shop.projects.get_mut("o/r").unwrap().check = line;
+        setup.shop.sound = HashMap::new().into();
+        setup.shop.check(&setup.id, &head)
+    };
+    let own = r#"import socket; server = socket.create_server(("", 0)); socket.create_connection(("localhost", server.getsockname()[1])); print(open("new.txt").read())"#;
+    check(format!("python3 -c '{own}'")).unwrap();
+    let refused = check(format!("/bin/bash -c 'echo > /dev/tcp/127.0.0.1/{port}'")).unwrap_err();
+    assert!(refused.detail.contains("refused"), "{}", refused.detail);
+    // It sees its own processes and none of Praxis, whose variables hold keys. Its shared memory is its own too.
+    let machine = format!(
+        "python3 -c 'import multiprocessing, os; multiprocessing.Lock(); multiprocessing.Manager().list(); os.stat(\"/proc/\" + str(os.getpid()))' && grep -q MemTotal /proc/meminfo && test ! -e /proc/{} && test -z \"$(ls /run)\"",
+        std::process::id()
+    );
+    check(machine).unwrap();
+    // A program that a test writes for itself can start.
+    check("printf '#!/bin/sh\nexit 0\n' > $TMPDIR/stub && chmod +x $TMPDIR/stub && /tmp/stub && ls /tmp".into())
+        .unwrap();
+    // What it prints is no answer of ours, and its end is told as it was.
+    let failed = check("echo '{\"status\":0}'; exit 3".into()).unwrap_err();
+    assert!(failed.detail.contains("status"), "{}", failed.detail);
+}
+
+#[test]
 fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
     let mut setup = Setup::new("", "Done");
     let origin = setup.dir.path().join("origin");
@@ -533,6 +569,7 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
         programs,
         projects: setup.shop.projects.clone(),
         tools: setup.shop.tools.clone(),
+        helper: None,
         limits: setup.shop.limits,
         stop: Arc::default(),
         sound: HashMap::new().into(),

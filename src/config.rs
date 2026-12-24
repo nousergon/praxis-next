@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::{
     alert::Alerts,
+    alone,
     compare::Choice,
     engine::{Agent, ReviewBy, Settings},
     github::{self, App, Github, SignIn},
@@ -121,7 +122,7 @@ struct Repository {
     #[serde(default)]
     test_settings: Vec<String>,
     install: Option<InstallSettings>,
-    /// Lets the check start servers on this machine. What a draft runs can then reach every other one here too.
+    /// Lets the check reach every server on this machine, and start its own where it can have no network of its own.
     #[serde(default)]
     local_servers: bool,
 }
@@ -435,6 +436,7 @@ impl Config {
             programs,
             projects: self.repo.iter().map(project).collect::<Result<_, _>>()?,
             tools: self.sandbox.tools.clone(),
+            helper: alone::helper(),
             limits: Limits {
                 start: minutes(2),
                 write: minutes(self.limits.write_minutes),

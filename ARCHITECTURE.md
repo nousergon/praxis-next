@@ -21,6 +21,7 @@ One row per module. A new module adds its row.
 | `src/report.rs` | Which tests passed, read from the report that a project's check wrote |
 | `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
 | `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `register.rs` makes the app, `sign_in.rs` gets tokens, `rules.rs` decides whether it is safe to ask for a merge |
+| `src/alone.rs` | A small machine of its own for each check on Linux, so tests can start servers and reach nothing else that runs here |
 | `src/local.rs` | A folder in place of GitHub, for `praxis try` |
 | `src/git.rs`                      | Our copy of the code, and taking a change out of a folder without trusting it |
 | `crates/praxis-core/src/verdict.rs` | The form a review must answer in |
