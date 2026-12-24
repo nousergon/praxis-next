@@ -301,7 +301,12 @@ fn scan(config: &Config) -> Result<(), Box<dyn Error>> {
     let github = &config.github(variable)?;
     for (id, _) in github.ready().map_err(|trouble| trouble.detail)? {
         let issue = github.issue(&id).map_err(|trouble| trouble.detail)?;
-        let state = issue.problem.map_or("ready", shipru_core::Issue::words);
+        let ready = if issue.blocked {
+            "waits for another issue"
+        } else {
+            "ready"
+        };
+        let state = issue.problem.map_or(ready, shipru_core::Issue::words);
         println!("{id}  {}  ({state})", issue.title);
     }
     Ok(())

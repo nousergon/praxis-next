@@ -318,6 +318,7 @@ impl Setup {
             body: String::new(),
             labels: vec!["ready".into()],
             open: true,
+            blocked: false,
             label: Some("1".into()),
             problem: None,
         };
@@ -915,6 +916,22 @@ fn a_pause_starts_new_work_or_leaves_begun_work_lying() {
     });
     assert_eq!(setup.world.state().opened, [begun]);
     assert_eq!(setup.world.state().drafts, 2);
+}
+
+#[test]
+fn an_issue_is_begun_before_the_one_it_builds_on() {
+    let setup = Setup::new();
+    let block = |blocked| setup.world.state().issues.get_mut(&id()).unwrap().blocked = blocked;
+    block(true);
+    setup.engine().admit().unwrap();
+    assert!(setup.engine().step(&id()).unwrap() == Next::Finished, "it was taken");
+    block(false);
+    setup.engine().admit().unwrap();
+    block(true);
+    assert_eq!(setup.engine().step(&id()).unwrap(), Next::Later);
+    block(false);
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed);
 }
 
 #[test]

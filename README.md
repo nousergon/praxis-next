@@ -27,7 +27,7 @@ You get a branch that passed your check, with the review printed above it, or th
 
 1. `shipru app` makes a GitHub App of your own with one click, and keeps its key on your machine. Put the two lines it prints into `shipru.toml`, and choose the repositories.
 2. `shipru doctor` checks everything, and says how to fix what isn't right.
-3. Label an issue `ready`, and start `shipru run`. It opens a reviewed pull request. With `level = "land"` it also asks GitHub to merge. Each repository can have its own level.
+3. Label an issue `ready`, and start `shipru run`. It opens a reviewed pull request. With `level = "land"` it also asks GitHub to merge. Each repository can have its own level. An issue that GitHub shows as blocked by another waits until that one is closed.
 
 ## Commands
 

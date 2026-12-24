@@ -70,6 +70,8 @@ pub struct Issue {
     pub open: bool,
     /// The latest act of putting the ready label on. `None` if the label is off.
     pub label: Option<String>,
+    /// It waits for another open issue.
+    pub blocked: bool,
     /// Why it can't be worked on as it is.
     pub problem: Option<shipru_core::Issue>,
 }
@@ -355,6 +357,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             }
         };
         for (id, issue) in ready {
+            if issue.blocked {
+                continue;
+            }
             let Some(label) = issue.label else { continue };
             let (label, labels) = (label, issue.labels);
             let event = match self.item(&id)? {
@@ -515,6 +520,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
         let head = item.head.as_deref().unwrap_or_default();
         match item.stage {
+            Stage::Ready if issue.blocked => Ok(Next::Later),
             Stage::Ready | Stage::Drafting => self.draft(id, item, &issue),
             Stage::Checking => {
                 self.workshop

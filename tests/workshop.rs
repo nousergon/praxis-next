@@ -137,6 +137,7 @@ fn issue() -> Issue {
         body: "Please.".into(),
         labels: vec![],
         open: true,
+        blocked: false,
         label: None,
         problem: None,
     }
