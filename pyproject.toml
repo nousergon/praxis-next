@@ -1,0 +1,42 @@
+# Packs the program so that pip, uv and pipx can install it. There is no Python in it.
+[build-system]
+requires = ["maturin>=1.10,<2"]
+build-backend = "maturin"
+
+[project]
+name = "nousergon-praxis"
+description = "Runs any coding agent on your GitHub issues"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dynamic = ["version"]
+urls = { Source = "https://github.com/nousergon/praxis-next" }
+
+[tool.maturin]
+bindings = "bin"
+strip = true
+locked = true
+
+# Our own server installs a release from one file that locks everything by hash (nousergon_lib.host_deploy).
+[dependency-groups]
+release = ["nousergon-lib[github-app]==0.124.305"]
+release-build = [{ include-group = "release" }, "maturin[zig]>=1.10,<2", "setuptools-scm>=9.2,<10", "uv==0.13.17"]
+
+# Every commit on main is a release. `praxis-version/X.Y.Z` anchors the version, and each commit after it adds `.postN`.
+[tool.setuptools_scm]
+tag_regex = "^praxis-version/(?P<version>[0-9]+[.][0-9]+[.][0-9]+)$"
+version_scheme = "post-release"
+local_scheme = "no-local-version"
+fallback_version = "0.0.0"
+
+[tool.setuptools_scm.scm.git]
+describe_command = ["git", "describe", "--tags", "--long", "--match", "praxis-version/*"]
+
+[tool.nousergon-release]
+package = "praxis-next"
+manifest = "praxis-wheel.json"
+host-lock = "praxis-host.lock"
+tag-prefix = "praxis-version"
+first-anchor = "0.0.1"
+first-anchor-commit = "e4c374cdee3ff4174dfcefa79911fe587a8c8dd0"
