@@ -1,41 +1,60 @@
 #!/bin/sh
-# Starts the real agents in the real sandbox, with a sign-in that is made up. Each must get as far as being told
-# so by its model's own server. Anything else means an update of the agent, or of the system, broke the way there.
+# Starts the real agents in the real sandbox. An update of an agent or of the system can break the way to its model.
+#
+#     tests/agents.sh PRAXIS
+#
+# Claude Code and Codex get a sign-in that is made up, and must get as far as being told so by their model's own
+# server. Pi gets a stand-in for a model, and must bring an issue to a reviewed change.
 set -eu
 praxis=$1
+here=$(dirname "$0")
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-npm install --silent --prefix "$work/agents" @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
+model=
+trap 'kill $model 2> /dev/null || true; rm -rf "$work"' EXIT
+cp "$here"/../agents/*.json "$work"
+npm ci --silent --ignore-scripts --prefix "$work"
 mkdir -p "$work/home/.codex" "$work/code"
 echo '{"auth_mode":"apikey","OPENAI_API_KEY":"made-up"}' > "$work/home/.codex/auth.json"
 git -C "$work/code" init -q
 git -C "$work/code" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m start
 printf 'Say hello\n\n## Acceptance\n\nThere is a file.\n' > "$work/issue.md"
+mkfifo "$work/port"
+python3 "$here/model.py" > "$work/port" &
+model=$!
+read -r port < "$work/port"
 
 failed=0
-for agent in claude codex; do
-    cat > "$work/$agent.toml" << END
-folder = "$work/$agent"
+# An agent, what must be in the log, and what else its settings say.
+try() {
+    cat > "$work/$1.toml" << END
+folder = "$work/$1"
 [[repo]]
 name = "o/r"
 check = "true"
-[agents.$agent]
+[agents.$1]
 family = "its own"
+$3
 [roles]
-write = ["$agent"]
-review = ["$agent"]
+write = ["$1"]
+review = ["$1"]
 review_by = "any"
 [limits]
 write_minutes = 1
 END
-    HOME=$work/home ANTHROPIC_API_KEY=made-up PATH=$work/agents/node_modules/.bin:$PATH \
-        "$praxis" --config "$work/$agent.toml" try "$work/issue.md" --code "$work/code" > "$work/said" 2>&1 || true
-    if grep -q '"fault":"Ours(Credential)"' "$work/said"; then
-        echo "$agent: reached its model"
+    HOME=$work/home ANTHROPIC_API_KEY=made-up ROUTER_KEY=made-up PATH=$work/node_modules/.bin:$PATH \
+        "$praxis" --config "$work/$1.toml" try "$work/issue.md" --code "$work/code" > "$work/said" 2>&1 || true
+    if grep -q "$2" "$work/said"; then
+        echo "$1: works"
     else
-        echo "$agent: did not reach its model"
+        echo "$1: does not work"
         cat "$work/said"
         failed=1
     fi
-done
+}
+try claude '"fault":"Ours(Credential)"' ''
+try codex '"fault":"Ours(Credential)"' ''
+try pi '^The change is on the branch' "model = 'stand-in'
+[router]
+url = 'http://127.0.0.1:$port/v1'
+key_env = 'ROUTER_KEY'"
 exit $failed

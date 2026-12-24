@@ -14,6 +14,8 @@ dynamic = ["version"]
 urls = { Source = "https://github.com/nousergon/praxis-next" }
 
 [tool.maturin]
+# A server installs exactly the agents that this release was tested with.
+include = [{ path = "agents/*.json", format = "wheel" }]
 bindings = "bin"
 strip = true
 locked = true
