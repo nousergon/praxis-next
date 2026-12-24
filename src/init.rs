@@ -3,7 +3,10 @@
 
 use std::{fs, path::Path, process::Command};
 
-use crate::installed;
+use crate::{
+    installed,
+    offers::{Offer, Router},
+};
 
 /// How projects of one kind are checked.
 struct Kind {
@@ -17,8 +20,12 @@ struct Kind {
     env: &'static [(&'static str, &'static str)],
 }
 
-/// The settings for the project in `folder`, or what is missing.
-pub fn settings(folder: &Path, variable: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+/// The settings for the project in `folder`, or what is missing. `routed` are models that a router offers.
+pub fn settings(
+    folder: &Path,
+    variable: impl Fn(&str) -> Option<String>,
+    routed: Option<(&Router, &[Offer])>,
+) -> Result<String, String> {
     let path = variable("PATH").unwrap_or_default();
     let home = variable("HOME").unwrap_or_default();
     let name =
@@ -32,14 +39,20 @@ pub fn settings(folder: &Path, variable: impl Fn(&str) -> Option<String>) -> Res
     .into_iter()
     .filter(|(program, adapter, _)| there(program) || there(adapter))
     .collect();
-    if agents.is_empty() {
+    let (router, offers) = routed.map_or((None, &[][..]), |(router, offers)| (Some(router), offers));
+    if agents.is_empty() && offers.is_empty() {
         return Err(
-            "no coding agent was found. Install Claude Code or Codex and sign in, or start from shipru.example.toml \
-             for a model behind a router"
+            "no coding agent was found. Install Claude Code or Codex and sign in, or name a model, as in \
+             `shipru init --router openrouter --model deepseek/deepseek-v4`"
                 .into(),
         );
     }
-    let names: Vec<_> = agents.iter().map(|(name, ..)| *name).collect();
+    let own: Vec<_> = agents.iter().map(|(name, ..)| (*name).to_owned()).collect();
+    let bought: Vec<_> = offers.iter().map(Offer::agent).collect();
+    let mut families: Vec<_> = agents.iter().map(|(.., family)| (*family).to_owned()).collect();
+    families.extend(offers.iter().map(Offer::family));
+    families.sort();
+    families.dedup();
 
     let mut kinds = kinds(folder);
     // What `make` starts isn't known, so it gets what all kinds of code here need.
@@ -87,12 +100,37 @@ pub fn settings(folder: &Path, variable: impl Fn(&str) -> Option<String>) -> Res
             "\n# What agents and checks may read and run.\n[sandbox]\ntools = {tools:?}"
         ));
     }
+    if let Some(Router { url, key_env, .. }) = router {
+        line(format!("\n# Its key is in the variable {key_env}."));
+        line(format!("[router]\nurl = {url:?}\nkey_env = {key_env:?}"));
+    }
+    for offer in offers {
+        let Offer {
+            model,
+            input,
+            output,
+            cached,
+        } = offer;
+        line(format!(
+            "\n[agents.{}]\nmodel = {model:?}\nfamily = {:?}",
+            offer.agent(),
+            offer.family()
+        ));
+        line("# In US dollars for a million tokens, as the router said when this was written.".into());
+        line(format!(
+            "price = {{ input = {input:?}, output = {output:?}, cached = {cached:?} }}"
+        ));
+        line("# In 24 hours. Shipru then rests this agent.".into());
+        line("daily_usd = 5.0".into());
+    }
     for (name, _, family) in &agents {
         line(format!("\n[agents.{name}]\nfamily = {family:?}"));
     }
-    line(format!("\n[roles]\nwrite = {names:?}\nreview = {names:?}"));
-    if agents.len() == 1 {
-        line("# With a second agent, take this out. Then another family of models reviews each change.".into());
+    // What costs by the token writes, and the best that is there reviews.
+    let [write, review] = [[&bought[..], &own].concat(), [&own[..], &bought].concat()];
+    line(format!("\n[roles]\nwrite = {write:?}\nreview = {review:?}"));
+    if families.len() == 1 {
+        line("# With an agent of another family, take this out. Then each change is reviewed by a family that didn't write it.".into());
         line("review_by = \"any\"".into());
     }
     Ok(lines.join("\n") + "\n")
@@ -217,7 +255,7 @@ mod tests {
     use crate::config::Config;
 
     /// The settings for a clone with these files, on a machine with these programs.
-    fn found(files: &[(&str, &str)], programs: &[&str]) -> Result<String, String> {
+    fn found(files: &[(&str, &str)], programs: &[&str], models: &[&str]) -> Result<String, String> {
         let dir = tempfile::tempdir().unwrap();
         let (code, bin) = (dir.path().join("code"), dir.path().join("bin"));
         fs::create_dir_all(&code).unwrap();
@@ -242,10 +280,19 @@ mod tests {
         };
         git(&["init", "-q"]);
         git(&["remote", "add", "origin", "git@github.com:acme/app.git"]);
-        settings(&code, |name| match name {
+        let variable = |name: &str| match name {
             "PATH" => Some(bin.display().to_string()),
             _ => Some("/home/me".into()),
-        })
+        };
+        let offer = |model: &str| Offer {
+            model: model.into(),
+            input: 1.0,
+            output: 2.5,
+            cached: 0.1,
+        };
+        let offers: Vec<_> = models.iter().map(|model| offer(model)).collect();
+        let router = Router::named("openrouter").unwrap();
+        settings(&code, variable, (!offers.is_empty()).then_some((router, &offers)))
     }
 
     #[test]
@@ -270,14 +317,23 @@ mod tests {
             (&[], "&& false"),
         ];
         for (files, check) in cases {
-            let text = found(files, &["codex", "claude"]).unwrap();
+            let text = found(files, &["codex", "claude"], &[]).unwrap();
             Config::read(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
             assert!(text.contains(check), "{files:?}:\n{text}");
             assert!(!text.contains("review_by"), "two families can review each other");
         }
-        let alone = found(&[], &["codex-acp"]).unwrap();
+        let alone = found(&[], &["codex-acp"], &[]).unwrap();
         assert!(alone.contains("review_by = \"any\""));
-        assert!(found(&[], &[]).unwrap_err().contains("no coding agent"));
+        assert!(found(&[], &[], &[]).unwrap_err().contains("no coding agent"));
+        for (programs, models, any) in [
+            (&["codex"][..], &["deepseek/deepseek-v4.1"][..], false),
+            (&["codex"], &["openai/gpt-9"], true),
+            (&[], &["deepseek/deepseek-v4.1", "z-ai/glm-9"], false),
+        ] {
+            let text = found(&[], programs, models).unwrap();
+            Config::read(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
+            assert_eq!(text.contains("review_by"), any, "{text}");
+        }
     }
 
     #[test]

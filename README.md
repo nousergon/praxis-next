@@ -17,7 +17,7 @@ Shipru runs any coding agent on your GitHub issues. One agent writes the change,
 This changes nothing but one new branch, and nothing on GitHub. You need Linux or macOS, [rustup](https://rustup.rs), a C compiler, and one agent. For Codex, run `npm install -g @agentclientprotocol/codex-acp`. Shipru finds it on its own. For Claude Code, run `npm install -g @agentclientprotocol/claude-agent-acp`, then `claude setup-token`, and put what that prints in the variable `CLAUDE_CODE_OAUTH_TOKEN`.
 
 1. `cargo install --git https://github.com/nousergon/shipru shipru`
-2. `shipru init` in your repository. It finds your agents, your tests and what they need, and writes `shipru.toml`. [`shipru.example.toml`](shipru.example.toml) explains every setting, also those for a model behind a router.
+2. `shipru init` in your repository. It finds your agents, your tests and what they need, and writes `shipru.toml`. [`shipru.example.toml`](shipru.example.toml) explains every setting. For a model that you pay by the token, `shipru init --router openrouter` or `deepinfra` lists them with their prices, and `--model` takes one. Each review comes from another family of models than the one that wrote the change, if you have two.
 3. `shipru doctor` and `shipru check` prove that all of it works here, and say how to fix what doesn't.
 4. Write an issue in `issue.md`. The first line is the title, and a section named `Acceptance` says when it is done.
 5. `shipru try issue.md`

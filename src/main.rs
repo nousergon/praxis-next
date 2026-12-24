@@ -23,6 +23,7 @@ use shipru::{
     ledger::{Ledger, Reader, Waiting},
     local::Local,
     metrics::Metrics,
+    offers::{Offer, Router},
     sandbox::{Net, Sandbox},
 };
 use shipru_core::{Event, Stage};
@@ -45,7 +46,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Write the first settings for the repository you are in
-    Init,
+    Init {
+        /// Where to buy models: openrouter or deepinfra. Without `--model`, it lists them with their prices
+        #[arg(long)]
+        router: Option<String>,
+        /// A model that the router offers. It can be given more than once
+        #[arg(long = "model", requires = "router")]
+        models: Vec<String>,
+    },
     /// Check that everything Shipru needs is there and safe, and say how to fix what isn't
     Doctor,
     /// Run each repository's own check in the sandbox, on its newest code. An issue is worked on only where that passes
@@ -120,8 +128,8 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
     if matches!(cli.command, Command::Inside) {
         return alone::inside().map_err(|trouble| trouble.detail.into());
     }
-    if matches!(cli.command, Command::Init) {
-        return init(&cli.config);
+    if let Command::Init { router, models } = &cli.command {
+        return init(&cli.config, router.as_deref(), models);
     }
     let text = fs::read_to_string(&cli.config)
         .map_err(|error| format!("the settings {} can't be read: {error}", cli.config.display()))?;
@@ -132,7 +140,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         Command::Doctor => doctor(&config)?,
         Command::Check { repos } => check(&config, repos)?,
         Command::App => app(&config)?,
-        Command::Inside | Command::Init => {}
+        Command::Inside | Command::Init { .. } => {}
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
         Command::Status => status(&ledger, &config.pause_file())?,
@@ -249,8 +257,30 @@ fn status(ledger: &Path, pause_file: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn init(file: &Path) -> Result<(), Box<dyn Error>> {
-    let text = init::settings(Path::new("."), variable)?;
+fn init(file: &Path, router: Option<&str>, models: &[String]) -> Result<(), Box<dyn Error>> {
+    let router = router.map(Router::named).transpose()?;
+    let mut offers = router.map(Router::offers).transpose()?.unwrap_or_default();
+    if router.is_some() && models.is_empty() {
+        println!(
+            "{:<60} {:>9} {:>9}",
+            "US dollars for a million tokens", "read", "written"
+        );
+        for Offer {
+            model, input, output, ..
+        } in offers
+        {
+            println!("{model:<60} {input:>9.3} {output:>9.3}");
+        }
+        return Ok(());
+    }
+    if let Some(model) = models
+        .iter()
+        .find(|model| !offers.iter().any(|offer| offer.model == **model))
+    {
+        return Err(format!("the router offers no {model}. Without `--model`, this lists what it offers").into());
+    }
+    offers.retain(|offer| models.contains(&offer.model));
+    let text = init::settings(Path::new("."), variable, router.map(|router| (router, &offers[..])))?;
     let mut new =
         fs::File::create_new(file).map_err(|error| format!("{} can't be written: {error}", file.display()))?;
     new.write_all(text.as_bytes())?;

@@ -21,6 +21,7 @@ One row per module. A new module adds its row.
 | `src/dashboard.rs`, `.html`, `.js` | A page that shows the metrics, and computes none of its own |
 | `src/web.rs` | Answering a browser on this machine |
 | `src/init.rs` | The first settings, guessed from a repository and this machine |
+| `src/offers.rs` | The routers known by name, and what their models cost |
 | `src/report.rs` | Which tests passed, read from the report that a project's check wrote |
 | `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
 | `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `register.rs` makes the app, `sign_in.rs` gets tokens, `rules.rs` decides whether it is safe to ask for a merge |

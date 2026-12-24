@@ -12,6 +12,7 @@ pub mod installed;
 pub mod ledger;
 pub mod local;
 pub mod metrics;
+pub mod offers;
 pub mod pi;
 pub mod report;
 pub mod sandbox;
