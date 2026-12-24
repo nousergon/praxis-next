@@ -179,7 +179,7 @@ impl Book {
 }
 
 /// Reads one JSON value from each line.
-pub fn lines<T: for<'a> Deserialize<'a>>(text: &str) -> io::Result<Vec<T>> {
+fn lines<T: for<'a> Deserialize<'a>>(text: &str) -> io::Result<Vec<T>> {
     let line = |(n, line): (usize, &str)| {
         serde_json::from_str(line).map_err(|error| io::Error::other(format!("line {}: {error}", n + 1)))
     };

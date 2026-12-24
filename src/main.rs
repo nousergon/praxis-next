@@ -10,7 +10,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use praxis::{
     alert::Alerts,
-    compare::{self, Book, Comparison, Past, Task, lines},
+    compare::{self, Book, Comparison, Past, Task},
     config::Config,
     engine::{Engine, Hub, Next},
     git::{branch, free_number},
@@ -69,7 +69,7 @@ enum Command {
     /// Find out which model is best at your code, on issues that were solved before. GitHub sees nothing of it.
     /// What it costs is counted apart from `praxis run`, against the same daily limits
     Compare {
-        /// What to try. Each line is JSON with the `issue`, the `commit` that solved it, its `title` and `body`.
+        /// What to try: a JSON list, each with the `issue`, the `commit` that solved it, its `title` and `body`.
         /// Without it, only the results so far are shown
         tasks: Option<PathBuf>,
         /// Agents from the settings, instead of all that write
@@ -299,7 +299,7 @@ fn compare(
     book: &mut Book,
 ) -> Result<(), Box<dyn Error>> {
     let text = fs::read_to_string(tasks).map_err(|error| format!("{} can't be read: {error}", tasks.display()))?;
-    let tasks: Vec<Task> = lines(&text).map_err(|error| format!("{}: {error}", tasks.display()))?;
+    let tasks: Vec<Task> = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", tasks.display()))?;
     let folder = folder.canonicalize()?;
     let mut shop = config.shop(Past(folder.clone()), stopped_by_signals()?, variable)?;
     shop.dir = folder;

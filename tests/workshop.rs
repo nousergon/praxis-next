@@ -10,7 +10,7 @@ use std::{
 };
 
 use praxis::{
-    compare::{self, Book, Comparison, Past, lines},
+    compare::{self, Book, Comparison, Past},
     engine::{Agent, Change, Failure, Issue, Session, Trouble, Workshop},
     git::{Remote, Repo},
     workshop::{Install, Limits, Program, Project, Shop, Source},
@@ -536,7 +536,7 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
             commit.trim()
         )
     };
-    let tasks = lines(&[task(1, &untested), task(2, &solved)].join("\n")).unwrap();
+    let tasks = serde_json::from_str::<Vec<_>>(&format!("[{},{}]", task(1, &untested), task(2, &solved))).unwrap();
     let run = || {
         let mut book = Book::open(&folder).unwrap();
         compare::run(&setup.shop.source, &shop, &agents, &tasks, 2, &mut book).unwrap();
