@@ -444,7 +444,7 @@ fn an_issue_that_was_solved_already_is_drafted_until_it_stops() {
         let crashed = catch_unwind(AssertUnwindSafe(|| setup.drive())).is_err();
         setup.world.state().fuse = None;
         setup.drive();
-        assert_eq!(setup.changes(), ["comment", "close"], "crash at call {calls}");
+        assert_eq!(setup.changes(), ["close", "comment"], "crash at call {calls}");
         assert_eq!(setup.item().stage, Stage::AlreadyDone, "crash at call {calls}");
         let said = setup.world.state().comments[0].clone();
         assert!(said.contains("Reviewed and passed by"), "{said}");
@@ -484,7 +484,7 @@ fn an_issue_is_closed_on_a_claim_that_nobody_reviewed_or_about_older_code() {
     setup.drive();
     let asked = setup.world.state().asked.clone();
     assert_eq!(asked[1..], ["two reviews c1", "two reviews c1+"]);
-    assert_eq!(setup.changes(), ["comment", "close"]);
+    assert_eq!(setup.changes(), ["close", "comment"]);
 
     setup = Setup::new();
     setup.settings.review_by = ReviewBy::Off;

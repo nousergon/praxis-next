@@ -879,6 +879,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 self.record(id, &Event::CaughtUp { head: newest })?;
                 return Ok(Next::Again);
             }
+            // At once, and the explanation after it. What lands from now on is a change to code that did what was asked.
+            self.once(id, Action::Close, || Ok(false), || self.hub.close(id).map(|()| true))?;
         }
         let mark = format!("already-done-{}-{head}", item.label);
         let text = format!(
@@ -890,10 +892,6 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         self.once(id, Action::Comment, told, || {
             self.hub.comment(id, &mark, &text).map(|()| true)
         })?;
-        if closes {
-            let closed = || Ok(!issue.open);
-            self.once(id, Action::Close, closed, || self.hub.close(id).map(|()| true))?;
-        }
         self.record(id, &Event::AlreadyDone { head: head.to_owned() })?;
         Ok(Next::Finished)
     }
