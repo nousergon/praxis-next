@@ -121,8 +121,6 @@ pub trait Hub: Sync {
     /// `mark` is hidden in the comment and finds it again.
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble>;
     fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble>;
-    /// Closes the issue as completed, or opens it again.
-    fn set_open(&self, id: &ItemId, open: bool) -> Result<(), Trouble>;
 }
 
 /// What an agent session gave back, with what it used even if it failed.
@@ -482,21 +480,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             self.record(id, &Event::Merged { head, commit, by })?;
             return Ok(Next::Finished);
         }
-        // A crash hid whether GitHub got our request. That decides later who merged or closed it.
+        // A crash hid whether GitHub got our request to merge. That decides later who merged it.
         let settled;
-        let item = if let Some(action @ (Action::Merge | Action::Close)) = item.pending {
-            let done = match action {
-                Action::Merge => self.hub.merge_requested(id, item.head.as_deref().unwrap_or_default())?,
-                _ => !issue.open,
-            };
+        let item = if item.pending == Some(Action::Merge) {
+            let done = self.hub.merge_requested(id, item.head.as_deref().unwrap_or_default())?;
+            let action = Action::Merge;
             settled = self.record(id, &Event::Settled { action, done })?;
             &settled
         } else {
             item
         };
-        // Whoever closes an issue that was just found done agrees with that.
-        let found_done = item.no_change && item.stage == Stage::Landing;
-        if issue.label.is_none() || !(issue.open || found_done) {
+        if !issue.open || issue.label.is_none() {
             let why = if issue.open {
                 Cancelled::Unlabelled
             } else {
@@ -555,7 +549,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 )?;
                 self.review(id, item, &issue, head)
             }
-            Stage::Landing if item.no_change => self.already_done(id, item, &issue, head),
+            Stage::Landing if item.no_change => self.already_done(id, item, head),
             Stage::Landing => {
                 let land = self.lands(id);
                 if pull.is_none_or(|pull| pull.state == PullState::Closed || pull.head != head) {
@@ -865,36 +859,13 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         self.settings.land.iter().any(|repo| repo == id.repo())
     }
 
-    /// Says on the issue that there was nothing to do. Closes it only where Shipru may also merge, a reviewer agreed, and
-    /// that is still about the newest code.
-    fn already_done(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str) -> Result<Next, Interrupted> {
-        let closes = self.lands(id) && matches!(item.review, Some(Review::By(_)));
-        // GitHub can't close an issue on the condition that the code stays as it is. So Shipru looks before it closes
-        // and once more after, and opens the issue again if something landed in between.
-        if closes && (issue.open || item.asked) {
-            let newest = self.workshop.catch_up(id, head);
-            let newest = newest.map_err(|failure| Interrupted::Failed(failure, None))?;
-            if newest != head {
-                if item.asked {
-                    let open = || self.hub.set_open(id, true).map(|()| true);
-                    self.once(id, Action::Reopen, || Ok(false), open)?;
-                }
-                if item.caught_up == CATCH_UPS {
-                    return self.stop(id, item, StopReason::Outpaced);
-                }
-                self.record(id, &Event::CaughtUp { head: newest })?;
-                return Ok(Next::Again);
-            }
-            if !item.asked {
-                let close = || self.hub.set_open(id, false).map(|()| true);
-                self.once(id, Action::Close, || Ok(false), close)?;
-                return Ok(Next::Again);
-            }
-        }
+    /// Says on the issue that there was nothing to do. A person closes it: nothing on GitHub keeps the code as it is
+    /// until an issue is closed, as a merge does.
+    fn already_done(&self, id: &ItemId, item: &Item, head: &str) -> Result<Next, Interrupted> {
         let mark = format!("already-done-{}-{head}", item.label);
         let text = format!(
             "The code already does what this issue asks, as of {head}, so nothing was changed. {}\n\n\
-             If that is wrong, say what is missing, open the issue, and remove the label and add it again.",
+             If that is right, close the issue. If not, say what is missing, and remove the label and add it again.",
             self.reviewed(item)
         );
         let told = || self.hub.has_comment(id, &mark);

@@ -62,8 +62,6 @@ pub enum Action {
     Comment,
     WriteVerdict,
     Merge,
-    Close,
-    Reopen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

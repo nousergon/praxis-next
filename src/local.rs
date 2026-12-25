@@ -104,7 +104,4 @@ impl Hub for &Local {
         println!("{text}");
         Ok(())
     }
-    fn set_open(&self, _: &ItemId, _: bool) -> Result<(), Trouble> {
-        Ok(())
-    }
 }

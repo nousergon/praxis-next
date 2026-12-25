@@ -46,10 +46,6 @@ struct State {
     writes: Vec<Failure>,
     /// The writer says that there is nothing to change.
     already_done: bool,
-    /// The default branch changes once after the review.
-    moved: bool,
-    /// Someone's change lands while Shipru closes the issue.
-    moves_at_close: bool,
     held: Vec<String>,
     blocked: Vec<Blocked>,
     group: Option<String>,
@@ -188,18 +184,11 @@ impl Hub for &World {
     fn comment(&self, _: &ItemId, mark: &str, text: &str) -> Result<(), Trouble> {
         self.change("comment".into(), |s| s.comments.push(format!("{mark} {text}")))
     }
-    fn set_open(&self, id: &ItemId, open: bool) -> Result<(), Trouble> {
-        self.change(if open { "open" } else { "close" }.into(), |s| {
-            s.issues.get_mut(id).unwrap().open = open;
-            s.moved |= s.moves_at_close;
-        })
-    }
 }
 
 impl Workshop for &World {
     fn catch_up(&self, _: &ItemId, head: &str) -> Result<String, Failure> {
-        let newer = self.call(|s| !s.already_done || (s.moved && !head.ends_with('+')));
-        Ok(if newer { format!("{head}+") } else { head.into() })
+        Ok(self.call(|_| format!("{head}+")))
     }
     fn kept(&self, _: &ItemId, _: &str, _: u64) -> Result<(u32, u32), Trouble> {
         Ok(self.call(|_| (3, 10)))
@@ -449,7 +438,7 @@ fn an_issue_that_was_solved_already_is_drafted_until_it_stops() {
         let crashed = catch_unwind(AssertUnwindSafe(|| setup.drive())).is_err();
         setup.world.state().fuse = None;
         setup.drive();
-        assert_eq!(setup.changes(), ["close", "comment"], "crash at call {calls}");
+        assert_eq!(setup.changes(), ["comment"], "crash at call {calls}");
         assert_eq!(setup.item().stage, Stage::AlreadyDone, "crash at call {calls}");
         let said = setup.world.state().comments[0].clone();
         assert!(said.contains("Reviewed and passed by"), "{said}");
@@ -461,8 +450,7 @@ fn an_issue_that_was_solved_already_is_drafted_until_it_stops() {
 
 #[test]
 fn a_writer_that_says_there_is_nothing_to_do_is_believed() {
-    let mut setup = Setup::new();
-    setup.settings.land.clear();
+    let setup = Setup::new();
     setup.world.state().already_done = true;
     let missing = Finding {
         file: "a.rs".into(),
@@ -477,44 +465,6 @@ fn a_writer_that_says_there_is_nothing_to_do_is_believed() {
         setup.world.state().asked[1..3],
         ["two reviews c1", r#"two writes, told Some("a.rs:3: nothing retries")"#]
     );
-    // Where a person merges, a person closes the issue too.
-    assert_eq!(setup.changes(), ["comment"]);
-}
-
-#[test]
-fn an_issue_is_closed_on_a_claim_that_nobody_reviewed_or_about_older_code() {
-    let mut setup = Setup::new();
-    setup.world.state().already_done = true;
-    setup.world.state().moved = true;
-    setup.drive();
-    let asked = setup.world.state().asked.clone();
-    assert_eq!(asked[1..], ["two reviews c1", "two reviews c1+"]);
-    assert_eq!(setup.changes(), ["close", "comment"]);
-
-    for calls in 0.. {
-        setup = Setup::new();
-        setup.world.state().already_done = true;
-        setup.world.state().moves_at_close = true;
-        setup.world.state().fuse = Some((calls, false));
-        let crashed = catch_unwind(AssertUnwindSafe(|| setup.drive())).is_err();
-        setup.world.state().fuse = None;
-        setup.drive();
-        let mut changes = setup.changes();
-        // A crash may hide that it was opened already. Then it is opened twice, which changes nothing.
-        changes.dedup();
-        assert_eq!(changes, ["close", "open", "close", "comment"], "crash at call {calls}");
-        assert!(setup.world.state().comments[0].contains("+, so nothing"));
-        if !crashed {
-            break;
-        }
-    }
-
-    setup = Setup::new();
-    setup.settings.review_by = ReviewBy::Off;
-    setup.world.state().already_done = true;
-    setup.drive();
-    assert_eq!(setup.changes(), ["comment"]);
-    assert_eq!(setup.item().stage, Stage::AlreadyDone);
 }
 
 #[test]

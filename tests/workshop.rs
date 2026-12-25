@@ -455,11 +455,6 @@ fn a_reviewed_change_that_catches_up_without_the_newest_code_or_over_it() {
     setup.publish("draft.txt", "theirs\n");
     let conflict = setup.shop.catch_up(&setup.id, &caught).unwrap_err();
     assert_eq!(conflict.fault, Fault::Draft(Draft::Conflict));
-
-    // Nothing was written on top of this one, so there is nothing to merge.
-    let origin = setup.dir.path().join("origin");
-    let [older, newest] = ["HEAD~1", "HEAD"].map(|at| git(&origin, &["rev-parse", at]).trim().to_owned());
-    assert_eq!(setup.shop.catch_up(&setup.id, &older).unwrap(), newest);
 }
 
 #[test]

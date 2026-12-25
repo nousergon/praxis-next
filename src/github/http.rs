@@ -52,11 +52,6 @@ impl Http {
         read(path, signed(request, token).send_json(body))
     }
 
-    pub(super) fn patch(&self, token: &str, path: &str, body: &Value) -> Result<Value, Trouble> {
-        let request = self.agent.patch(format!("{}{path}", self.api));
-        read(path, signed(request, token).send_json(body))
-    }
-
     pub(super) fn graphql(&self, token: &str, query: &str, variables: &Value) -> Result<Value, Trouble> {
         let mut answer = self.post(token, "/graphql", &json!({ "query": query, "variables": variables }))?;
         // It answers part of a question and lists what it couldn't. A missing issue is one of those.

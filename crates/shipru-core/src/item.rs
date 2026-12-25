@@ -155,7 +155,7 @@ pub struct Item {
     pub no_verdict: Vec<String>,
     /// How `head` got past review.
     pub review: Option<Review>,
-    /// Shipru asked GitHub to merge `head`, or closed the issue because `head` does what it asks.
+    /// Shipru asked GitHub to merge `head`.
     pub asked: bool,
     /// How often the newest code was merged in after a review.
     pub caught_up: u32,
@@ -302,7 +302,7 @@ impl Item {
             }),
             (_, Event::Settled { action, done }) if item.pending == Some(*action) => Ok(Self {
                 pending: None,
-                asked: item.asked || (*done && matches!(action, Action::Merge | Action::Close)),
+                asked: item.asked || (*done && *action == Action::Merge),
                 ..item.clone()
             }),
             (Stage::Landed, Event::Aged { .. }) => Ok(item.clone()),
