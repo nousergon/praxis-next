@@ -566,17 +566,18 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 if pull.is_none_or(|pull| pull.state == PullState::Closed || pull.head != head) {
                     return self.stop(id, item, StopReason::TakenOver);
                 }
+                let held = self.workshop.held(id, head);
+                // The settings may have changed since we asked. What may merge without a person is decided every time,
+                // before anything else that can fail.
+                if !land || !held.as_ref().is_ok_and(Vec::is_empty) {
+                    self.let_go(id, item)?;
+                }
                 self.once(
                     id,
                     Action::WriteVerdict,
                     || self.hub.has_verdict(id, head),
                     || self.hub.write_verdict(id, head, &self.reviewed(item)).map(|()| true),
                 )?;
-                let held = self.workshop.held(id, head);
-                // The settings may have changed since we asked. What may merge without a person is decided every time.
-                if !land || !held.as_ref().is_ok_and(Vec::is_empty) {
-                    self.let_go(id, item)?;
-                }
                 let held = held.map_err(|failure| Interrupted::Failed(failure, None))?;
                 match self.hub.blocked(id, head)? {
                     Some(Blocked::Draft(what, detail)) => {

@@ -61,11 +61,18 @@ struct State {
     together: usize,
     /// GitHub doesn't answer.
     dark: bool,
+    /// GitHub doesn't say whether a verdict is there.
+    mute: bool,
     /// Crash at this call to the outside, before it or after it.
     fuse: Option<(u32, bool)>,
 }
 
 struct Crash;
+
+const REFUSED: Trouble = Trouble {
+    what: Ours::Refused,
+    detail: String::new(),
+};
 
 impl World {
     fn call<T>(&self, act: impl FnOnce(&mut State) -> T) -> T {
@@ -111,11 +118,7 @@ impl World {
 impl Hub for &World {
     fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
         if self.state().dark {
-            let detail = String::new();
-            return Err(Trouble {
-                what: Ours::Refused,
-                detail,
-            });
+            return Err(REFUSED);
         }
         Ok(self.call(|s| {
             s.issues
@@ -160,7 +163,13 @@ impl Hub for &World {
         })
     }
     fn has_verdict(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
-        Ok(self.call(|s| s.verdicts.contains_key(head)))
+        self.call(|s| {
+            if s.mute {
+                Err(REFUSED)
+            } else {
+                Ok(s.verdicts.contains_key(head))
+            }
+        })
     }
     fn write_verdict(&self, _: &ItemId, head: &str, text: &str) -> Result<(), Trouble> {
         self.change(format!("verdict {head}"), |s| {
@@ -666,7 +675,9 @@ fn what_someone_else_pushes_or_nobody_wants_merges_because_we_had_asked() {
             "held" => setup.world.state().held = vec!["migrations/1".into()],
             _ => setup.settings.land.clear(),
         }
-        setup.engine().step(&id()).unwrap();
+        // Nothing that fails on the way may keep the merge we asked for.
+        setup.world.state().mute = true;
+        drop(setup.engine().step(&id()));
         assert_eq!(setup.changes()[4], "call off");
         assert!(setup.world.state().merging.is_empty());
     }
