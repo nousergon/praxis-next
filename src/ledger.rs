@@ -31,6 +31,8 @@ pub struct Waiting {
     pub labels: Vec<String>,
     /// When it was labelled, in milliseconds since 1970, UTC.
     pub since: u64,
+    /// When something last happened to it.
+    pub last: u64,
 }
 
 /// Raised by one with every change to `ledger.sql`, together with the step that upgrades an older file.
@@ -112,7 +114,8 @@ impl Reader {
     pub fn unfinished(&self) -> Result<Vec<Waiting>, Error> {
         let mut latest = self.0.prepare_cached(
             "SELECT e.item, e.to_stage, taken.event ->> 'labels', taken.at,
-                 EXISTS (SELECT 1 FROM entry WHERE item = e.item AND kind = 'started' AND seq > taken.seq)
+                 EXISTS (SELECT 1 FROM entry WHERE item = e.item AND kind = 'started' AND seq > taken.seq),
+                 e.at
              FROM entry AS e
              JOIN entry AS taken ON taken.item = e.item AND taken.seq = (
                  SELECT max(seq) FROM entry WHERE item = e.item AND kind IN ('admitted', 'relabelled', 'offered')
@@ -134,6 +137,7 @@ impl Reader {
                     begun: row.get(4)?,
                     labels,
                     since,
+                    last: row.get::<_, i64>(5)?.unsigned_abs(),
                 });
             }
         }

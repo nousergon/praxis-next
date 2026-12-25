@@ -36,6 +36,8 @@ const REST: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long GitHub may take to merge what it was asked to, with all its checks.
+const UNMERGED: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// How long after a change landed it is looked at again.
 const AGED: Duration = Duration::from_secs(14 * 24 * 60 * 60);
@@ -425,16 +427,30 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         Ok(())
     }
 
-    /// Tells a person if too little was finished in the last day although there was work all along. An empty queue is
-    /// fine, and so is a change that waits for a person to merge it.
+    /// Tells a person if GitHub leaves a change unmerged, or if too little was finished in the last day although there
+    /// was work all along. An empty queue is fine, and so is a change that waits for a person to merge it.
     pub fn keeps_up(&self, now: SystemTime) -> Result<(), ledger::Error> {
+        let before = |time| {
+            let then = now.duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(time);
+            u64::try_from(then.as_millis()).unwrap_or(u64::MAX)
+        };
+        let mut waiting = self.ledger().unfinished()?;
+        let mut unmerged = vec![];
+        for item in &waiting {
+            if item.stage == Stage::Landing
+                && self.lands(&item.id)
+                && item.last <= before(UNMERGED)
+                && self.item(&item.id)?.is_some_and(|item| item.asked)
+            {
+                unmerged.push(item.id.to_string());
+            }
+        }
+        self.alerts.unmerged(&unmerged);
         let Some(wanted) = self.settings.finished_a_day else {
             return Ok(());
         };
-        let day_ago = now.duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(DAY);
-        let day_ago = u64::try_from(day_ago.as_millis()).unwrap_or(u64::MAX);
+        let day_ago = before(DAY);
         let finished = self.ledger().finished(day_ago)?;
-        let mut waiting = self.ledger().unfinished()?;
         waiting.retain(|item| item.since <= day_ago && (item.stage != Stage::Landing || self.lands(&item.id)));
         if finished < wanted && !waiting.is_empty() && !self.settings.pause_file.exists() {
             let waiting: Vec<_> = waiting.iter().map(|item| item.id.to_string()).collect();

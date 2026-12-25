@@ -1018,6 +1018,32 @@ fn a_shipru_that_finishes_too_little_says_nothing_or_calls_an_empty_queue_a_faul
 }
 
 #[test]
+fn a_change_that_github_never_merges_is_told_to_nobody() {
+    let inbox = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut setup = Setup::new();
+    setup.alerts = Some(format!("http://{}", inbox.server_addr()));
+    let engine = setup.engine();
+    engine.admit().unwrap();
+    while engine.step(&id()).unwrap() == Next::Again {}
+    let told = |hours: u32| {
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut request = inbox.recv_timeout(Duration::from_millis(300)).unwrap()?;
+                let text = std::io::read_to_string(request.as_reader()).unwrap();
+                request.respond(tiny_http::Response::empty(200)).unwrap();
+                Some(text)
+            });
+            let now = SystemTime::now() + Duration::from_secs(60 * 60) * hours;
+            engine.keeps_up(now).unwrap();
+            reader.join().unwrap()
+        })
+    };
+    assert_eq!(told(5), None);
+    assert!(told(7).unwrap().contains(&id().to_string()));
+    assert_eq!(told(7), None, "it was told already");
+}
+
+#[test]
 fn a_pause_starts_new_work_or_leaves_begun_work_lying() {
     let mut setup = Setup::new();
     setup.settings.pause_file = setup.dir.path().join("paused");
