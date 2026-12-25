@@ -206,7 +206,7 @@ fn downloads_fill_the_disk_or_are_never_there() {
 #[test]
 fn a_plan_that_is_used_up_is_used_on() {
     let mut setup = Setup::new("", "");
-    for (command, ready) in [("true", true), ("false", false), ("/nowhere", false)] {
+    for (command, ready) in [("true", true), ("false", false), ("/nowhere", false), ("yes", false)] {
         setup.agent().ready_command = vec![command.into()];
         assert_eq!(setup.shop.ready("fake"), ready, "{command}");
     }
@@ -230,6 +230,32 @@ fn half_of_an_issue_that_nobody_reviews_is_taken_for_all_of_it() {
     assert!(draft("echo works >> kept.txt", reason).is_ok());
     let untested = draft("echo worksnot >> kept.txt", reason).err().unwrap();
     assert!(untested.contains("the test works in kept.txt"), "{untested}");
+
+    // The next writer only has to say why. One that says nothing has still done nothing.
+    let mut setup = Setup::new("echo works >> kept.txt", "Done");
+    let mut again = |say: &str| {
+        let session = setup.shop.write(&setup.id, &issue, "fake", None, None);
+        setup.agent().env = vec![("ACT".into(), String::new()), ("SAY".into(), say.into())];
+        session
+            .result
+            .map(|change| change.files)
+            .map_err(|failure| failure.fault)
+    };
+    assert_eq!(again("Done"), Err(Fault::Draft(Draft::CheckFailed)));
+    assert_eq!(again(reason), Err(Fault::Draft(Draft::Empty)));
+    assert_eq!(again(""), Ok(1));
+}
+
+#[test]
+fn a_file_or_test_that_is_written_another_way_counts_as_missing() {
+    let body = "## Files\n- `./kept.txt`\n- `k*.txt`\n- `kept.txt:1`\n\n## Acceptance\n- `kept.txt::Kind/it's` passes";
+    let issue = Issue {
+        body: body.into(),
+        ..issue()
+    };
+    let setup = Setup::new("echo \"Kind it's\" >> kept.txt", "Done");
+    let session = setup.shop.write(&setup.id, &issue, "fake", None, None);
+    assert!(session.result.is_ok(), "{:?}", session.result.err());
 }
 
 #[test]

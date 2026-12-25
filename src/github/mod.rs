@@ -116,6 +116,9 @@ mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod) {
 const DO_NOT_MERGE: &str = "
 mutation($pull: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $pull }) { clientMutationId } }";
 
+const LEAVE_QUEUE: &str = "
+mutation($pull: ID!) { dequeuePullRequest(input: { id: $pull }) { clientMutationId } }";
+
 pub struct Labels {
     /// On an issue to work on.
     pub ready: String,
@@ -329,11 +332,7 @@ impl Hub for &Github {
 
     fn push(&self, id: &ItemId, head: &str) -> Result<bool, Trouble> {
         // GitHub was asked to merge the last commit. It must not take this one before it has passed too.
-        let at = self.look(id)?;
-        if let Some(pull) = self.current(&at).filter(|pull| pull.auto_merge_request.is_some()) {
-            let token = self.token(id.repo(), Purpose::Merge)?;
-            self.http.graphql(&token, DO_NOT_MERGE, &json!({ "pull": pull.id }))?;
-        }
+        self.call_off(id)?;
         let repo = Repo::open(&self.folder, id.repo())?;
         let remote = Remote {
             token: Some(self.token(id.repo(), Purpose::Push)?),
@@ -443,6 +442,22 @@ impl Hub for &Github {
         self.http
             .put(&token, &path, &json!({ "sha": head, "merge_method": method }))
             .map(drop)
+    }
+
+    fn call_off(&self, id: &ItemId) -> Result<(), Trouble> {
+        let at = self.look(id)?;
+        let Some(pull) = self.current(&at).filter(|pull| pull.state == "OPEN") else {
+            return Ok(());
+        };
+        let asked = [
+            (pull.auto_merge_request.is_some(), DO_NOT_MERGE),
+            (pull.merge_queue_entry.is_some(), LEAVE_QUEUE),
+        ];
+        for (_, query) in asked.into_iter().filter(|(asked, _)| *asked) {
+            let token = self.token(id.repo(), Purpose::Merge)?;
+            self.http.graphql(&token, query, &json!({ "pull": pull.id }))?;
+        }
+        Ok(())
     }
 
     fn hand_over(&self, id: &ItemId) -> Result<(), Trouble> {
@@ -735,7 +750,12 @@ mod tests {
         // These need a pull request. GitHub checks the words first, so a made-up one will do.
         let wanted = json!({ "pull": "PR_none", "head": variable("GITHUB_SHA"), "method": "SQUASH" });
         let pull = json!({ "pull": "PR_none" });
-        for (query, variables) in [(CHECKS, &pull), (DO_NOT_MERGE, &pull), (MERGE, &wanted)] {
+        for (query, variables) in [
+            (CHECKS, &pull),
+            (DO_NOT_MERGE, &pull),
+            (LEAVE_QUEUE, &pull),
+            (MERGE, &wanted),
+        ] {
             let refusal = github
                 .http
                 .graphql(&token, query, variables)

@@ -11,7 +11,7 @@ use std::{
         process::ExitStatusExt as _,
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -138,8 +138,24 @@ impl<S: Source> Workshop for Shop<S> {
         let Some((program, args)) = command.and_then(|command| command.split_first()) else {
             return true;
         };
-        let output = Command::new(program).args(args).output();
-        output.is_ok_and(|output| output.status.success())
+        let began = Instant::now();
+        let quiet = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut asked) = quiet else { return false };
+        // An answer that never comes must not hold up everything else.
+        while began.elapsed() < Duration::from_secs(5) {
+            match asked.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                ended => return ended.is_ok_and(|status| status.is_some_and(|status| status.success())),
+            }
+        }
+        let _ = asked.kill();
+        let _ = asked.wait();
+        false
     }
 
     fn write(
@@ -179,7 +195,13 @@ impl<S: Source> Workshop for Shop<S> {
             // An earlier draft may be in the folder, so what counts is the difference from the default branch.
             let change = repo.change(&default, head.clone().unwrap_or_else(|| base.clone()))?;
             let says_done = text.lines().rev().find(|line| !line.trim().is_empty());
+            // The last draft may have lacked only the reason why a listed file stays as it is.
+            let explained = head.is_none()
+                && change.files > 0
+                && unfinished(&repo, issue, &default, &base, "")?.is_some()
+                && unfinished(&repo, issue, &default, &base, &text)?.is_none();
             match head {
+                _ if explained => Ok(change),
                 _ if change.files == 0 && says_done.is_some_and(|line| line.trim_matches([' ', '*', '.']) == DONE) => {
                     Ok(Change {
                         head: default,
@@ -837,17 +859,14 @@ fn writing(issue: &Issue, findings: Option<&str>) -> String {
 /// What the issue names and a draft lacks, if anything. Not every change is reviewed, and a project's check can't know.
 fn unfinished(repo: &Repo, issue: &Issue, default: &str, head: &str, answer: &str) -> Result<Option<String>, Trouble> {
     let listed = spec::files(&issue.body);
-    let places: Vec<String> = listed.iter().map(|file| (*file).to_owned()).collect();
-    let touched = repo.touched(default, head, &places)?;
-    let inside = |file: &str| {
-        let folder = file.trim_end_matches('/');
-        let fits = |path: &String| {
-            path.strip_prefix(folder)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
-        touched.iter().any(fits)
-    };
-    let left = spec::left_alone(&listed, inside, answer);
+    let mut changed = vec![];
+    for file in &listed {
+        // Git knows best what a name with `./` or `*` in it fits.
+        if !repo.touched(default, head, &[(*file).to_owned()])?.is_empty() {
+            changed.push(*file);
+        }
+    }
+    let left = spec::left_alone(&listed, |file| changed.contains(&file), answer);
     if !left.is_empty() {
         return Ok(Some(format!(
             "The issue lists these files, and the last draft left them as they are without a reason: {}. Change them, or \

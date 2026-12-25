@@ -114,6 +114,9 @@ pub trait Hub: Sync {
     fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
 
+    /// Takes back our request to merge, if GitHub still has one. Without it, whatever is pushed next could merge.
+    fn call_off(&self, id: &ItemId) -> Result<(), Trouble>;
+
     /// Marks the pull request as waiting for a person, if the settings have a label for that.
     fn hand_over(&self, id: &ItemId) -> Result<(), Trouble>;
     /// What keeps this commit from ever merging, if anything does.
@@ -503,6 +506,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             } else {
                 Cancelled::Closed
             };
+            self.hub.call_off(id)?;
             self.record(id, &Event::Withdrawn { why })?;
             return Ok(Next::Finished);
         }
@@ -838,6 +842,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     /// Tells the issue's author why, then stops. In that order, so a crash can't leave them untold.
     fn stop(&self, id: &ItemId, item: &Item, why: StopReason) -> Result<Next, Interrupted> {
+        self.hub.call_off(id)?;
         let mark = format!("stopped-{}", item.label);
         let text = explain(why, item.findings.as_deref());
         self.once(

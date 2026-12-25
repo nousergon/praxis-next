@@ -175,6 +175,16 @@ impl Hub for &World {
             s.merging.insert(head.into());
         })
     }
+    fn call_off(&self, id: &ItemId) -> Result<(), Trouble> {
+        self.call(|s| {
+            let asked = !s.merging.is_empty() && s.pulls.get(id).is_some_and(|pull| pull.state == PullState::Open);
+            if asked {
+                s.merging.clear();
+                s.changes.push("call off".into());
+            }
+        });
+        Ok(())
+    }
     fn hand_over(&self, _: &ItemId) -> Result<(), Trouble> {
         Ok(())
     }
@@ -640,6 +650,24 @@ fn a_person_who_pushed_first_is_overruled_or_waited_for_for_ever() {
     setup.drive();
     assert_eq!(setup.changes(), ["comment"]);
     assert_eq!(setup.item().stage, Stage::Stopped);
+}
+
+#[test]
+fn what_someone_else_pushes_or_nobody_wants_merges_because_we_had_asked() {
+    for closed in [true, false] {
+        let setup = Setup::new();
+        let engine = setup.engine();
+        engine.admit().unwrap();
+        while engine.step(&id()).unwrap() == Next::Again {}
+        if closed {
+            setup.world.state().issues.get_mut(&id()).unwrap().open = false;
+        } else {
+            setup.world.state().pulls.get_mut(&id()).unwrap().head = "theirs".into();
+        }
+        assert_eq!(engine.step(&id()).unwrap(), Next::Finished);
+        assert_eq!(setup.changes()[4], "call off");
+        assert!(setup.world.state().merging.is_empty());
+    }
 }
 
 #[test]

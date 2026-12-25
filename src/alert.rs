@@ -54,6 +54,7 @@ impl Alerts {
         }
         self.send(
             kind,
+            kind,
             item,
             &format!(
                 "Shipru stopped work on {item}. The issue says why. For the next 6 hours, no other issue that stops for \
@@ -85,7 +86,8 @@ impl Alerts {
         };
         let now = Instant::now();
         let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
-        let seen = faults.entry(format!("{kind} {who}")).or_default();
+        let key = format!("{kind} {who}");
+        let seen = faults.entry(key.clone()).or_default();
         seen.times.retain(|time| now.duration_since(*time) < TOGETHER);
         seen.times.push(now);
         if seen.times.len() < enough || seen.told.is_some_and(|told| now.duration_since(told) < QUIET) {
@@ -94,6 +96,7 @@ impl Alerts {
         seen.told = Some(now);
         drop(faults);
         self.send(
+            &key,
             kind,
             who,
             &format!("Shipru can't go on with {who}: {}. {act}.", what.words()),
@@ -107,6 +110,7 @@ impl Alerts {
         }
         let (count, first) = (waiting.len(), &waiting[..waiting.len().min(5)]);
         self.send(
+            "slow",
             "slow",
             &first.join(", "),
             &format!(
@@ -129,13 +133,15 @@ impl Alerts {
         lately
     }
 
-    /// `text` is what Slack and others that take the same form show.
-    fn send(&self, kind: &str, about: &str, text: &str) {
+    /// `text` is what Slack and others that take the same form show. What could not be sent counts as not told, under `key`.
+    fn send(&self, key: &str, kind: &str, about: &str, text: &str) {
         let Some(address) = &self.address else { return };
         let alert = json!({ "text": text, "kind": kind, "about": about });
         // The address may hold a secret, and so may an error about it.
         if web(Duration::from_secs(10)).post(address).send_json(alert).is_err() {
             warn!(kind, about, "an alert could not be sent");
+            let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
+            faults.entry(key.to_owned()).or_default().told = None;
         }
     }
 }
