@@ -865,15 +865,20 @@ fn a_shipru_that_is_busy_with_a_slow_draft_looks_stuck() {
 }
 
 #[test]
-fn a_change_to_the_rules_that_merges_by_itself() {
-    let setup = Setup::new();
-    setup.world.state().held = vec![".github/ci.yml".into()];
-    setup.drive();
-    setup.drive();
-    let state = setup.world.state();
-    assert!(state.merging.is_empty());
-    assert_eq!(state.comments.len(), 1, "{:?}", state.comments);
-    assert!(state.comments[0].contains(".github/ci.yml"));
+fn a_change_to_the_rules_that_merges_by_itself_or_waits_without_a_word() {
+    for lands in [true, false] {
+        let mut setup = Setup::new();
+        if !lands {
+            setup.settings.land.clear();
+        }
+        setup.world.state().held = vec![".github/ci.yml".into()];
+        setup.drive();
+        setup.drive();
+        let state = setup.world.state();
+        assert!(state.merging.is_empty());
+        assert_eq!(state.comments.len(), 1, "{:?}", state.comments);
+        assert!(state.comments[0].contains(".github/ci.yml"));
+    }
 }
 
 #[test]
