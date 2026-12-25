@@ -245,10 +245,12 @@ fn a_draft_that_can_not_be_pushed_or_must_not_be() {
     let key = "only-for-this-test";
     for act in [
         "echo $KEY > notes.txt",
+        "echo $TOKEN > notes.txt",
         "mkdir -p .github/workflows; echo x > .github/workflows/a.yml",
     ] {
         let mut setup = Setup::new(act, "Done");
         setup.agent().env.push(("KEY".into(), key.into()));
+        setup.shop.projects.get_mut("o/r").unwrap().env = vec![("TOKEN".into(), format!("{key}-too"))];
         let (what, detail) = fault(setup.write());
         assert_eq!(what, Fault::Draft(Draft::Forbidden), "{act}");
         assert!(!detail.contains(key));
@@ -303,12 +305,15 @@ fn a_draft_blamed_for_code_that_was_already_broken() {
 }
 
 #[test]
-fn a_failed_check_that_does_not_say_why() {
-    let setup = Setup::new(": > kept.txt", "Done");
+fn a_failed_check_that_does_not_say_why_or_shows_a_key() {
+    let mut setup = Setup::new(": > kept.txt", "Done");
     let head = setup.written().head;
+    let project = setup.shop.projects.get_mut("o/r").unwrap();
+    project.env = vec![("TOKEN".into(), "only-for-this-test".into())];
+    project.check = "echo checking $TOKEN; grep -q . kept.txt".into();
     let failure = setup.shop.check(&setup.id, &head).unwrap_err();
     assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
-    assert!(failure.detail.contains("checking"), "{}", failure.detail);
+    assert!(failure.detail.contains("checking ***"), "{}", failure.detail);
 }
 
 #[test]
@@ -379,9 +384,11 @@ fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
 
 #[test]
 fn a_draft_that_changes_what_every_other_check_uses() {
-    let mut setup = Setup::new("echo bad > deps/lib; echo x > new.txt; rm old.txt", "Done");
+    let mut setup = Setup::new("echo bad > deps/lib; cp $KEPT/lib new.txt; rm old.txt", "Done");
     let project = setup.shop.projects.get_mut("o/r").unwrap();
-    project.check = "grep good deps/lib && cat $PWD/deps/where | xargs cat".into();
+    // Where the others find what is kept outside the code.
+    project.env = vec![("KEPT".into(), "{installed}".into())];
+    project.check = "grep good deps/lib $KEPT/lib && cat $PWD/deps/where | xargs cat".into();
     // Package managers link what they downloaded once into every project. This one also changes a tracked file.
     let install = "echo good > ~/lib; mkdir deps; ln ~/lib deps/lib || cp ~/lib deps/lib; echo ~/lib > deps/where; echo y >> kept.txt; cp .git/refs/heads/work ~/seen";
     project.install = Some(Install {
@@ -526,8 +533,11 @@ fn a_check_that_cannot_reach_its_own_server_or_reaches_another() {
     );
     check(machine).unwrap();
     // A program that a test writes for itself can start.
-    check("printf '#!/bin/sh\nexit 0\n' > $TMPDIR/stub && chmod +x $TMPDIR/stub && /tmp/stub && ls /tmp".into())
-        .unwrap();
+    check(
+        "printf '#!/bin/sh\nexit 0\n' > $HOME/stub && chmod +x $HOME/stub && $TMPDIR/stub && test $TMPDIR = /tmp"
+            .into(),
+    )
+    .unwrap();
     // A program may start another in a session of its own. That one ends with the check all the same.
     check("setsid sleep 86399 > /dev/null 2>&1 & sleep 1; pgrep -x sleep".into()).unwrap();
     let left = Command::new("pgrep").args(["-f", "sleep 86399"]).status().unwrap();

@@ -7,8 +7,8 @@
 # server. Pi and Codex get a stand-in for a model, and must bring an issue to a reviewed change. So the commands that an
 # agent runs must work in the sandbox, whatever sandbox the agent has of its own.
 set -eu
-shipru=$1
-here=$(dirname "$0")
+shipru=$(realpath "$1")
+here=$(realpath "$(dirname "$0")")
 work=$(mktemp -d)
 model=
 trap 'kill $model 2> /dev/null || true; rm -rf "$work"' EXIT
@@ -43,8 +43,12 @@ review_by = "any"
 [limits]
 write_minutes = 1
 END
+    attempt "$1" "$2" "$work/code"
+}
+# With the settings in a file of that name.
+attempt() {
     HOME=$work/home CODEX_CONFIG=$config ANTHROPIC_API_KEY=made-up ROUTER_KEY=made-up PATH=$work/node_modules/.bin:$PATH \
-        "$shipru" --config "$work/$1.toml" try "$work/issue.md" --code "$work/code" > "$work/said" 2>&1 || true
+        "$shipru" --config "$work/$1.toml" try "$work/issue.md" --code "$3" > "$work/said" 2>&1 || true
     if grep -q "$2" "$work/said"; then
         echo "$1: works"
     else
@@ -62,4 +66,20 @@ try pi '^The change is on the branch' "model = 'stand-in'
 [router]
 url = 'http://127.0.0.1:$port/v1'
 key_env = 'ROUTER_KEY'"
+
+# Somebody's first minutes: the settings that `shipru init` writes must do, here for a project with a package.
+mkdir "$work/new"
+cd "$work/new"
+git init -q
+git remote add origin https://github.com/o/r
+echo '{"scripts": {"test": "node -e \"require('"'is-odd'"')\""}, "dependencies": {"is-odd": "3.0.1"}}' > package.json
+echo node_modules > .gitignore
+npm install --package-lock-only --loglevel error --no-audit --no-fund
+git add .
+git -c user.name=test -c user.email=test@example.com commit -qm start
+HOME=$work/home PATH=$work/node_modules/.bin:$PATH "$shipru" --config "$work/new.toml" init > /dev/null
+# Only the stand-in answers here, and it speaks as Codex.
+sed "/^\[agents.claude\]/,/^family/d; s/, \"claude\"//; s/^review = .*/&\nreview_by = \"any\"/
+    s/^\[agents.codex\]/&\nenv = ['CODEX_CONFIG']\nhosts = ['127.0.0.1:$port']/" "$work/new.toml" > "$work/first minutes.toml"
+attempt "first minutes" '^The change is on the branch' "$work/new"
 exit $failed

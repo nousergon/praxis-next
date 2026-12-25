@@ -2,6 +2,13 @@
 //! everything it wrote. If it can't start, nothing runs.
 
 use std::{
+    env,
+    error::Error,
+    ffi::OsString,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     time::Duration,
@@ -10,7 +17,9 @@ use std::{
 use procage::{
     AsyncChild, Cage, CageOptions,
     policy::{
-        Access, Allowlist, Construct, FsRule, FsTarget, HardDenyClass, Lifetime, Network, Ports, Signals, presets,
+        Access, Allowlist, Construct, FsRule, FsTarget, HardDenyClass, Lifetime, LowerOptions, Network, Ports, Signals,
+        explain::{Decision, Op},
+        presets,
     },
     proxy::Flow,
 };
@@ -81,9 +90,9 @@ pub struct Output {
 impl Sandbox<'_> {
     /// Runs a command to its end and keeps what it printed.
     pub fn run(&self, mut command: Command, limit: Duration) -> Result<Output, Trouble> {
-        self.prepare(&mut command);
-        let output = self
-            .cage()?
+        let cage = self.cage()?;
+        self.prepare(&mut command, &cage)?;
+        let output = cage
             .spawn(&mut command)
             .map_err(refused)?
             .output_timeout(limit)
@@ -98,12 +107,16 @@ impl Sandbox<'_> {
 
     /// Starts a command to talk to. Dropping it ends every process it started.
     pub(crate) fn start(&self, mut command: Command) -> Result<AsyncChild, Trouble> {
-        self.prepare(&mut command);
-        self.cage()?.spawn_async(&mut command.into()).map_err(refused)
+        let cage = self.cage()?;
+        self.prepare(&mut command, &cage)?;
+        cage.spawn_async(&mut command.into()).map_err(refused)
     }
 
     /// The sandbox passes on only a few harmless variables, and those set here.
-    fn prepare(&self, command: &mut Command) {
+    fn prepare(&self, command: &mut Command, cage: &Cage) -> Result<(), Trouble> {
+        if cfg!(target_os = "macos") {
+            command.env("PATH", self.path(cage).map_err(refused)?);
+        }
         command
             .current_dir(self.code)
             .env("HOME", self.home)
@@ -117,6 +130,36 @@ impl Sandbox<'_> {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        Ok(())
+    }
+
+    /// Where programs are looked for, without the folders that the sandbox closes. macOS refuses even to say that a
+    /// program is not in one of those, and then many programs stop looking. A tool that lies alone in a closed folder is
+    /// found through a link.
+    fn path(&self, cage: &Cage) -> Result<OsString, Box<dyn Error>> {
+        // Homes of install commands are used again, also by two at once. The same name always means the same links.
+        let mut name = DefaultHasher::new();
+        self.tools.hash(&mut name);
+        let links = self.home.join(format!(".tools-{:x}", name.finish()));
+        match fs::create_dir(&links) {
+            // What ran here before may have put a link there, to have us write elsewhere.
+            Err(_) if fs::symlink_metadata(&links).is_ok_and(|links| links.is_dir()) => {}
+            made => made?,
+        }
+        for tool in self.tools.iter().filter(|tool| tool.is_file()) {
+            let link = links.join(tool.file_name().unwrap_or_default());
+            match symlink(tool, link) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+                _ => {}
+            }
+        }
+        let path = env::var_os("PATH").unwrap_or_default();
+        let open = |folder: &PathBuf| {
+            let answer = cage.explain(Op::Exec, folder.join("any"));
+            answer.is_ok_and(|answer| answer.decision == Decision::Allowed)
+        };
+        let folders = env::split_paths(&path).filter(open);
+        Ok(env::join_paths([links].into_iter().chain(folders))?)
     }
 
     fn cage(&self) -> Result<Cage, Trouble> {
@@ -156,12 +199,19 @@ impl Sandbox<'_> {
             Net::Nothing | Net::Hosts([]) => {}
             Net::Machine => policy.net = Network::Loopback(Ports::Any),
             Net::Own => {
-                policy.net = Network::Ip;
                 policy.ipc.sysv = true;
-                policy.ipc.unix_sockets = vec![code, self.home.try_into().map_err(refused)?];
-                // Older kernels can't refuse the sockets of others by their place. `alone` hides those in `/run`, and the
-                // sandbox any other that is there when the run starts.
-                policy.accept.insert(Construct::IpcUnixSockets);
+                // Of services and container engines, it hides the sockets that are there when the run starts.
+                options = options.with_lower(LowerOptions::default().accept_spawn_snapshot());
+                if tells_sockets_apart() {
+                    policy.net = Network::Ip;
+                    policy.ipc.unix_sockets = vec![code, self.home.try_into().map_err(refused)?];
+                    // Before Linux 7.0 it can't refuse the sockets of others by their place, and hides those that are
+                    // there when the run starts.
+                    policy.accept.insert(Construct::IpcUnixSockets);
+                } else {
+                    // `alone` hides those in `/run`, where services have them, and those without a file.
+                    policy.net = Network::All;
+                }
                 // Only its own are there. Any less, and it would get a second list of processes, which `/proc` doesn't match.
                 policy.process.signals = Signals::SameUser;
                 // Tests start programs in sessions of their own. `alone` ends them all with the run.
@@ -179,6 +229,17 @@ impl Sandbox<'_> {
         }
         Cage::with_options(&policy, &options).map_err(refused)
     }
+}
+
+/// Whether the sandbox can keep a run from the socket files of others, which it can from Linux 6.12.
+#[cfg(target_os = "linux")]
+fn tells_sockets_apart() -> bool {
+    procage::linux::probe().landlock_abi >= 6
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tells_sockets_apart() -> bool {
+    true
 }
 
 pub(crate) fn refused(error: impl std::fmt::Display) -> Trouble {

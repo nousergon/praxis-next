@@ -1,6 +1,8 @@
 use std::{
     error::Error,
-    fs, io,
+    fs,
+    io::{self, Write},
+    net::TcpListener,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
@@ -13,18 +15,21 @@ use shipru::{
     alone,
     compare::{self, Book, Comparison, Past, Task},
     config::Config,
+    dashboard::Dashboard,
     engine::{Engine, Hub, Next},
     git::{branch, free_number},
     github::{self, Registration},
+    init,
     ledger::{Ledger, Reader, Waiting},
     local::Local,
+    log,
     metrics::Metrics,
+    offers::{Offer, Router},
     sandbox::{Net, Sandbox},
 };
 use shipru_core::{Event, Stage};
 use signal_hook::consts::{SIGINT, SIGTERM};
-use tracing::{Subscriber, error, info, info_span};
-use tracing_subscriber::fmt::MakeWriter;
+use tracing::{error, info, info_span};
 use uuid::Uuid;
 
 /// Runs any coding agent on your GitHub issues.
@@ -40,6 +45,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Write the first settings for the repository you are in
+    Init {
+        /// Where to buy models: openrouter or deepinfra. Without `--model`, it lists them with their prices
+        #[arg(long)]
+        router: Option<String>,
+        /// A model that the router offers. It can be given more than once
+        #[arg(long = "model", requires = "router")]
+        models: Vec<String>,
+    },
     /// Check that everything Shipru needs is there and safe, and say how to fix what isn't
     Doctor,
     /// Run each repository's own check in the sandbox, on its newest code. An issue is worked on only where that passes
@@ -81,6 +95,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show all of it on a page in your browser. Only who has the address it prints can open it, and it changes nothing
+    Dashboard {
+        #[arg(long, default_value_t = 4747)]
+        port: u16,
+    },
     /// Find out which model is best at your code, on issues that were solved before. GitHub sees nothing of it.
     /// What it costs is counted apart from `shipru run`, against the same daily limits
     Compare {
@@ -109,6 +128,9 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
     if matches!(cli.command, Command::Inside) {
         return alone::inside().map_err(|trouble| trouble.detail.into());
     }
+    if let Command::Init { router, models } = &cli.command {
+        return init(&cli.config, router.as_deref(), models);
+    }
     let text = fs::read_to_string(&cli.config)
         .map_err(|error| format!("the settings {} can't be read: {error}", cli.config.display()))?;
     let config = Config::read(&text)?;
@@ -118,7 +140,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
         Command::Doctor => doctor(&config)?,
         Command::Check { repos } => check(&config, repos)?,
         Command::App => app(&config)?,
-        Command::Inside => {}
+        Command::Inside | Command::Init { .. } => {}
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
         Command::Status => status(&ledger, &config.pause_file())?,
@@ -163,6 +185,24 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
             } else {
                 print!("{comparison}");
             }
+        }
+        Command::Dashboard { port } => {
+            // One that never ran has nothing to show yet, but its page can wait for it.
+            fs::create_dir_all(&config.folder)?;
+            let listener = TcpListener::bind(("127.0.0.1", *port))?;
+            let key = Uuid::new_v4().simple().to_string();
+            println!(
+                "Open http://{}/{key}/ in a browser on this machine.",
+                listener.local_addr()?
+            );
+            let stuck = STUCK;
+            Dashboard {
+                key,
+                config,
+                ledger,
+                stuck,
+            }
+            .serve(&listener);
         }
         Command::Verify => {
             let balance = Reader::open(&ledger)?.verify()?;
@@ -227,6 +267,41 @@ fn status(ledger: &Path, pause_file: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
+fn init(file: &Path, router: Option<&str>, models: &[String]) -> Result<(), Box<dyn Error>> {
+    let router = router.map(Router::named).transpose()?;
+    let mut offers = router.map(Router::offers).transpose()?.unwrap_or_default();
+    if router.is_some() && models.is_empty() {
+        println!(
+            "{:<60} {:>9} {:>9}",
+            "US dollars for a million tokens", "read", "written"
+        );
+        for Offer {
+            model, input, output, ..
+        } in offers
+        {
+            println!("{model:<60} {input:>9.3} {output:>9.3}");
+        }
+        return Ok(());
+    }
+    if let Some(model) = models
+        .iter()
+        .find(|model| !offers.iter().any(|offer| offer.model == **model))
+    {
+        return Err(format!("the router offers no {model}. Without `--model`, this lists what it offers").into());
+    }
+    offers.retain(|offer| models.contains(&offer.model));
+    let text = init::settings(Path::new("."), variable, router.map(|router| (router, &offers[..])))?;
+    let mut new =
+        fs::File::create_new(file).map_err(|error| format!("{} can't be written: {error}", file.display()))?;
+    new.write_all(text.as_bytes())?;
+    println!("{text}");
+    println!(
+        "This is in {}. Correct what is wrong, then run `shipru doctor` and `shipru check`.",
+        file.display()
+    );
+    Ok(())
+}
+
 fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
     let mut healthy = true;
     let mut say = |what: &str, problems: &[String]| {
@@ -237,7 +312,8 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
     let shop = config
         .shop((), Arc::default(), variable)
         .map_err(|error| error.to_string());
-    say("agents", shop.err().as_slice());
+    say("agents", shop.as_ref().err().map_or(&[], std::slice::from_ref));
+    let tools = shop.map(|shop| shop.tools).unwrap_or_default();
 
     let room = config.folder.join("doctor");
     fs::create_dir_all(&room)?;
@@ -246,16 +322,20 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
         code: &room,
         may_write: false,
         home: &room,
-        tools: &[],
+        tools: &tools,
         net: Net::Nothing,
         env: &[],
     };
     let ran = sandbox.run(std::process::Command::new("true"), Duration::from_secs(10));
     say("sandbox", ran.map_err(|trouble| trouble.detail).err().as_slice());
 
-    // Nothing is wrong without it, so it is only told.
-    if alone::helper().is_some() {
-        say("servers in checks", &[]);
+    // Nothing is wrong without it, so it is only told. Where it is there, checks run in it, so it has to work.
+    if let Some(helper) = alone::helper() {
+        let ran = alone::run(&helper, &sandbox, "true", Duration::from_secs(10));
+        say(
+            "servers in checks",
+            ran.map_err(|trouble| trouble.detail).err().as_slice(),
+        );
     } else {
         println!("no  servers in checks: see `local_servers` in shipru.example.toml");
     }
@@ -458,16 +538,6 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// One JSON line per event, each with the run it belongs to.
-fn json_log(writer: impl for<'a> MakeWriter<'a> + Send + Sync + 'static) -> impl Subscriber + Send + Sync {
-    tracing_subscriber::fmt()
-        .json()
-        .flatten_event(true)
-        .with_current_span(false)
-        .with_writer(writer)
-        .finish()
-}
-
 fn start(cli: &Cli) -> ExitCode {
     let _run = info_span!("run", id = %Uuid::new_v4()).entered();
     match run(cli) {
@@ -482,7 +552,11 @@ fn start(cli: &Cli) -> ExitCode {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // Answers go to standard output, so the log goes to standard error.
-    tracing::subscriber::with_default(json_log(io::stderr), || start(&cli))
+    if let Err(error) = tracing::subscriber::set_global_default(log::json(io::stderr)) {
+        eprintln!("there is no log: {error}");
+        return ExitCode::FAILURE;
+    }
+    start(&cli)
 }
 
 #[cfg(test)]
@@ -495,7 +569,7 @@ mod tests {
     fn a_log_line_that_cannot_be_traced_to_its_run() {
         let (reader, writer) = io::pipe().unwrap();
         let cli = Cli::parse_from(["shipru", "verify", "--config", "/nowhere/shipru.toml"]);
-        let _ = tracing::subscriber::with_default(json_log(Arc::new(writer)), || start(&cli));
+        let _ = tracing::subscriber::with_default(log::json(Arc::new(writer)), || start(&cli));
 
         let lines = io::read_to_string(reader).unwrap();
         assert!(

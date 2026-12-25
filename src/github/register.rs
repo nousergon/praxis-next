@@ -4,11 +4,10 @@
 
 use std::{
     fs::{self, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
+    io::{self, Write},
+    net::TcpListener,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use serde_json::json;
@@ -19,7 +18,7 @@ use super::{
     http::{Http, trouble},
     sign_in::Purpose,
 };
-use crate::engine::Trouble;
+use crate::{engine::Trouble, web};
 
 /// A page on this machine that sends whoever opens it to GitHub, and waits for the app that comes back.
 pub struct Registration {
@@ -68,15 +67,20 @@ impl Registration {
     pub fn wait(&self) -> Result<Registered, Trouble> {
         for stream in self.listener.incoming() {
             // A browser may open a connection that it never uses.
-            let Some((mut stream, path)) = stream.ok().and_then(asked) else {
+            let Ok(stream) = stream else { continue };
+            let Some(path) = web::asked(&stream) else {
                 continue;
             };
+            let answer = |status: &str, body: &str| {
+                let page = format!("<!doctype html><meta charset=\"utf-8\"><title>Shipru</title>{body}");
+                web::answer(&stream, status, "text/html", &page);
+            };
             if path == "/" {
-                answer(&mut stream, "200 OK", &self.page);
+                answer("200 OK", &self.page);
                 continue;
             }
             let Some(code) = self.code(&path) else {
-                answer(&mut stream, "404 Not Found", "This is not from the page Shipru showed.");
+                answer("404 Not Found", "This is not from the page Shipru showed.");
                 continue;
             };
             let made = self.receive(code);
@@ -84,7 +88,7 @@ impl Registration {
                 Ok(_) => "The app is ready. Go back to Shipru for the last step.",
                 Err(_) => "It did not work. Shipru says why.",
             };
-            answer(&mut stream, "200 OK", words);
+            answer("200 OK", words);
             return made;
         }
         Err(trouble(Ours::Unreachable, "the page on this machine closed".into()))
@@ -146,27 +150,6 @@ impl Registration {
             install: format!("{page}/installations/new"),
         })
     }
-}
-
-/// The path a browser asks for.
-fn asked(stream: TcpStream) -> Option<(TcpStream, String)> {
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    let mut lines = BufReader::new((&stream).take(16 << 10)).lines();
-    let first = lines.next()?.ok()?;
-    // A connection closed with something unread loses the answer.
-    let ended = lines.map_while(Result::ok).any(|line| line.is_empty());
-    let path = first.strip_prefix("GET ")?.split(' ').next()?.to_owned();
-    ended.then_some((stream, path))
-}
-
-fn answer(stream: &mut TcpStream, status: &str, body: &str) {
-    let page = format!("<!doctype html><meta charset=\"utf-8\"><title>Shipru</title>{body}");
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}",
-        page.len()
-    );
-    // A browser that went away asks again.
-    let _ = write!(stream, "{head}\r\nConnection: close\r\n\r\n{page}");
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "it is given to map_err")]

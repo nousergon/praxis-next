@@ -18,6 +18,10 @@ One row per module. A new module adds its row.
 | `src/agent.rs`                    | One session with any agent, over the Agent Client Protocol |
 | `src/pi.rs` | What only Pi needs: its settings files and its token count |
 | `src/config.rs` | The settings file, and what each known agent needs |
+| `src/dashboard.rs`, `.html`, `.js` | A page that shows the metrics, and computes none of its own |
+| `src/web.rs` | Answering a browser on this machine |
+| `src/init.rs` | The first settings, guessed from a repository and this machine |
+| `src/offers.rs` | The routers known by name, and what their models cost |
 | `src/report.rs` | Which tests passed, read from the report that a project's check wrote |
 | `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
 | `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `register.rs` makes the app, `sign_in.rs` gets tokens, `rules.rs` decides whether it is safe to ask for a merge |
@@ -25,7 +29,8 @@ One row per module. A new module adds its row.
 | `src/local.rs` | A folder in place of GitHub, for `shipru try` |
 | `src/git.rs`                      | Our copy of the code, and taking a change out of a folder without trusting it |
 | `crates/shipru-core/src/verdict.rs` | The form a review must answer in |
-| `src/main.rs`                     | The command line. Answers go to standard output, one JSON log line per key step to standard error |
+| `src/log.rs` | One JSON log line per key step on standard error, each with its run, from every thread |
+| `src/main.rs`                     | The command line. Answers go to standard output |
 | `agents/` | The versions of the agents that a release was tested with |
 | `package.sh`, `pyproject.toml` | What a release holds: the program for Linux in a wheel, and a lock of its installer |
 

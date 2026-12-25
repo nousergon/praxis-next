@@ -24,6 +24,7 @@ use crate::{
     alert::Alerts,
     compare::Choice,
     ledger::{self, Ledger, Waiting},
+    log,
 };
 
 /// How often one change is brought up to date and reviewed again. Few ever need three.
@@ -131,7 +132,7 @@ pub struct Session<T> {
 
 pub struct Change {
     pub head: String,
-    /// None, if the writer says that the code already does what the issue asks. Then `head` is that code.
+    /// 0 if the writer says that the code already does what the issue asks. Then `head` is that code.
     pub files: u32,
     pub added: u32,
     pub removed: u32,
@@ -282,7 +283,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let queue = Queue::default();
         std::thread::scope(|scope| {
             let workers: Vec<_> = (0..self.settings.parallel.max(1))
-                .map(|_| scope.spawn(|| self.work(&queue, stop)))
+                .map(|_| log::spawn(scope, || self.work(&queue, stop)))
                 .collect();
             let mut result = Ok(());
             let mut looked: Option<Instant> = None;
@@ -910,14 +911,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     fn record(&self, id: &ItemId, event: &Event) -> Result<Item, ledger::Error> {
         let item = self.ledger().record(id, event)?;
-        // What agents and other services said stays in the ledger. Logs get copied to more places.
+        // What agents and other services said stays in the ledger. Logs get copied to more places. Why the sandbox
+        // can't start is this machine's own word, and its owner needs it.
         let kind = serde_json::to_value(event).unwrap_or_default();
-        let fault = if let Event::Failed { fault, .. } = event {
-            Some(debug(fault))
-        } else {
-            None
+        let (fault, why) = match event {
+            Event::Failed { fault, detail, .. } => {
+                let sandbox = *fault == Fault::Ours(Ours::Sandbox);
+                (Some(debug(fault)), sandbox.then_some(detail.as_str()))
+            }
+            _ => (None, None),
         };
-        info!(item = %id, stage = item.stage.name(), kind = kind["kind"].as_str(), fault, "recorded");
+        info!(item = %id, stage = item.stage.name(), kind = kind["kind"].as_str(), fault, why, "recorded");
         Ok(item)
     }
 

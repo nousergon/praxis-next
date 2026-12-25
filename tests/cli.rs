@@ -2,8 +2,10 @@
 
 use std::{
     fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use tempfile::TempDir;
@@ -85,4 +87,34 @@ fn a_try_that_waits_for_ever_for_a_broken_agent() {
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(said.contains("the agent"), "{said}");
+}
+
+#[test]
+fn a_thread_that_logs_nothing_or_not_its_run() {
+    let dir = TempDir::new().unwrap();
+    let settings = "folder = \"data\"\n[[repo]]\nname = \"o/r\"\ncheck = \"true\"\n[agents.a]\nfamily = \"x\"\n\
+                    command = [\"a\"]\n[roles]\nwrite = [\"a\"]\nreview = [\"a\"]\nreview_by = \"any\"";
+    fs::write(dir.path().join("shipru.toml"), settings).unwrap();
+    let mut dashboard = Command::new(env!("CARGO_BIN_EXE_shipru"))
+        .current_dir(dir.path())
+        .args(["dashboard", "--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let line = |from: &mut dyn Read| {
+        let mut line = String::new();
+        BufReader::new(from).read_line(&mut line).unwrap();
+        line
+    };
+    let said = line(dashboard.stdout.as_mut().unwrap());
+    let (host, key) = said.split_once("http://").unwrap().1.split_once('/').unwrap();
+    let key = key.split('/').next().unwrap();
+    let mut browser = TcpStream::connect(host).unwrap();
+    write!(browser, "GET /{key}/log/nothing HTTP/1.1\r\n\r\n").unwrap();
+    let logged = line(dashboard.stderr.as_mut().unwrap());
+    dashboard.kill().unwrap();
+    dashboard.wait().unwrap();
+    assert!(logged.contains("the dashboard can't show this"), "{logged}");
+    assert!(logged.contains(r#""spans":[{"id":""#), "{logged}");
 }
