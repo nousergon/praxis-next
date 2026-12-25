@@ -1,7 +1,7 @@
 //! Whether GitHub's own rules hold back a change that Shipru asks it to merge.
 //! Shipru could have a fault too, so it may only ask where GitHub checks as well.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Github, SignIn, VERDICT, sign_in::Purpose};
 use crate::engine::Trouble;
@@ -48,7 +48,8 @@ impl Github {
         let ours = |(name, from): &(String, Option<u64>)| name == VERDICT && from.is_some() && *from == app;
         if reviewed && !rules.checks.iter().any(ours) {
             problems.push(format!(
-                "GitHub does not require the check \"{VERDICT}\" on {branch} from your Shipru app only. Add it to the rules, with the app as its source"
+                "GitHub does not require the check \"{VERDICT}\" on {branch} from your Shipru app only.{}",
+                app.map(|app| own_rule(repo, app)).unwrap_or_default()
             ));
         }
         if rules.queue {
@@ -58,6 +59,28 @@ impl Github {
         }
         Ok(problems)
     }
+}
+
+/// How an administrator adds the rule for Shipru's review. Nobody else's change has one, so it binds Shipru alone.
+fn own_rule(repo: &str, app: u64) -> String {
+    let role = |id: u8| json!({ "actor_type": "RepositoryRole", "actor_id": id, "bypass_mode": "always" });
+    let rule = json!({
+        "name": VERDICT,
+        "target": "branch",
+        "enforcement": "active",
+        "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+        // GitHub's numbers for whoever may write, maintain and administer.
+        "bypass_actors": [role(4), role(2), role(5)],
+        "rules": [{ "type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": false,
+            "required_status_checks": [{ "context": VERDICT, "integration_id": app }],
+        } }],
+    });
+    format!(
+        " An administrator adds it with this command. It holds back Shipru and no person. Any other app that merges here \
+         has to be added to its bypass list:\n\
+         echo '{rule}' | gh api repos/{repo}/rulesets --input -"
+    )
 }
 
 impl Rules {

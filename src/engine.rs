@@ -242,8 +242,8 @@ pub struct Engine<H, W> {
     workshop: W,
     settings: Settings,
     alerts: Alerts,
-    /// Agents that failed us: how often in a row, and when to try them again.
-    resting: Mutex<HashMap<String, (u32, Instant)>>,
+    /// Agents that failed us, and items that something of ours kept from going on.
+    resting: Mutex<Resting>,
     /// The sessions now running with a budget: how many each agent has, and what they may still cost together.
     held: Mutex<HashMap<String, (usize, u64)>>,
 }
@@ -335,7 +335,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let paused = self.settings.pause_file.exists();
         items.retain(|item| {
             let known = self.settings.repos.iter().any(|repo| repo == item.id.repo());
-            known && (item.begun || !paused)
+            let rests = lock(&self.resting).has(&item.id.to_string(), Instant::now());
+            known && !rests && (item.begun || !paused)
         });
         let urgent = &self.settings.priority_labels;
         items.sort_by_key(|item| {
@@ -427,17 +428,18 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             result => result,
         };
         match result {
-            Ok(next) => Ok(next),
+            Ok(next) => {
+                lock(&self.resting).0.remove(&id.to_string());
+                Ok(next)
+            }
             Err(Interrupted::Ledger(error)) => Err(error),
             Err(Interrupted::Failed(failure, agent)) => {
                 let ours = matches!(failure.fault, Fault::Ours(_));
-                if let (Fault::Ours(what), Some(agent)) = (failure.fault, &agent)
-                    && what != Ours::NoVerdict
-                {
-                    let mut resting = lock(&self.resting);
-                    let (times, until) = resting.entry(agent.clone()).or_insert((0, Instant::now()));
-                    *until = Instant::now() + REST * 2_u32.pow((*times).min(6));
-                    *times += 1;
+                if ours && failure.fault != Fault::Ours(Ours::NoVerdict) {
+                    let who = agent.clone().unwrap_or_else(|| id.to_string());
+                    lock(&self.resting).failed(who, Instant::now());
+                } else if !ours {
+                    lock(&self.resting).0.remove(&id.to_string());
                 }
                 if let Fault::Ours(what) = failure.fault {
                     self.alerts.fault(what, agent.as_deref().unwrap_or(id.repo()));
@@ -751,7 +753,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             self.record(id, &Event::Worked(work))?;
         }
         if session.result.is_ok() {
-            lock(&self.resting).remove(agent);
+            lock(&self.resting).0.remove(agent);
         }
         // If no session ran, the agent had no part in the failure.
         let agent = ran.then(|| agent.to_owned());
@@ -803,14 +805,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     /// Gives an agent a part of what is left of its day, unless it rests or has used that.
     fn allow<'a>(&'a self, agent: &'a Agent) -> Option<Allowance<'a>> {
-        let resting = lock(&self.resting);
-        if resting
-            .get(&agent.name)
-            .is_some_and(|(_, until)| *until > Instant::now())
-        {
+        if lock(&self.resting).has(&agent.name, Instant::now()) {
             return None;
         }
-        drop(resting);
         // One session at a time asks, so no two get the same money.
         let mut held = lock(&self.held);
         // If the ledger can't say what was used, nothing more may be.
@@ -969,6 +966,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How often in a row each failed, and when to try it again.
+#[derive(Default)]
+struct Resting(HashMap<String, (u32, Instant)>);
+
+impl Resting {
+    /// Twice as long after each failure, up to an hour.
+    fn failed(&mut self, who: String, now: Instant) {
+        let (times, until) = self.0.entry(who).or_insert((0, now));
+        *until = now + REST * 2_u32.pow((*times).min(6));
+        *times += 1;
+    }
+
+    fn has(&self, who: &str, now: Instant) -> bool {
+        self.0.get(who).is_some_and(|(_, until)| *until > now)
+    }
+}
+
 /// Which items a worker holds, and which wait for something outside.
 #[derive(Default)]
 struct Queue {
@@ -1005,5 +1019,24 @@ impl Queue {
 
     fn wake(&self) {
         self.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fault_that_lasts_for_days_is_met_again_every_minute() {
+        let (mut resting, start) = (Resting::default(), Instant::now());
+        let (mut now, mut tries) = (start, 0);
+        while now < start + DAY {
+            if !resting.has("o/r#7", now) {
+                resting.failed("o/r#7".into(), now);
+                tries += 1;
+            }
+            now += REST;
+        }
+        assert!((25..35).contains(&tries), "{tries}");
     }
 }
