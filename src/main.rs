@@ -355,7 +355,9 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
         }
     }
     if config.lands().next().is_some() {
-        println!("Check by hand that no agent or bot may bypass GitHub's rules. Only an administrator can see that.");
+        println!(
+            "Check by hand that your Shipru app is on no bypass list of GitHub's rules. Only an administrator can see that."
+        );
     }
     if healthy {
         Ok(())
@@ -443,7 +445,7 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
         let problems = github
             .unsafe_to_land(repo, config.reviews())
             .map_err(|trouble| trouble.detail)?;
-        if let Some(problem) = problems.first() {
+        if let Some(problem) = problems.first().and_then(|problem| problem.lines().next()) {
             return Err(format!("{repo} is not safe to merge into: {problem}. `shipru doctor` says more").into());
         }
     }

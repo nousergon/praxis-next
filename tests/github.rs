@@ -429,7 +429,19 @@ fn a_repository_where_github_would_not_stop_a_bad_merge() {
     assert!(problems(rules(json!([review(42)])), json!({}))[0].contains("no check of your own"));
     // Anyone's check of that name would do, or another app's.
     assert!(problems(rules(json!([test, { "context": VERDICT }])), json!({}))[0].contains("app only"));
-    assert!(problems(rules(json!([test, review(41)])), json!({}))[0].contains("app only"));
+    let how = &problems(rules(json!([test, review(41)])), json!({}))[0];
+    assert!(how.contains("app only"));
+    let rule = how.split('\'').nth(1).unwrap();
+    let rule: Value = serde_json::from_str(rule).unwrap();
+    assert_eq!(
+        rule["rules"][0]["parameters"]["required_status_checks"],
+        json!([review(42)])
+    );
+    assert_eq!(
+        rule["bypass_actors"].as_array().unwrap().len(),
+        3,
+        "people can still merge"
+    );
 
     let older = json!({ "context": "test", "app_id": null });
     let older = json!({ "protection": { "required_status_checks": { "checks": [older] } } });
