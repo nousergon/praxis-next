@@ -15,6 +15,7 @@ use crate::{
     compare::{Book, Comparison},
     config::Config,
     ledger::{self, Reader},
+    log,
     metrics::Metrics,
     web,
 };
@@ -34,7 +35,7 @@ impl Dashboard {
         std::thread::scope(|scope| {
             for stream in listener.incoming().filter_map(Result::ok) {
                 // A browser may open a connection that it never uses.
-                scope.spawn(move || self.answer(&stream));
+                log::spawn(scope, move || self.answer(&stream));
             }
         });
     }

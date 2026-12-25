@@ -29,7 +29,8 @@ One row per module. A new module adds its row.
 | `src/local.rs` | A folder in place of GitHub, for `shipru try` |
 | `src/git.rs`                      | Our copy of the code, and taking a change out of a folder without trusting it |
 | `crates/shipru-core/src/verdict.rs` | The form a review must answer in |
-| `src/main.rs`                     | The command line. Answers go to standard output, one JSON log line per key step to standard error |
+| `src/log.rs` | One JSON log line per key step on standard error, each with its run, from every thread |
+| `src/main.rs`                     | The command line. Answers go to standard output |
 | `agents/` | The versions of the agents that a release was tested with |
 | `package.sh`, `pyproject.toml` | What a release holds: the program for Linux in a wheel, and a lock of its installer |
 
