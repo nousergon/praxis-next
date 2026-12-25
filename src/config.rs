@@ -207,7 +207,7 @@ impl Default for LimitSettings {
     fn default() -> Self {
         Self {
             parallel: 2,
-            attempts: 2,
+            attempts: 3,
             write_minutes: 60,
             review_minutes: 30,
             check_minutes: 30,
