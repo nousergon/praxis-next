@@ -121,7 +121,7 @@ pub fn settings(
             "price = {{ input = {input:?}, output = {output:?}, cached = {cached:?} }}"
         ));
         line("# In 24 hours. Shipru then rests this agent.".into());
-        line("daily_usd = 5.0".into());
+        line("daily_usd = 25.0".into());
     }
     for (name, _, family) in &agents {
         line(format!("\n[agents.{name}]\nfamily = {family:?}"));

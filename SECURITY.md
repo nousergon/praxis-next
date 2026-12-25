@@ -4,7 +4,7 @@ Shipru runs programs written by a model, on issues that anyone may have worded, 
 
 ## Reporting a weakness
 
-Please [report it privately](https://github.com/nousergon/shipru/security/advisories/new), not in a public issue. You get an answer within 72 hours. Only the newest release gets fixes.
+Please [report it privately](https://github.com/nousergon/shipru/security/advisories/new), not in a public issue. Only the newest release gets fixes.
 
 ## What it protects
 

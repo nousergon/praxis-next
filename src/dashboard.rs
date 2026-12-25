@@ -40,7 +40,7 @@ impl Dashboard {
     fn answer(&self, stream: &TcpStream) {
         let Some(asked) = web::asked(stream) else { return };
         // Any site can give its own name this machine's address, and would then read the page as its own.
-        if !["localhost", "127.0.0.1", "[::1]"].contains(&asked.host.as_str()) {
+        if !["localhost", "127.0.0.1"].contains(&asked.host.as_str()) {
             return web::answer(stream, "403 Forbidden", "text/plain", "Open it as localhost.");
         }
         let found = match asked.path.as_str() {

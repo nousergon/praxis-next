@@ -131,7 +131,7 @@ pub struct Session<T> {
 
 pub struct Change {
     pub head: String,
-    /// None, if the writer says that the code already does what the issue asks. Then `head` is that code.
+    /// 0 if the writer says that the code already does what the issue asks. Then `head` is that code.
     pub files: u32,
     pub added: u32,
     pub removed: u32,
