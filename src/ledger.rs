@@ -26,7 +26,11 @@ pub struct Entry {
 pub struct Waiting {
     pub id: ItemId,
     pub stage: Stage,
+    /// An agent has worked on it since it was labelled.
+    pub begun: bool,
     pub labels: Vec<String>,
+    /// When it was labelled, in milliseconds since 1970, UTC.
+    pub since: u64,
 }
 
 /// Raised by one with every change to `ledger.sql`, together with the step that upgrades an older file.
@@ -107,11 +111,13 @@ impl Reader {
     /// The items Shipru still has work on, oldest first.
     pub fn unfinished(&self) -> Result<Vec<Waiting>, Error> {
         let mut latest = self.0.prepare_cached(
-            "SELECT item, to_stage, (
-                 SELECT event ->> 'labels' FROM entry
-                 WHERE item = e.item AND kind IN ('admitted', 'relabelled') ORDER BY seq DESC LIMIT 1
-             ) FROM entry AS e
-             WHERE seq = (SELECT max(seq) FROM entry WHERE item = e.item)
+            "SELECT e.item, e.to_stage, taken.event ->> 'labels', taken.at,
+                 EXISTS (SELECT 1 FROM entry WHERE item = e.item AND kind = 'started' AND seq > taken.seq)
+             FROM entry AS e
+             JOIN entry AS taken ON taken.item = e.item AND taken.seq = (
+                 SELECT max(seq) FROM entry WHERE item = e.item AND kind IN ('admitted', 'relabelled')
+             )
+             WHERE e.seq = (SELECT max(seq) FROM entry WHERE item = e.item)
              ORDER BY (SELECT min(id) FROM entry WHERE item = e.item)",
         )?;
         let mut rows = latest.query([])?;
@@ -121,10 +127,35 @@ impl Reader {
             let stage = Stage::ALL.into_iter().find(|known| known.name() == stage);
             if let (Ok(id), Some(stage)) = (item.parse(), stage.filter(|stage| stage.unfinished())) {
                 let labels = serde_json::from_str(&labels)?;
-                waiting.push(Waiting { id, stage, labels });
+                let since = row.get::<_, i64>(3)?.unsigned_abs();
+                waiting.push(Waiting {
+                    id,
+                    stage,
+                    begun: row.get(4)?,
+                    labels,
+                    since,
+                });
             }
         }
         Ok(waiting)
+    }
+
+    /// How many issues were finished at `since` or later: landed, or found done already.
+    pub fn finished(&self, since: u64) -> Result<u32, Error> {
+        Ok(self.0.query_row(
+            "SELECT count(DISTINCT item) FROM entry WHERE at >= ?1 AND kind IN ('merged', 'already_done')",
+            [i64::try_from(since).unwrap_or(i64::MAX)],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// What happened to one item, for a person: when, in UTC, the stage it was in after it, and the event as JSON.
+    pub fn log(&self, id: &ItemId) -> Result<Vec<(String, String, String)>, Error> {
+        let mut entries = self.0.prepare(
+            "SELECT datetime(at / 1000, 'unixepoch'), to_stage, event FROM entry WHERE item = ?1 ORDER BY seq",
+        )?;
+        let rows = entries.query_map([id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Changes that landed before `until` and were never looked at again: the item, its commit and when it landed.

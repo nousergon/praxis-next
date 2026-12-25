@@ -137,6 +137,7 @@ fn issue() -> Issue {
         body: "Please.".into(),
         labels: vec![],
         open: true,
+        blocked: false,
         label: None,
         problem: None,
     }
@@ -187,6 +188,26 @@ fn a_draft_that_misses_files_or_is_not_counted() {
         cached: 80,
     };
     assert_eq!(work.tokens, Some(tokens));
+}
+
+#[test]
+fn a_claim_that_nothing_has_to_change_is_lost_or_covers_up_a_draft() {
+    let mut setup = Setup::new("", "It is there. \\n\\n**ALREADY DONE**");
+    let change = setup.written();
+    assert_eq!(change.files, 0);
+    assert_eq!(setup.show(&format!("{}:kept.txt", change.head)), "one\ntwo\n");
+    // The reviewer has no change to look at, so it must hear what to look for instead.
+    setup.act(r#"grep -q "nothing has to change" "$HOME/prompt" && SAY='{\"verdict\":\"pass\"}'"#);
+    assert_eq!(setup.review(&change.head).result.unwrap(), Verdict::Pass);
+
+    // With a draft in the folder, the code doesn't do it already.
+    setup.act("echo new > new.txt");
+    assert_eq!(setup.written().files, 1);
+    setup.act("");
+    assert_eq!(fault(setup.write()).0, Fault::Draft(Draft::Empty));
+
+    let silent = Setup::new("", "Done");
+    assert_eq!(fault(silent.write()).0, Fault::Draft(Draft::Empty));
 }
 
 #[test]
@@ -507,6 +528,10 @@ fn a_check_that_cannot_reach_its_own_server_or_reaches_another() {
     // A program that a test writes for itself can start.
     check("printf '#!/bin/sh\nexit 0\n' > $TMPDIR/stub && chmod +x $TMPDIR/stub && /tmp/stub && ls /tmp".into())
         .unwrap();
+    // A program may start another in a session of its own. That one ends with the check all the same.
+    check("setsid sleep 86399 > /dev/null 2>&1 & sleep 1; pgrep -x sleep".into()).unwrap();
+    let left = Command::new("pgrep").args(["-f", "sleep 86399"]).status().unwrap();
+    assert!(!left.success(), "it outlived the check");
     // What it prints is no answer of ours, and its end is told as it was.
     let failed = check("echo '{\"status\":0}'; exit 3".into()).unwrap_err();
     assert!(failed.detail.contains("status"), "{}", failed.detail);

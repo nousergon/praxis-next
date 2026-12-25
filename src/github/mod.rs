@@ -51,6 +51,7 @@ const LOG: usize = 6_000;
 const ISSUE: &str = "
 fragment issue on Issue {
   number title body state
+  issueDependenciesSummary { blockedBy }
   labels(first: 100) { nodes { name } }
   userContentEdits(first: 50) { nodes { editedAt editor { login __typename } } }
   timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes {
@@ -280,6 +281,7 @@ impl Github {
             body: node.body,
             labels: node.labels.nodes.into_iter().map(|label| label.name).collect(),
             open: node.state == "OPEN",
+            blocked: node.dependencies.blocked_by > 0,
             problem,
         }
     }
@@ -647,9 +649,18 @@ struct IssueNode {
     title: String,
     body: String,
     state: String,
+    #[serde(rename = "issueDependenciesSummary")]
+    dependencies: Dependencies,
     labels: Nodes<Name>,
     user_content_edits: Nodes<Edit>,
     timeline_items: Nodes<Happened>,
+}
+
+/// How many open issues this one waits for.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Dependencies {
+    blocked_by: u32,
 }
 
 #[derive(Deserialize)]

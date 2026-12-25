@@ -78,6 +78,8 @@ pub struct Total {
     pub taken: u32,
     pub landed: u32,
     pub unaided: u32,
+    /// The code already did what the issue asks, and a reviewer agreed.
+    pub already_done: u32,
     pub stopped: u32,
     pub withdrawn: u32,
     pub unfinished: u32,
@@ -256,6 +258,7 @@ impl fmt::Display for Metrics {
             taken,
             landed,
             unaided,
+            already_done,
             stopped,
             withdrawn,
             unfinished,
@@ -263,7 +266,7 @@ impl fmt::Display for Metrics {
         } = self.total;
         writeln!(
             out,
-            "{taken} taken: {landed} landed ({unaided} unaided), {stopped} stopped, {withdrawn} withdrawn, {unfinished} unfinished"
+            "{taken} taken: {landed} landed ({unaided} unaided), {already_done} already done, {stopped} stopped, {withdrawn} withdrawn, {unfinished} unfinished"
         )?;
         let Faults { ours, draft, issue } = self.total.faults;
         writeln!(out, "Failures: {ours} ours, {draft} the draft's, {issue} the issue's")?;
@@ -330,6 +333,7 @@ fn total(rounds: &[Round]) -> Total {
         let landed = round.stage == Stage::Landed.name();
         *(match round.stage {
             _ if landed => &mut total.landed,
+            stage if stage == Stage::AlreadyDone.name() => &mut total.already_done,
             stage if stage == Stage::Stopped.name() => &mut total.stopped,
             stage if stage == Stage::Withdrawn.name() => &mut total.withdrawn,
             _ => &mut total.unfinished,
@@ -370,7 +374,11 @@ fn models(rounds: &[Round]) -> Vec<Model> {
             });
             known.used.add(work);
         }
-        let last = round.last.clone().filter(|_| round.ended.is_some());
+        let last = round
+            .last
+            .clone()
+            // Nothing to change says nothing about how well a model writes.
+            .filter(|_| round.ended.is_some() && round.stage != Stage::AlreadyDone.name());
         if let Some(known) = last.and_then(|(model, _)| models.get_mut(&(model, false))) {
             known.ended += 1;
             known.landed += u32::from(round.stage == Stage::Landed.name());

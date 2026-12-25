@@ -31,7 +31,7 @@ One row per module. A new module adds its row.
 
 ## How an item moves
 
-`ready` → `drafting` → `checking` → `reviewing` → `landing` → `landed`. A failed draft goes back to `ready`. An item that needs a person is `stopped`, and one whose issue was closed or unlabelled is `withdrawn`. Labelling it again always makes it `ready`. Two weeks after a change landed, Shipru counts how many of its lines are still there.
+`ready` → `drafting` → `checking` → `reviewing` → `landing` → `landed`. A failed draft goes back to `ready`. If the code already does what the issue asks and a reviewer agrees, it is `already_done`, and nothing is merged. An item that needs a person is `stopped`, and one whose issue was closed or unlabelled is `withdrawn`. Labelling it again always makes it `ready`. Two weeks after a change landed, Shipru counts how many of its lines are still there.
 
 Five rules hold in every version:
 

@@ -124,6 +124,7 @@ fn issue(labelled_by: Value, edits: Value, renames: &[Value]) -> Value {
     events.extend_from_slice(renames);
     json!({
         "number": 7, "title": "t", "body": "## Acceptance\nit works", "state": "OPEN",
+        "issueDependenciesSummary": { "blockedBy": 0 },
         "labels": { "nodes": [{ "name": "Ready" }] },
         "userContentEdits": { "nodes": edits },
         "timelineItems": { "nodes": events },

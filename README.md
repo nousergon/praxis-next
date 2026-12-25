@@ -4,7 +4,7 @@
 
 Shipru runs any coding agent on your GitHub issues. One agent writes the change, another can review it, and your own checks decide what lands.
 
-**Status: being built.** It works on an issue from a file, in a folder on your machine. Its GitHub side is written, but has not yet carried a real issue.
+**Status: being built.** It works on an issue from a file, in a folder on your machine. On GitHub it has landed its first issue, and there is no release yet.
 
 ## What will make it different
 
@@ -27,7 +27,7 @@ You get a branch that passed your check, with the review printed above it, or th
 
 1. `shipru app` makes a GitHub App of your own with one click, and keeps its key on your machine. Put the two lines it prints into `shipru.toml`, and choose the repositories.
 2. `shipru doctor` checks everything, and says how to fix what isn't right.
-3. Label an issue `ready`, and start `shipru run`. It opens a reviewed pull request. With `level = "land"` it also asks GitHub to merge. Each repository can have its own level.
+3. Label an issue `ready`, and start `shipru run`. It opens a reviewed pull request. With `level = "land"` it also asks GitHub to merge. Each repository can have its own level. An issue that GitHub shows as blocked by another waits until that one is closed.
 
 ## Commands
 
@@ -35,10 +35,13 @@ You get a branch that passed your check, with the review printed above it, or th
 | --------------- | ------------------------------------------------------------------------------- |
 | `shipru try`    | Work on one issue from a file, without GitHub                                   |
 | `shipru doctor` | Check that everything is there and safe, and say how to fix what isn't |
+| `shipru check` | Run each repository's own check in the sandbox, on its newest code, before any issue depends on it |
 | `shipru app` | Make the GitHub App that Shipru works as, with one click in your browser |
 | `shipru scan`   | List the labelled issues, and what is wrong with those that can't be worked on  |
 | `shipru run`    | Work on labelled issues until stopped                                           |
 | `shipru status` | Say whether it is running and what it is doing. It fails if it is stuck, so a monitor can use it |
+| `shipru log` | Show everything that happened to one issue |
+| `shipru pause` | Begin no new issue, but finish those that were begun. `shipru resume` ends it |
 | `shipru metrics` | Show what was done, how well and at what cost. `--json` is for other programs |
 | `shipru compare` | Let your models solve tasks you solved before, and grade them with your own tests |
 | `shipru verify` | Prove that no item was lost, and count the items in each stage                  |

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use clap::{Parser, Subcommand};
@@ -21,7 +21,7 @@ use shipru::{
     metrics::Metrics,
     sandbox::{Net, Sandbox},
 };
-use shipru_core::Event;
+use shipru_core::{Event, Stage};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use tracing::{Subscriber, error, info, info_span};
 use tracing_subscriber::fmt::MakeWriter;
@@ -42,6 +42,11 @@ struct Cli {
 enum Command {
     /// Check that everything Shipru needs is there and safe, and say how to fix what isn't
     Doctor,
+    /// Run each repository's own check in the sandbox, on its newest code. An issue is worked on only where that passes
+    Check {
+        /// Repositories from the settings, instead of all
+        repos: Vec<String>,
+    },
     /// Make the GitHub App that Shipru works as, with one click in your browser
     App,
     /// List the labelled issues, and what is wrong with those that can't be worked on
@@ -58,6 +63,15 @@ enum Command {
     },
     /// Say whether Shipru is running, and what it is doing. It fails if it is not running or stuck
     Status,
+    /// Begin no new issue, but finish those that were begun. It works at once, also on a Shipru that is running
+    Pause,
+    /// Begin new issues again after a pause
+    Resume,
+    /// Show everything that happened to one issue
+    Log {
+        /// Such as owner/name#12
+        issue: String,
+    },
     /// Show what was done, how well and at what cost
     Metrics {
         /// Only issues taken in the last so many days
@@ -102,11 +116,24 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
     match &cli.command {
         Command::Try { issue, code } => attempt(&config, issue, code)?,
         Command::Doctor => doctor(&config)?,
+        Command::Check { repos } => check(&config, repos)?,
         Command::App => app(&config)?,
         Command::Inside => {}
         Command::Scan => scan(&config)?,
         Command::Run => work(&config, &ledger)?,
-        Command::Status => status(&ledger)?,
+        Command::Status => status(&ledger, &config.pause_file())?,
+        Command::Pause => {
+            fs::create_dir_all(&config.folder)?;
+            fs::write(config.pause_file(), "")?;
+            println!("Paused. What was begun is finished. `shipru resume` ends the pause.");
+        }
+        Command::Resume => {
+            if config.pause_file().exists() {
+                fs::remove_file(config.pause_file())?;
+            }
+            println!("Not paused.");
+        }
+        Command::Log { issue } => log(&ledger, issue)?,
         Command::Metrics { days, json } => {
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let since = days.map_or(0, |days| now.saturating_sub(days.saturating_mul(86_400)));
@@ -152,7 +179,24 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
 /// The loop looks around every minute, but a slow GitHub can take it a few.
 const STUCK: Duration = Duration::from_secs(10 * 60);
 
-fn status(ledger: &Path) -> Result<(), Box<dyn Error>> {
+fn log(ledger: &Path, issue: &str) -> Result<(), Box<dyn Error>> {
+    let id = issue.parse()?;
+    let entries = Reader::open(ledger)?.log(&id)?;
+    if entries.is_empty() {
+        return Err(format!("{id} was never taken").into());
+    }
+    for (at, stage, event) in entries {
+        let mut event: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&event)?;
+        let mut text = |name| event.remove(name).and_then(|value| value.as_str().map(str::to_owned));
+        let (kind, detail) = (text("kind").unwrap_or_default(), text("detail").unwrap_or_default());
+        println!("{at}  {stage:<12} {kind:<14} {}", serde_json::Value::Object(event));
+        // What an agent or a check said has many lines.
+        detail.lines().for_each(|line| println!("    {line}"));
+    }
+    Ok(())
+}
+
+fn status(ledger: &Path, pause_file: &Path) -> Result<(), Box<dyn Error>> {
     let reader = Reader::open(ledger)?;
     for Waiting { id, .. } in reader.unfinished()? {
         let Some(item) = reader.item(&id)? else { continue };
@@ -165,6 +209,9 @@ fn status(ledger: &Path) -> Result<(), Box<dyn Error>> {
             item.stage.name(),
             item.failed_drafts
         );
+    }
+    if pause_file.exists() {
+        println!("Paused. No new issue is begun until `shipru resume`.");
     }
     match Reader::seen(ledger)? {
         None => Err("Shipru is not running".into()),
@@ -237,6 +284,41 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
     }
 }
 
+fn check(config: &Config, named: &[String]) -> Result<(), Box<dyn Error>> {
+    let github = &config.github(variable)?;
+    let mut shop = config.shop(github, stopped_by_signals()?, variable)?;
+    // A Shipru that runs uses the folder itself.
+    shop.dir = config.folder.join("check");
+    fs::create_dir_all(&shop.dir)?;
+    shop.dir = shop.dir.canonicalize()?;
+    let known: Vec<_> = config.repos().collect();
+    if let Some(name) = named.iter().find(|name| !known.contains(&name.as_str())) {
+        return Err(format!("{name} is not in the settings").into());
+    }
+    let mut healthy = true;
+    for repo in known
+        .into_iter()
+        .filter(|repo| named.is_empty() || named.iter().any(|name| name == repo))
+    {
+        let began = Instant::now();
+        let failure = shop.sound_base(&format!("{repo}#1").parse()?).err();
+        healthy &= failure.is_none();
+        let seconds = began.elapsed().as_secs();
+        println!(
+            "{} {repo}  ({seconds} s)",
+            if failure.is_none() { "ok " } else { "BAD" }
+        );
+        for line in failure.iter().flat_map(|failure| failure.detail.lines()) {
+            println!("      {line}");
+        }
+    }
+    if healthy {
+        Ok(())
+    } else {
+        Err("not every repository passes its own check here".into())
+    }
+}
+
 fn app(config: &Config) -> Result<(), Box<dyn Error>> {
     let repos: Vec<_> = config.repos().collect();
     let registration = Registration::open(github::API, "https://github.com", &repos, &config.folder)
@@ -260,7 +342,12 @@ fn scan(config: &Config) -> Result<(), Box<dyn Error>> {
     let github = &config.github(variable)?;
     for (id, _) in github.ready().map_err(|trouble| trouble.detail)? {
         let issue = github.issue(&id).map_err(|trouble| trouble.detail)?;
-        let state = issue.problem.map_or("ready", shipru_core::Issue::words);
+        let ready = if issue.blocked {
+            "waits for another issue"
+        } else {
+            "ready"
+        };
+        let state = issue.problem.map_or(ready, shipru_core::Issue::words);
         println!("{id}  {}  ({state})", issue.title);
     }
     Ok(())
@@ -349,8 +436,12 @@ fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Err
             Next::Later => break,
         }
     }
+    let reader = Reader::open(&records)?;
+    if reader.item(&id)?.is_some_and(|item| item.stage == Stage::AlreadyDone) {
+        return Ok(());
+    }
     if !engine.waits_to_land(&id)? {
-        if let Some(why) = Reader::open(&records)?.last_failure(&id)? {
+        if let Some(why) = reader.last_failure(&id)? {
             println!("{why}");
         }
         return Err("there is no finished change".into());

@@ -69,6 +69,8 @@ pub struct Config {
     pub folder: PathBuf,
     /// The variable with a web address to tell when a person is needed. It can be a Slack webhook.
     alerts_env: Option<String>,
+    /// Tells a person if fewer issues than this were finished in 24 hours while others waited all that time.
+    finished_a_day: Option<u32>,
     #[serde(default)]
     github: GithubSettings,
     repo: Vec<Repository>,
@@ -101,9 +103,9 @@ struct GithubSettings {
 struct Repository {
     name: String,
     level: Option<Level>,
-    /// One command. Its exit code is the answer. In `shipru compare`, `$TESTS` names the test files that matter, so it
-    /// can run those alone, and it has to write a `JUnit` report to `$REPORT`. Everywhere else the first is empty and
-    /// nobody reads the second.
+    /// One command. Its exit code is the answer. `$BASE` is the newest commit without the change. In `shipru compare`,
+    /// `$TESTS` names the test files that matter, so it can run those alone, and it has to write a `JUnit` report to
+    /// `$REPORT`. Everywhere else the first is empty and nobody reads the second.
     check: String,
     #[serde(default)]
     env: BTreeMap<String, String>,
@@ -295,6 +297,11 @@ impl Config {
         Ok(Alerts::new(self.alerts_env.as_ref().map(address).transpose()?))
     }
 
+    /// While this file is there, no new issue is begun.
+    pub fn pause_file(&self) -> PathBuf {
+        self.folder.join("paused")
+    }
+
     pub fn repos(&self) -> impl Iterator<Item = &str> {
         self.repo.iter().map(|repo| repo.name.as_str())
     }
@@ -377,6 +384,8 @@ impl Config {
             review_by: self.roles.review_by,
             unreviewed_labels: self.roles.unreviewed_labels.clone(),
             attempts: self.limits.attempts,
+            finished_a_day: self.finished_a_day,
+            pause_file: self.pause_file(),
             land: self.lands().map(str::to_lowercase).collect(),
             parallel: self.limits.parallel,
         })
