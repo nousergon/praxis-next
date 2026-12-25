@@ -679,7 +679,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     }
                     _ => {}
                 }
-                if land && !held.is_empty() {
+                if !held.is_empty() {
                     let mark = format!("held-{head}");
                     let text = format!(
                         "This is reviewed and ready, but only a person may merge it, because of this:\n\n- `{}`",

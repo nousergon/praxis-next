@@ -3,7 +3,8 @@ level = "propose"
 # Where it keeps its record of everything it did and spent. It starts a new one if the folder has none, so keep the
 # folder you have when you update.
 folder = "shipru-data"
-# Goes on each pull request that only a person may merge, so that they are in one list.
+# Goes on each pull request that waits for a person because of `hold`, below, or what changes how the project is checked,
+# also where Shipru merges nothing itself, so that they are in one list.
 # held_label = "for-a-person"
 # On a pull request that Shipru didn't open, it asks for one review, which comes as a comment. Put it on again for another.
 # A model never reviews what its own family wrote, and these words in a branch, a text or a commit tell which that is.
