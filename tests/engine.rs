@@ -720,6 +720,30 @@ fn a_shipru_that_cannot_see_its_issues_looks_healthy() {
 }
 
 #[test]
+fn a_shipru_that_is_busy_with_a_slow_draft_looks_stuck() {
+    let setup = Setup::new();
+    // Its writer goes on until there are two.
+    setup.world.state().together = 2;
+    let engine = setup.engine();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| engine.run(&stop).unwrap());
+        while setup.world.state().budgets.is_empty() {
+            std::thread::yield_now();
+        }
+        let ledger = setup.dir.path().join("shipru.db");
+        let healthy = || Reader::seen(&ledger).unwrap().unwrap().as_secs() < 5;
+        let healthy = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            healthy()
+        });
+        stop.store(true, Ordering::Relaxed);
+        setup.world.state().together = 0;
+        assert!(healthy);
+    });
+}
+
+#[test]
 fn a_change_to_the_rules_that_merges_by_itself() {
     let setup = Setup::new();
     setup.world.state().held = vec![".github/ci.yml".into()];
