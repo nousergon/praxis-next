@@ -533,8 +533,11 @@ fn a_check_that_cannot_reach_its_own_server_or_reaches_another() {
     );
     check(machine).unwrap();
     // A program that a test writes for itself can start.
-    check("printf '#!/bin/sh\nexit 0\n' > $TMPDIR/stub && chmod +x $TMPDIR/stub && /tmp/stub && ls /tmp".into())
-        .unwrap();
+    check(
+        "printf '#!/bin/sh\nexit 0\n' > $HOME/stub && chmod +x $HOME/stub && $TMPDIR/stub && test $TMPDIR = /tmp"
+            .into(),
+    )
+    .unwrap();
     // A program may start another in a session of its own. That one ends with the check all the same.
     check("setsid sleep 86399 > /dev/null 2>&1 & sleep 1; pgrep -x sleep".into()).unwrap();
     let left = Command::new("pgrep").args(["-f", "sleep 86399"]).status().unwrap();

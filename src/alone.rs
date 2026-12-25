@@ -78,6 +78,15 @@ fn alone(tmp: Option<&Path>, program: &Path) -> Command {
 
 /// Runs a shell line in the sandbox, on a machine of its own.
 pub fn run(helper: &Path, sandbox: &Sandbox, line: &str, limit: Duration) -> Result<Output, Trouble> {
+    // Not if that would hide what the run needs.
+    let needed = [sandbox.code, sandbox.home, helper].into_iter();
+    let mut needed = needed.chain(sandbox.tools.iter().map(PathBuf::as_path));
+    let tmp = (!needed.any(|path| path.starts_with("/tmp"))).then_some(sandbox.home);
+    let mut env = sandbox.env.to_owned();
+    if tmp.is_some() {
+        // The same folder by its shorter name. The path of a socket has to fit in about 100 characters.
+        env.insert(0, ("TMPDIR".into(), "/tmp".into()));
+    }
     let job = Job {
         line: line.to_owned(),
         limit,
@@ -85,12 +94,8 @@ pub fn run(helper: &Path, sandbox: &Sandbox, line: &str, limit: Duration) -> Res
         may_write: sandbox.may_write,
         home: sandbox.home.to_owned(),
         tools: sandbox.tools.to_owned(),
-        env: sandbox.env.to_owned(),
+        env,
     };
-    // Not if that would hide what the run needs.
-    let needed = [sandbox.code, sandbox.home, helper].into_iter();
-    let mut needed = needed.chain(sandbox.tools.iter().map(PathBuf::as_path));
-    let tmp = (!needed.any(|path| path.starts_with("/tmp"))).then_some(sandbox.home);
     let ask = || -> io::Result<_> {
         let mut child = alone(tmp, helper)
             .arg(INSIDE)
