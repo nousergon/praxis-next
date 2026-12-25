@@ -23,7 +23,10 @@ pub fn files(body: &str) -> Vec<&str> {
 pub fn left_alone<'a>(listed: &[&'a str], touched: impl Fn(&str) -> bool, answer: &str) -> Vec<&'a str> {
     let said = |file: &str| {
         // Models like to write lists and bold words.
-        let plain = |line: &'_ str| line.trim_start_matches([' ', '-', '*', '`']).to_owned();
+        let plain = |line: &'_ str| {
+            line.trim_start_matches(|c: char| c.is_whitespace() || "-*`".contains(c))
+                .to_owned()
+        };
         let mut lines = answer
             .lines()
             .filter_map(|line| plain(line).strip_prefix(UNCHANGED).map(plain));

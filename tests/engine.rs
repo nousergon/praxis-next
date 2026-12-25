@@ -654,17 +654,19 @@ fn a_person_who_pushed_first_is_overruled_or_waited_for_for_ever() {
 
 #[test]
 fn what_someone_else_pushes_or_nobody_wants_merges_because_we_had_asked() {
-    for closed in [true, false] {
-        let setup = Setup::new();
+    for change in ["closed", "pushed", "held", "level"] {
+        let mut setup = Setup::new();
         let engine = setup.engine();
         engine.admit().unwrap();
         while engine.step(&id()).unwrap() == Next::Again {}
-        if closed {
-            setup.world.state().issues.get_mut(&id()).unwrap().open = false;
-        } else {
-            setup.world.state().pulls.get_mut(&id()).unwrap().head = "theirs".into();
+        drop(engine);
+        match change {
+            "closed" => setup.world.state().issues.get_mut(&id()).unwrap().open = false,
+            "pushed" => setup.world.state().pulls.get_mut(&id()).unwrap().head = "theirs".into(),
+            "held" => setup.world.state().held = vec!["migrations/1".into()],
+            _ => setup.settings.land.clear(),
         }
-        assert_eq!(engine.step(&id()).unwrap(), Next::Finished);
+        setup.engine().step(&id()).unwrap();
         assert_eq!(setup.changes()[4], "call off");
         assert!(setup.world.state().merging.is_empty());
     }
@@ -867,7 +869,9 @@ fn a_person_who_is_needed_hears_nothing_or_hears_it_all_the_time() {
             while let Ok(Some(mut request)) = inbox.recv_timeout(Duration::from_secs(1)) {
                 let alert: serde_json::Value = serde_json::from_reader(request.as_reader()).unwrap();
                 told.push(format!("{} {}", alert["kind"], alert["about"]).replace('"', ""));
-                request.respond(tiny_http::Response::empty(200)).unwrap();
+                // It refuses one alert, which then has to come again.
+                let status = if told.len() == 2 { 500 } else { 200 };
+                request.respond(tiny_http::Response::empty(status)).unwrap();
             }
             told
         });
@@ -885,6 +889,7 @@ fn a_person_who_is_needed_hears_nothing_or_hears_it_all_the_time() {
         told,
         [
             "fault_credential two",
+            "stopped_no_agent o/r#1",
             "stopped_no_agent o/r#1",
             "fault_agent_stopped one"
         ]

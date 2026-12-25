@@ -506,7 +506,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             } else {
                 Cancelled::Closed
             };
-            self.hub.call_off(id)?;
+            self.let_go(id, item)?;
             self.record(id, &Event::Withdrawn { why })?;
             return Ok(Next::Finished);
         }
@@ -572,10 +572,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     || self.hub.has_verdict(id, head),
                     || self.hub.write_verdict(id, head, &self.reviewed(item)).map(|()| true),
                 )?;
-                let held = self
-                    .workshop
-                    .held(id, head)
-                    .map_err(|failure| Interrupted::Failed(failure, None))?;
+                let held = self.workshop.held(id, head);
+                // The settings may have changed since we asked. What may merge without a person is decided every time.
+                if !land || !held.as_ref().is_ok_and(Vec::is_empty) {
+                    self.let_go(id, item)?;
+                }
+                let held = held.map_err(|failure| Interrupted::Failed(failure, None))?;
                 match self.hub.blocked(id, head)? {
                     Some(Blocked::Draft(what, detail)) => {
                         let fault = Fault::Draft(what);
@@ -840,9 +842,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         })
     }
 
+    /// Takes back our request to merge. One that a person made stays.
+    fn let_go(&self, id: &ItemId, item: &Item) -> Result<(), Trouble> {
+        if item.asked || item.pending == Some(Action::Merge) {
+            self.hub.call_off(id)?;
+        }
+        Ok(())
+    }
+
     /// Tells the issue's author why, then stops. In that order, so a crash can't leave them untold.
     fn stop(&self, id: &ItemId, item: &Item, why: StopReason) -> Result<Next, Interrupted> {
-        self.hub.call_off(id)?;
+        self.let_go(id, item)?;
         let mark = format!("stopped-{}", item.label);
         let text = explain(why, item.findings.as_deref());
         self.once(

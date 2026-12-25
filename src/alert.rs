@@ -138,7 +138,8 @@ impl Alerts {
         let Some(address) = &self.address else { return };
         let alert = json!({ "text": text, "kind": kind, "about": about });
         // The address may hold a secret, and so may an error about it.
-        if web(Duration::from_secs(10)).post(address).send_json(alert).is_err() {
+        let answer = web(Duration::from_secs(10)).post(address).send_json(alert);
+        if !answer.is_ok_and(|answer| answer.status().is_success()) {
             warn!(kind, about, "an alert could not be sent");
             let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
             faults.entry(key.to_owned()).or_default().told = None;
