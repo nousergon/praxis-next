@@ -103,7 +103,7 @@ enum Command {
     /// Find out which model is best at your code, on issues that were solved before. GitHub sees nothing of it.
     /// What it costs is counted apart from `shipru run`, against the same daily limits
     Compare {
-        /// What to try: a JSON list, each with the `issue`, the `commit` that solved it, its `title` and `body`.
+        /// What to try: a JSON list, each with the `issue` and the `commit` that solved it.
         /// Without it, only the results so far are shown
         tasks: Option<PathBuf>,
         /// Agents from the settings, instead of all that write
@@ -487,7 +487,8 @@ fn compare(
     shop.dir = folder;
     let agents = config.writers(agents)?;
     let github = &config.github(variable)?;
-    compare::run(&github, &shop, &agents, &tasks, times, book).map_err(|failure| failure.detail.into())
+    compare::run(&github, |id| github.issue(id), &shop, &agents, &tasks, times, book)
+        .map_err(|failure| failure.detail.into())
 }
 
 fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Error>> {

@@ -615,16 +615,20 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
         daily_cost: None,
         daily_tokens: None,
     });
-    let task = |number, commit: &str| {
-        format!(
-            r#"{{"issue":"o/r#{number}","commit":"{}","title":"Answer","body":"Say yes."}}"#,
-            commit.trim()
-        )
+    let task = |number, commit: &str| format!(r#"{{"issue":"o/r#{number}","commit":"{}"}}"#, commit.trim());
+    let list = [task(3, &solved), task(1, &untested), task(2, &solved)].join(",");
+    let tasks = serde_json::from_str::<Vec<_>>(&format!("[{list}]")).unwrap();
+    let read = |id: &ItemId| match id.number() {
+        3 => Err(Trouble {
+            what: Ours::Refused,
+            detail: String::new(),
+        }),
+        _ => Ok(issue()),
     };
-    let tasks = serde_json::from_str::<Vec<_>>(&format!("[{},{}]", task(1, &untested), task(2, &solved))).unwrap();
     let run = || {
         let mut book = Book::open(&folder).unwrap();
-        compare::run(&setup.shop.source, &shop, &agents, &tasks, 2, &mut book).unwrap();
+        let end = compare::run(&setup.shop.source, read, &shop, &agents, &tasks, 2, &mut book);
+        assert!(end.unwrap_err().detail.contains("o/r#3"));
         book.records
     };
     let records = run();

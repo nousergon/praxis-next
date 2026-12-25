@@ -33,10 +33,6 @@ pub struct Task {
     /// `owner/name#7`, or `owner/tracker#7:owner/name` if the issue is not where the code is.
     issue: String,
     commit: String,
-    title: String,
-    body: String,
-    #[serde(default)]
-    labels: Vec<String>,
 }
 
 /// One line of the record. Lines are only ever added.
@@ -126,12 +122,12 @@ impl Book {
         })
     }
 
-    fn add(&mut self, task: &Task, outcome: Outcome) -> io::Result<()> {
+    fn add(&mut self, task: &Task, issue: &Issue, outcome: Outcome) -> io::Result<()> {
         let record = Record {
             at: now(),
             issue: task.issue.clone(),
             commit: task.commit.clone(),
-            labels: task.labels.clone(),
+            labels: issue.labels.clone(),
             outcome,
         };
         let line = format!("{}\n", serde_json::to_string(&record)?);
@@ -187,10 +183,12 @@ fn lines<T: for<'a> Deserialize<'a>>(text: &str) -> io::Result<Vec<T>> {
     text.lines().enumerate().map(line).collect()
 }
 
-/// Gives each task to each agent until it was graded `times` times. `origin` is where the real code is.
+/// Gives each task to each agent until it was graded `times` times. `origin` is where the real code is, and `read` finds
+/// an issue's text.
 /// What is on record already is not done again, so it can be stopped and started.
 pub fn run<O: Source>(
     origin: &O,
+    read: impl Fn(&ItemId) -> Result<Issue, Trouble>,
     shop: &Shop<Past>,
     agents: &[Agent],
     tasks: &[Task],
@@ -198,6 +196,7 @@ pub fn run<O: Source>(
     book: &mut Book,
 ) -> Result<(), Failure> {
     let mut out: BTreeSet<&str> = BTreeSet::new();
+    let mut unread = Vec::new();
     for task in tasks {
         let id: ItemId = task.issue.parse().map_err(|_| wrong(&task.issue, "is not an issue"))?;
         if matches!(book.of(task).next(), Some(Outcome::Unusable { .. })) {
@@ -216,11 +215,23 @@ pub fn run<O: Source>(
         if sittings.is_empty() || shop.stopping() {
             continue;
         }
+        let issue = match read(&id) {
+            Ok(issue) if !issue.title.is_empty() => issue,
+            // The others can go on. It is said at the end.
+            Ok(_)
+            | Err(Trouble {
+                what: Ours::Refused, ..
+            }) => {
+                unread.push(task.issue.as_str());
+                continue;
+            }
+            Err(trouble) => return Err(trouble.into()),
+        };
         let exam = match Exam::prepare(origin, shop, task, &id)? {
             Ok(exam) => exam,
             Err(why) => {
                 info!(issue = task.issue, why = why.words(), "not usable");
-                book.add(task, Outcome::Unusable { why }).map_err(unwritten)?;
+                book.add(task, &issue, Outcome::Unusable { why }).map_err(unwritten)?;
                 continue;
             }
         };
@@ -234,7 +245,7 @@ pub fn run<O: Source>(
                 out.insert(name);
                 continue;
             };
-            let (work, result) = exam.sit(shop, task, name, budget);
+            let (work, result) = exam.sit(shop, &issue, name, budget);
             let slow = |work: &Work| u64::from(work.took.0) >= shop.limits.write.as_secs();
             let fault = result.as_ref().err().map(|failure| failure.fault);
             let solved = match fault {
@@ -250,12 +261,15 @@ pub fn run<O: Source>(
             }
             if let Some(work) = work {
                 info!(issue = task.issue, agent = name, solved, "tried");
-                book.add(task, Outcome::Tried { work, solved, fault })
+                book.add(task, &issue, Outcome::Tried { work, solved, fault })
                     .map_err(unwritten)?;
             }
         }
     }
-    Ok(())
+    if unread.is_empty() {
+        return Ok(());
+    }
+    Err(wrong(&unread.join(", "), "can't be found, or Shipru may not read it"))
 }
 
 /// A task that was shown to tell a good change from a bad one.
@@ -351,7 +365,7 @@ impl Exam {
     fn sit(
         &self,
         shop: &Shop<Past>,
-        task: &Task,
+        issue: &Issue,
         agent: &str,
         budget: Option<u64>,
     ) -> (Option<Work>, Result<(), Failure>) {
@@ -359,12 +373,7 @@ impl Exam {
         if let Err(trouble) = self.repo.forget(&self.id.key(), &self.base) {
             return (None, Err(trouble.into()));
         }
-        let issue = Issue {
-            title: task.title.clone(),
-            body: task.body.clone(),
-            ..Issue::default()
-        };
-        let session = shop.write(&self.id, &issue, agent, None, budget);
+        let session = shop.write(&self.id, issue, agent, None, budget);
         let graded = session.result.and_then(|change| self.grade(shop, &change.head)?);
         (session.work, graded)
     }
