@@ -199,12 +199,17 @@ impl Sandbox<'_> {
             Net::Nothing | Net::Hosts([]) => {}
             Net::Machine => policy.net = Network::Loopback(Ports::Any),
             Net::Own => {
-                policy.net = Network::Ip;
                 policy.ipc.sysv = true;
-                policy.ipc.unix_sockets = vec![code, self.home.try_into().map_err(refused)?];
-                // Older kernels can't refuse the sockets of others by their place. `alone` hides those in `/run`, and the
-                // sandbox any other that is there when the run starts.
-                policy.accept.insert(Construct::IpcUnixSockets);
+                if tells_sockets_apart() {
+                    policy.net = Network::Ip;
+                    policy.ipc.unix_sockets = vec![code, self.home.try_into().map_err(refused)?];
+                    // Before Linux 7.0 it can't refuse the sockets of others by their place, and hides those that are
+                    // there when the run starts.
+                    policy.accept.insert(Construct::IpcUnixSockets);
+                } else {
+                    // `alone` hides those in `/run`, where services have them, and those without a file.
+                    policy.net = Network::All;
+                }
                 // Only its own are there. Any less, and it would get a second list of processes, which `/proc` doesn't match.
                 policy.process.signals = Signals::SameUser;
                 // Tests start programs in sessions of their own. `alone` ends them all with the run.
@@ -222,6 +227,17 @@ impl Sandbox<'_> {
         }
         Cage::with_options(&policy, &options).map_err(refused)
     }
+}
+
+/// Whether the sandbox can keep a run from the socket files of others, which it can from Linux 6.12.
+#[cfg(target_os = "linux")]
+fn tells_sockets_apart() -> bool {
+    procage::linux::probe().landlock_abi >= 6
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tells_sockets_apart() -> bool {
+    true
 }
 
 pub(crate) fn refused(error: impl std::fmt::Display) -> Trouble {

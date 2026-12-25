@@ -26,4 +26,5 @@ Please [report it privately](https://github.com/nousergon/shipru/security/adviso
 - **The sandbox is the operating system's own.** A hole in the kernel is a hole in it. Shipru is no virtual machine.
 - **An agent can repeat what it can read** to its own model. Don't keep secrets in the code.
 - **On Ubuntu and on a Mac,** checks can't have a network of their own until you allow it. With `local_servers = true` they reach every server on the machine.
+- **On Linux before 6.12,** a check can also reach a server that listens on a socket file outside `/run`, if you may.
 - **Whoever can write to its folder or settings** controls it, as with any program of yours.
