@@ -214,7 +214,7 @@ impl Item {
         } = event
         {
             return match before {
-                Some(item) if item.offered.is_none() || item.stage == Stage::Landing => Err(illegal()),
+                Some(item) if item.offered.is_none() => Err(illegal()),
                 _ => Ok(Self {
                     offered: Some(families.clone()),
                     head: Some(head.clone()),

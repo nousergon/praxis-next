@@ -87,8 +87,8 @@ impl Issue {
     pub fn words(self) -> &'static str {
         match self {
             Self::NoAcceptance => "the issue has no \"Acceptance\" section that says how to tell it is done",
-            Self::ChangedAfterLabel => "the issue was changed after it was labelled",
-            Self::LabelledByStranger => "whoever labelled the issue may not change this repository",
+            Self::ChangedAfterLabel => "its words were changed after it was labelled",
+            Self::LabelledByStranger => "whoever labelled it may not change this repository",
         }
     }
 

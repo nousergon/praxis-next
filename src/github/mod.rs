@@ -78,12 +78,21 @@ query($owner: String!, $name: String!, $label: String!) {
     offers: pullRequests(labels: [$label], states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes {
       number title body headRefName headRefOid baseRefName
       labels(first: 100) { nodes { name } }
-      timelineItems(last: 100, itemTypes: [LABELED_EVENT]) { nodes {
+      userContentEdits(first: 50) { nodes { editedAt editor { login __typename } } }
+      timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes {
         __typename
         ... on LabeledEvent { id createdAt label { name } actor { login __typename } }
+        ... on RenamedTitleEvent { createdAt actor { login __typename } }
       } }
       commits(last: 100) { nodes { commit { message } } }
-      closingIssuesReferences(first: 5) { nodes { title body } }
+      closingIssuesReferences(first: 5) { nodes {
+        title body
+        userContentEdits(first: 50) { nodes { editedAt editor { login __typename } } }
+        timelineItems(last: 50, itemTypes: [RENAMED_TITLE_EVENT]) { nodes {
+          __typename
+          ... on RenamedTitleEvent { createdAt actor { login __typename } }
+        } }
+      } }
     } }
   }
 }";
@@ -244,22 +253,29 @@ impl Github {
         let Some(label) = issue.label(&self.labels.ready) else {
             return Ok(None);
         };
+        let stranger = self.stranger(repo, label, &issue.user_content_edits, &issue.timeline_items)?;
+        Ok(stranger.or_else(|| shipru_core::Issue::missing_from(&issue.body)))
+    }
+
+    /// Whether somebody who may not change the repository labelled it, or changed its words since.
+    fn stranger(
+        &self,
+        repo: &str,
+        label: &Happened,
+        edits: &Nodes<Edit>,
+        happened: &Nodes<Happened>,
+    ) -> Result<Option<shipru_core::Issue>, Trouble> {
         if !self.may_change(repo, label.actor.as_ref())? {
             return Ok(Some(shipru_core::Issue::LabelledByStranger));
         }
-        let edits = issue.user_content_edits.nodes.iter();
-        let edits = edits.map(|edit| (&edit.edited_at, &edit.editor));
-        let renames = issue
-            .timeline_items
-            .nodes
-            .iter()
-            .filter(|event| event.is("RenamedTitleEvent"));
+        let edits = edits.nodes.iter().map(|edit| (&edit.edited_at, &edit.editor));
+        let renames = happened.nodes.iter().filter(|event| event.is("RenamedTitleEvent"));
         for (at, by) in edits.chain(renames.map(|event| (&event.created_at, &event.actor))) {
             if *at > label.created_at && !self.may_change(repo, by.as_ref())? {
                 return Ok(Some(shipru_core::Issue::ChangedAfterLabel));
             }
         }
-        Ok(shipru_core::Issue::missing_from(&issue.body))
+        Ok(None)
     }
 
     /// Whether this account may change the repository anyway.
@@ -321,6 +337,10 @@ impl Github {
         let default = at.default_branch_ref.map(|branch| branch.name);
         let mut offers = vec![];
         for node in at.offers.map(|offers| offers.nodes).unwrap_or_default() {
+            // Our own had their review.
+            if node.head_ref_name.starts_with(&git::branch("")) {
+                continue;
+            }
             // Our copy of the code only knows how a change differs from the default branch.
             if Some(&node.base_ref_name) != default.as_ref() {
                 warn!(
@@ -336,7 +356,7 @@ impl Github {
             let Ok(id) = format!("{repo}#{}", node.number).parse() else {
                 continue;
             };
-            let stranger = !self.may_change(repo, event.actor.as_ref())?;
+            let problem = self.stranger(repo, event, &node.user_content_edits, &node.timeline_items)?;
             let mut words = format!("{}\n{}", node.head_ref_name, node.body);
             for commit in &node.commits.nodes {
                 let _ = write!(words, "\n{}", commit.commit.message);
@@ -351,7 +371,12 @@ impl Github {
             families.sort();
             families.dedup();
             let mut body = node.body;
-            for issue in node.closes.nodes {
+            for issue in &node.closes.nodes {
+                // Whoever asked for the review didn't see these words.
+                let unseen = self.stranger(repo, event, &issue.user_content_edits, &issue.timeline_items)?;
+                if unseen.is_some() {
+                    continue;
+                }
                 let _ = write!(body, "\n\n## The issue it closes: {}\n\n{}", issue.title, issue.body);
             }
             let issue = Issue {
@@ -361,7 +386,7 @@ impl Github {
                 labels: node.labels.nodes.into_iter().map(|label| label.name).collect(),
                 open: true,
                 blocked: false,
-                problem: stranger.then_some(shipru_core::Issue::LabelledByStranger),
+                problem,
                 offered: true,
             };
             offers.push((
@@ -759,6 +784,7 @@ struct OfferNode {
     head_ref_oid: String,
     base_ref_name: String,
     labels: Nodes<Name>,
+    user_content_edits: Nodes<Edit>,
     timeline_items: Nodes<Happened>,
     commits: Nodes<Written>,
     #[serde(rename = "closingIssuesReferences")]
@@ -776,9 +802,12 @@ struct Message {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Closes {
     title: String,
     body: String,
+    user_content_edits: Nodes<Edit>,
+    timeline_items: Nodes<Happened>,
 }
 
 #[derive(Deserialize)]

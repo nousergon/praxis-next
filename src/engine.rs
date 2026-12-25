@@ -513,11 +513,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return self.stop(id, item, StopReason::Issue(why));
         }
         let head = item.head.as_deref().unwrap_or_default();
+        // Its author may push, or say who wrote it, while the review runs. Then that review is worth nothing.
+        if offer.head != head || Some(&offer.families) != item.offered.as_ref() {
+            self.record(id, &offered(offer))?;
+            return Ok(Next::Again);
+        }
         if item.stage == Stage::Reviewing {
-            if offer.head != head {
-                self.record(id, &offered(offer))?;
-                return Ok(Next::Again);
-            }
             return self.review(id, item, &offer.issue, head);
         }
         let mark = format!("review-{}-{head}", item.label);
@@ -831,10 +832,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         if self.settings.review_by == ReviewBy::Off {
             return Some(Unreviewed::Off);
         }
-        let excused = issue
-            .labels
-            .iter()
-            .any(|label| self.settings.unreviewed_labels.contains(label));
+        // A review that somebody asked for is not excused.
+        let excused = !issue.offered
+            && issue
+                .labels
+                .iter()
+                .any(|label| self.settings.unreviewed_labels.contains(label));
         excused.then_some(Unreviewed::Label)
     }
 
@@ -859,6 +862,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 let by = family(reviewer).map_or_else(|| "an unknown family", String::as_str);
                 let of = match families.as_slice() {
                     [] => "It names no model that wrote it.".into(),
+                    families if family(reviewer).is_some_and(|own| families.contains(own)) => {
+                        "Models of the same family wrote it.".into()
+                    }
                     families => format!("Models of {} wrote it.", families.join(" and ")),
                 };
                 format!("Reviewed and passed by {reviewer}, a model of {by}. {of}")

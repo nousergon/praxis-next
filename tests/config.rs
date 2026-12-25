@@ -52,6 +52,9 @@ fn a_setting_that_is_misspelled_or_can_not_work() {
         let text = WHOLE.replace(from, to);
         assert!(refusal(&text).contains(says), "{}", refusal(&text));
     }
+    let unasked = WHOLE.replace("# review_label", "review_label");
+    let unasked = unasked.replace("[roles]", "[roles]\nreview_by = \"off\"");
+    assert!(refusal(&unasked).contains("review_label needs a review"));
 }
 
 #[test]

@@ -524,7 +524,17 @@ fn an_issue_that_changes_the_wrong_repository() {
 
 #[test]
 fn a_review_by_the_family_that_wrote_it_or_for_a_stranger() {
+    let edited = |by: &str| json!({ "nodes": [{ "editedAt": "2026-01-02T00:00:00Z", "editor": user(by) }] });
     let from = |branch: &'static str, message: &'static str, base: &'static str, who: &'static str| {
+        let [labelled, wrote, closes] = {
+            let mut who = who.split(' ');
+            [
+                who.next().unwrap(),
+                who.next().unwrap_or("owner"),
+                who.next().unwrap_or("owner"),
+            ]
+        };
+        let (edits, closed) = (edited(wrote), edited(closes));
         let setup = Setup::new(
             SignIn::Token("t".into()),
             Box::new(move |what, _| {
@@ -537,10 +547,14 @@ fn a_review_by_the_family_that_wrote_it_or_for_a_stranger() {
                     "baseRefName": base, "labels": { "nodes": [{ "name": "review" }] },
                     "timelineItems": { "nodes": [{
                         "__typename": "LabeledEvent", "id": "L1", "createdAt": "2026-01-01T00:00:00Z",
-                        "label": { "name": "review" }, "actor": user(who),
+                        "label": { "name": "review" }, "actor": user(labelled),
                     }] },
+                    "userContentEdits": edits,
                     "commits": { "nodes": [{ "commit": { "message": message } }] },
-                    "closingIssuesReferences": { "nodes": [{ "title": "It is broken", "body": "Badly" }] },
+                    "closingIssuesReferences": { "nodes": [{
+                        "title": "It is broken", "body": "Badly", "userContentEdits": closed,
+                        "timelineItems": { "nodes": [] },
+                    }] },
                 });
                 let repository = json!({ "defaultBranchRef": { "name": "main" }, "offers": { "nodes": [pull] } });
                 (200, json!({ "data": { "repository": repository } }))
@@ -555,7 +569,13 @@ fn a_review_by_the_family_that_wrote_it_or_for_a_stranger() {
     let stranger = from("fix", "Mend", "main", "passer-by").unwrap();
     assert!(stranger.families.is_empty());
     assert_eq!(stranger.issue.problem, Some(Issue::LabelledByStranger));
+    let changed = from("fix", "Mend", "main", "owner passer-by").unwrap();
+    assert_eq!(changed.issue.problem, Some(Issue::ChangedAfterLabel));
+    let elsewhere = from("fix", "Mend", "main", "owner owner passer-by").unwrap();
+    assert_eq!(elsewhere.issue.problem, None);
+    assert!(!elsewhere.issue.body.contains("Badly"), "{}", elsewhere.issue.body);
     assert!(from("fix", "Mend", "old-release", "owner").is_none());
+    assert!(from("shipru/7", "Mend", "main", "owner").is_none(), "it had its review");
 }
 
 /// What a browser gets for a path on the page that makes the app.

@@ -264,8 +264,8 @@ impl Config {
                 "roles.review names no agent. Name one, or set review_by = \"off\"",
             ));
         }
-        if config.review_label.is_some() && config.roles.review.is_empty() {
-            return Err(wrong("review_label needs an agent in roles.review"));
+        if config.review_label.is_some() && config.roles.review_by == ReviewBy::Off {
+            return Err(wrong("review_label needs a review, and review_by is \"off\""));
         }
         for repo in &config.repo {
             if repo.name.split('/').filter(|part| !part.is_empty()).count() != 2 {

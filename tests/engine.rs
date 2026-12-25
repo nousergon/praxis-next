@@ -32,6 +32,8 @@ struct World(Mutex<State>);
 struct State {
     issues: BTreeMap<ItemId, Issue>,
     offer: Option<Offer>,
+    /// What it is by the end of the next review.
+    pushed: Option<Offer>,
     branch: BTreeMap<ItemId, String>,
     pulls: BTreeMap<ItemId, Pull>,
     /// Items whose pull request was opened, in order.
@@ -266,6 +268,7 @@ impl Workshop for &World {
     fn review(&self, _: &ItemId, _: &Issue, head: &str, reviewer: &str, _: Option<u64>) -> Session<Verdict> {
         self.call(|s| {
             s.asked.push(format!("{reviewer} reviews {head}"));
+            s.offer = s.pushed.take().or(s.offer.take());
             Session {
                 work: Some(work(reviewer, Role::Reviewer)),
                 result: s.reviews.pop().unwrap_or(Ok(Verdict::Pass)),
@@ -448,6 +451,8 @@ fn a_pull_request_of_others_is_judged_by_its_own_kind_or_twice_or_changed() {
     let offer = |head: &str, label: &str| Offer {
         issue: Issue {
             label: Some(label.into()),
+            // It excuses an issue's change, not a review that somebody asked for.
+            labels: vec!["small".into()],
             offered: true,
             ..Issue::default()
         },
@@ -498,8 +503,17 @@ fn a_pull_request_of_others_is_judged_by_its_own_kind_or_twice_or_changed() {
     assert_eq!(setup.world.state().comments.len(), 1);
     assert!(setup.world.state().comments[0].contains("FAIL at head p1**\n\na:3: wrong"));
     setup.world.state().offer = Some(offer("p2", "2"));
+    // Its author pushes while the review runs, and in the next one says that the reviewer's family wrote it.
+    setup.world.state().pushed = Some(offer("p3", "2"));
     setup.drive();
-    assert!(setup.world.state().comments[1].contains("PASS at head p2"));
+    assert_eq!(setup.world.state().comments.len(), 2);
+    assert!(setup.world.state().comments[1].contains("PASS at head p3"));
+    let mut own = offer("p4", "3");
+    setup.world.state().offer = Some(own.clone());
+    own.families.push("green".into());
+    setup.world.state().pushed = Some(own);
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped, "nobody else may review it");
     let reader = Reader::open(&setup.dir.path().join("shipru.db")).unwrap();
     let total = shipru::metrics::Metrics::of(&reader.entries().unwrap(), 0, 0).total;
     assert_eq!((total.reviewed, total.taken, total.faults.draft), (2, 0, 0));
