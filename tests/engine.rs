@@ -1073,3 +1073,14 @@ fn an_issue_pays_for_a_conflict_that_someone_else_made() {
     setup.drive();
     assert_eq!(setup.item().stage, Stage::Stopped, "it is written for ever");
 }
+
+#[test]
+fn a_change_that_needs_no_review_waits_for_one_or_says_that_it_had_one() {
+    let setup = Setup::new();
+    setup.world.state().issues.get_mut(&id()).unwrap().labels = vec!["ready".into(), "small".into()];
+    setup.drive();
+    let state = setup.world.state();
+    assert_eq!(state.asked.len(), 1, "{:?}", state.asked);
+    assert!(state.verdicts["c1"].contains("Not reviewed"), "{:?}", state.verdicts);
+    assert!(state.merging.contains("c1"));
+}
