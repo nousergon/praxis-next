@@ -46,7 +46,7 @@ To let it merge too, `shipru app` makes a GitHub App of your own with one click,
 | `shipru log` | Show everything that happened to one issue |
 | `shipru pause` | Begin no new issue, but finish those that were begun. `shipru resume` ends it |
 | `shipru metrics` | Show what was done, how well and at what cost. `--json` is for other programs |
-| `shipru dashboard` | All of that on a page in your browser. Only your machine can open it |
+| `shipru dashboard` | All of that on a page in your browser. Only who has the address it prints can open it |
 | `shipru compare` | Let your models solve tasks you solved before, and grade them with your own tests |
 | `shipru verify` | Prove that no item was lost, and count the items in each stage                  |
 

@@ -95,7 +95,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show all of it on a page in your browser. Only this machine can open it, and it changes nothing
+    /// Show all of it on a page in your browser. Only who has the address it prints can open it, and it changes nothing
     Dashboard {
         #[arg(long, default_value_t = 4747)]
         port: u16,
@@ -190,9 +190,19 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
             // One that never ran has nothing to show yet, but its page can wait for it.
             fs::create_dir_all(&config.folder)?;
             let listener = TcpListener::bind(("127.0.0.1", *port))?;
-            println!("Open http://{} in a browser on this machine.", listener.local_addr()?);
+            let key = Uuid::new_v4().simple().to_string();
+            println!(
+                "Open http://{}/{key}/ in a browser on this machine.",
+                listener.local_addr()?
+            );
             let stuck = STUCK;
-            Dashboard { config, ledger, stuck }.serve(&listener);
+            Dashboard {
+                key,
+                config,
+                ledger,
+                stuck,
+            }
+            .serve(&listener);
         }
         Command::Verify => {
             let balance = Reader::open(&ledger)?.verify()?;

@@ -68,7 +68,7 @@ impl Registration {
         for stream in self.listener.incoming() {
             // A browser may open a connection that it never uses.
             let Ok(stream) = stream else { continue };
-            let Some(web::Asked { path, .. }) = web::asked(&stream) else {
+            let Some(path) = web::asked(&stream) else {
                 continue;
             };
             let answer = |status: &str, body: &str| {

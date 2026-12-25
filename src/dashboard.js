@@ -32,7 +32,7 @@ function table(id, heads, rows, nothing) {
 const show = (item) => {
   const button = make("button", item);
   button.onclick = async () => {
-    const answer = await fetch(`/log/${item.replace("#", "/")}`);
+    const answer = await fetch(`log/${item.replace("#", "/")}`);
     const dialog = document.querySelector("dialog");
     dialog.querySelector("h2").textContent = item;
     const steps = answer.ok ? await answer.json() : [];
@@ -78,7 +78,7 @@ async function look() {
   const period = at("period").value;
   let data;
   try {
-    const answer = await fetch(`/data/${period}`);
+    const answer = await fetch(`data/${period}`);
     if (!answer.ok) throw new Error(await answer.text());
     data = await answer.json();
   } catch (error) {
@@ -86,7 +86,7 @@ async function look() {
     at("state").className = "lost";
     return;
   }
-  const { state, metrics: { total, models, rounds }, comparison } = data;
+  const { state, metrics: { total, models, rounds }, unfinished, comparison } = data;
   at("state").textContent = state;
   at("state").className = state.replace(" ", "-");
 
@@ -107,9 +107,8 @@ async function look() {
   );
   days(rounds, period);
 
-  const waiting = rounds.filter((round) => !round.ended);
   table("now", ["Issue", "Stage", "Taken", "Writer", "Drafts", "What holds it up"],
-    waiting.map((round) => [show(round.item), words(round.stage), `${time((Date.now() - round.taken) / 1000)} ago`, writer(round),
+    unfinished.map((round) => [show(round.item), words(round.stage), `${time((Date.now() - round.taken) / 1000)} ago`, writer(round),
       round.drafts, round.trouble ? `${words(round.trouble)}, ${round.tries} times` : ""]),
     "Nothing to do. Label an issue, and Shipru takes it.");
   const ended = rounds.filter((round) => round.ended).sort((one, other) => other.ended - one.ended).slice(0, 50);

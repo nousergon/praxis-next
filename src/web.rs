@@ -6,33 +6,14 @@ use std::{
     time::Duration,
 };
 
-/// What a browser asks for.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Asked {
-    pub path: String,
-    /// The name it knows this machine by, without the port.
-    pub host: String,
-}
-
-pub fn asked(stream: &TcpStream) -> Option<Asked> {
+/// The path that a browser asks for.
+pub fn asked(stream: &TcpStream) -> Option<String> {
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     let mut lines = BufReader::new(stream.take(16 << 10)).lines().map_while(Result::ok);
     let first = lines.next()?;
     let path = first.strip_prefix("GET ")?.split(' ').next()?.to_owned();
-    let mut host = String::new();
     // A connection closed with something unread loses the answer.
-    loop {
-        let line = lines.next()?;
-        if line.is_empty() {
-            return Some(Asked { path, host });
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("host")
-        {
-            let value = value.trim();
-            host = value.rsplit_once(':').map_or(value, |(host, _)| host).to_owned();
-        }
-    }
+    lines.find(String::is_empty).map(|_| path)
 }
 
 /// `kind` is such as `text/html`. The browser loads nothing from elsewhere, and runs nothing that stands in the page.

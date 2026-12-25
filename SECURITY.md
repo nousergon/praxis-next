@@ -13,7 +13,7 @@ Please [report it privately](https://github.com/nousergon/shipru/security/adviso
 | A stranger's issue starts work | Only an issue that somebody with write access labelled is taken. If anybody else changes its words after that, it has to be labelled again |
 | An agent reads your files or keys | It sees one fresh copy of the code, its own throwaway home and its tools. The rest of your home is closed to it |
 | An agent sends something out | It reaches its model's address and nothing else. Checks reach nothing, and on Linux have a network of their own |
-| An agent's own sign-in gets into a change | A draft that holds a secret the agent was given is refused before it is pushed |
+| A key gets into a change or a review | A draft or a finding that holds a value the agent was given never gets to GitHub: its sign-in, its keys, and each value in your `env` of 16 characters or more. What a failed check printed shows those as `***` |
 | Code in the change runs outside the sandbox | Git hooks and settings from a draft are never used. What installs packages runs on your default branch, before the draft is there |
 | A draft changes your CI or what is installed | A draft that touches a workflow or a package list is refused, because GitHub or the next install would run it unreviewed |
 | A draft changes who may merge | Everything in `.github`, `CODEOWNERS`, `shipru.toml` and whatever you name in `hold` waits for a person |

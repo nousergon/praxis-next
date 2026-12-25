@@ -36,6 +36,8 @@ use crate::{
 const SHOWN: usize = 60_000;
 /// How much of a failed check's output the next writer sees.
 const TAIL: usize = 6_000;
+/// The shortest value that may be a key. Shorter ones are settings, and would be found everywhere.
+const SECRET: usize = 16;
 /// How a writer says that there is nothing to change.
 const DONE: &str = "ALREADY DONE";
 /// The largest report of a check that is read.
@@ -157,9 +159,9 @@ impl<S: Source> Workshop for Shop<S> {
 
         let prompt = writing(issue, findings);
         // A sign-in may be renewed meanwhile, and the old one may still work.
-        let mut secrets = self.secrets(writer);
+        let mut secrets = self.secrets(id, writer);
         let (work, answer) = self.ask(id, Role::Writer, writer, &room, prompt, budget);
-        secrets.extend(self.secrets(writer));
+        secrets.extend(self.secrets(id, writer));
         let result = answer.and_then(|text| {
             let message = format!("{}\n\nFor {}#{}", issue.title, id.tracker(), id.number());
             let head = repo.commit(&id.key(), &base, &room.code, &installed, &message)?;
@@ -220,9 +222,9 @@ impl<S: Source> Workshop for Shop<S> {
             Err(failure) => return Session::failed(failure),
         };
 
-        let mut secrets = self.secrets(reviewer);
+        let mut secrets = self.secrets(id, reviewer);
         let (mut work, answer) = self.ask(id, Role::Reviewer, reviewer, &room, prompt, budget);
-        secrets.extend(self.secrets(reviewer));
+        secrets.extend(self.secrets(id, reviewer));
         let safe = |text: &String| !secrets.iter().any(|secret| text.contains(secret));
         // What it found may be shown on GitHub. An answer with a secret in it counts as none.
         let result =
@@ -291,7 +293,7 @@ impl<S: Source> Workshop for Shop<S> {
             };
             let mut command = Command::new(program);
             command.args(args);
-            if let Err(why) = self.confine(command, &sandbox)? {
+            if let Err(why) = self.confine(id, command, &sandbox)? {
                 held.push(why.trim().replace('`', "'"));
             }
         }
@@ -357,8 +359,9 @@ impl<S: Source> Shop<S> {
         Ok(())
     }
 
-    /// What an agent needs for its model and nobody else may see. It can read these, so it could repeat them.
-    fn secrets(&self, agent: &str) -> Vec<String> {
+    /// What an agent is given and nobody else may see: what its model needs, and the project's variables. It can read
+    /// these, so it could repeat them.
+    fn secrets(&self, id: &ItemId, agent: &str) -> Vec<String> {
         let Some(program) = self.programs.get(agent) else {
             return vec![];
         };
@@ -373,9 +376,20 @@ impl<S: Source> Shop<S> {
                 Err(_) => secrets.push(text),
             }
         }
-        // Short values are settings, and would be found everywhere.
-        secrets.retain(|secret| secret.len() >= 16);
+        secrets.retain(|secret| secret.len() >= SECRET);
+        secrets.extend(self.values(id));
         secrets
+    }
+
+    /// The project's own variables that may be keys. Everything that runs for the project can read them.
+    fn values(&self, id: &ItemId) -> Vec<String> {
+        let project = self
+            .projects
+            .get(id.repo())
+            .into_iter()
+            .flat_map(|project| &project.env);
+        let values = project.map(|(_, value)| value.clone());
+        values.filter(|value| value.len() >= SECRET).collect()
     }
 
     fn sound(&self, id: &ItemId) -> Arc<Mutex<Option<String>>> {
@@ -401,7 +415,7 @@ impl<S: Source> Shop<S> {
             net: Net::Hosts(&install.hosts),
             env: &self.env(id),
         };
-        self.confine(shell(&install.command), &sandbox)?
+        self.confine(id, shell(&install.command), &sandbox)?
             .map_err(|output| Failure {
                 fault: Fault::Ours(Ours::BrokenBase),
                 detail: format!("what the project depends on can't be installed:\n\n{output}"),
@@ -479,7 +493,7 @@ impl<S: Source> Shop<S> {
         };
         // What runs there can write any amount, or put a link there.
         let sound = fs::symlink_metadata(&report).is_ok_and(|file| file.is_file() && file.len() <= REPORT);
-        Ok(self.judge(&output).map(|()| {
+        Ok(self.judge(id, &output).map(|()| {
             let text = sound.then(|| fs::read_to_string(&report).ok());
             text.flatten().unwrap_or_default()
         }))
@@ -523,15 +537,17 @@ impl<S: Source> Shop<S> {
     }
 
     /// Runs a command in a sandbox. The inner error is what it printed last before it failed.
-    fn confine(&self, command: Command, sandbox: &Sandbox) -> Result<Result<(), String>, Trouble> {
-        Ok(self.judge(&sandbox.run(command, self.limits.check)?))
+    fn confine(&self, id: &ItemId, command: Command, sandbox: &Sandbox) -> Result<Result<(), String>, Trouble> {
+        Ok(self.judge(id, &sandbox.run(command, self.limits.check)?))
     }
 
-    fn judge(&self, output: &Output) -> Result<(), String> {
+    fn judge(&self, id: &ItemId, output: &Output) -> Result<(), String> {
         if output.status.success() && !output.timed_out {
             return Ok(());
         }
-        let mut last = tail(&output.text, TAIL).to_owned();
+        // The next draft gets this, and it may be shown on GitHub.
+        let shown = (self.values(id).iter()).fold(output.text.clone(), |text, value| text.replace(value, "***"));
+        let mut last = tail(&shown, TAIL).to_owned();
         if output.timed_out {
             let _ = write!(last, "\nIt took more than {} s.", self.limits.check.as_secs());
         } else if let Some(signal) = output.status.signal() {

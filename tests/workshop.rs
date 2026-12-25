@@ -245,10 +245,12 @@ fn a_draft_that_can_not_be_pushed_or_must_not_be() {
     let key = "only-for-this-test";
     for act in [
         "echo $KEY > notes.txt",
+        "echo $TOKEN > notes.txt",
         "mkdir -p .github/workflows; echo x > .github/workflows/a.yml",
     ] {
         let mut setup = Setup::new(act, "Done");
         setup.agent().env.push(("KEY".into(), key.into()));
+        setup.shop.projects.get_mut("o/r").unwrap().env = vec![("TOKEN".into(), format!("{key}-too"))];
         let (what, detail) = fault(setup.write());
         assert_eq!(what, Fault::Draft(Draft::Forbidden), "{act}");
         assert!(!detail.contains(key));
@@ -303,12 +305,15 @@ fn a_draft_blamed_for_code_that_was_already_broken() {
 }
 
 #[test]
-fn a_failed_check_that_does_not_say_why() {
-    let setup = Setup::new(": > kept.txt", "Done");
+fn a_failed_check_that_does_not_say_why_or_shows_a_key() {
+    let mut setup = Setup::new(": > kept.txt", "Done");
     let head = setup.written().head;
+    let project = setup.shop.projects.get_mut("o/r").unwrap();
+    project.env = vec![("TOKEN".into(), "only-for-this-test".into())];
+    project.check = "echo checking $TOKEN; grep -q . kept.txt".into();
     let failure = setup.shop.check(&setup.id, &head).unwrap_err();
     assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
-    assert!(failure.detail.contains("checking"), "{}", failure.detail);
+    assert!(failure.detail.contains("checking ***"), "{}", failure.detail);
 }
 
 #[test]

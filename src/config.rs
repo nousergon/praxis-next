@@ -601,9 +601,12 @@ fn address(url: &str) -> Result<Host, Error> {
     })
 }
 
-/// The token that GitHub's own command line has, if it is installed and signed in.
+/// The token that GitHub's own command line has for the GitHub that Shipru works on, if it is installed and signed in.
 fn github_cli() -> Option<String> {
-    let output = Command::new("gh").args(["auth", "token"]).output().ok()?;
+    let output = Command::new("gh")
+        .args(["auth", "token", "--hostname", "github.com"])
+        .output()
+        .ok()?;
     let token = String::from_utf8(output.stdout).ok()?.trim().to_owned();
     (output.status.success() && !token.is_empty()).then_some(token)
 }

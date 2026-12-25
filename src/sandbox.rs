@@ -31,7 +31,7 @@ use crate::engine::Trouble;
 const OUTPUT: usize = 4 << 20;
 
 /// The sandbox closes the service that macOS keeps its trusted certificates in. The same list is also a file.
-const CERTIFICATES: Option<(&str, &str)> = if true {
+const CERTIFICATES: Option<(&str, &str)> = if cfg!(target_os = "macos") {
     Some(("SSL_CERT_FILE", "/etc/ssl/cert.pem"))
 } else {
     None
