@@ -302,3 +302,12 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+  custom-clean-machine:
+    needs:
+      - plan
+      - announce
+    uses: $/.github/workflows/clean-machine.yml
+    with:
+      plan: ${{ needs.plan.outputs.val }}
+    secrets: inherit

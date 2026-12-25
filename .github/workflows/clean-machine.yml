@@ -1,0 +1,35 @@
+# After a release, a machine that has never seen Shipru installs it as the README says, and has ten minutes to bring an
+# issue to a reviewed change.
+name: Clean machine
+
+on:
+  workflow_call:
+    # dist passes its plan to every job of ours.
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  first-minutes:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 10
+    steps:
+      # For the test only.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/shipru-installer.sh" | sh
+          "$HOME/.local/bin/shipru" --version
+          tests/agents.sh "$HOME/.local/bin/shipru"
+        shell: bash
+        env:
+          TAG: ${{ fromJson(inputs.plan).announcement_tag }}

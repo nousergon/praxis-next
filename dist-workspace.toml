@@ -12,6 +12,7 @@ targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux
 install-path = "~/.local/bin"
 install-updater = false
 github-attestations = true
+post-announce-jobs = ["./clean-machine"]
 # Pull requests only check that release.yml still fits this.
 pr-run-mode = "plan"
 
