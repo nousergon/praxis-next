@@ -11,7 +11,7 @@ use std::{
 use serde_json::{Value, json};
 use shipru::{
     engine::{Blocked, Hub, PullState},
-    github::{App, Github, Registration, SignIn, VERDICT},
+    github::{App, Github, Labels, Registration, SignIn, VERDICT},
 };
 use shipru_core::{Draft, Issue, ItemId, Ours};
 use tempfile::TempDir;
@@ -55,7 +55,10 @@ impl Setup {
             sign_in,
             &["o/r".into(), "o/other".into()],
             Some("o/r"),
-            "ready".into(),
+            Labels {
+                ready: "ready".into(),
+                held: Some("for a person".into()),
+            },
             vec!["sorter[bot]".into()],
             folder.path().into(),
         );
@@ -228,6 +231,14 @@ fn a_merge_of_something_other_than_the_checked_commit() {
     );
     let merged = setup.requests("PUT /repos/o/r/pulls/9/merge");
     assert_eq!(merged, [json!({ "sha": "c9", "merge_method": "squash" })]);
+}
+
+#[test]
+fn a_change_that_waits_for_a_person_is_in_no_list() {
+    let setup = Setup::with(Value::Null, json!([pull(9, "OPEN", None, false)]));
+    (&setup.github).hand_over(&id()).unwrap();
+    let labels = setup.requests("POST /repos/o/r/issues/9/labels");
+    assert_eq!(labels, [json!({ "labels": ["for a person"] })]);
 }
 
 #[test]

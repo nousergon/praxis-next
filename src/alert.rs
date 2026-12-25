@@ -49,10 +49,16 @@ impl Alerts {
             StopReason::Outpaced => "stopped_outpaced",
             StopReason::Issue(_) => "stopped_issue",
         };
+        if self.told(kind, QUIET) {
+            return;
+        }
         self.send(
             kind,
             item,
-            &format!("Shipru stopped work on {item}. The issue says why."),
+            &format!(
+                "Shipru stopped work on {item}. The issue says why. For the next 6 hours, no other issue that stops for \
+                 the same reason is told here. `shipru log` has them all."
+            ),
         );
     }
 
@@ -96,14 +102,9 @@ impl Alerts {
 
     /// Fewer issues were finished in a day than the operator wants, and these waited all that time.
     pub fn slow(&self, finished: u32, wanted: u32, waiting: &[String]) {
-        let now = Instant::now();
-        let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
-        let told = &mut faults.entry("slow".into()).or_default().told;
-        if told.is_some_and(|told| now.duration_since(told) < DAY) {
+        if self.told("slow", DAY) {
             return;
         }
-        *told = Some(now);
-        drop(faults);
         let (count, first) = (waiting.len(), &waiting[..waiting.len().min(5)]);
         self.send(
             "slow",
@@ -114,6 +115,18 @@ impl Alerts {
                 first.join(", ")
             ),
         );
+    }
+
+    /// Whether this was told within `quiet`. If not, it is now.
+    fn told(&self, kind: &str, quiet: Duration) -> bool {
+        let now = Instant::now();
+        let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = &mut faults.entry(kind.to_owned()).or_default().told;
+        let lately = told.is_some_and(|told| now.duration_since(told) < quiet);
+        if !lately {
+            *told = Some(now);
+        }
+        lately
     }
 
     /// `text` is what Slack and others that take the same form show.

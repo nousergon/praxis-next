@@ -29,8 +29,11 @@ use shipru::{
 };
 use shipru_core::{Event, Stage};
 use signal_hook::consts::{SIGINT, SIGTERM};
-use tracing::{error, info, info_span};
+use tracing::{error, info, info_span, warn};
 use uuid::Uuid;
+
+/// How long what a project downloads is kept.
+const DOWNLOADS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Runs any coding agent on your GitHub issues.
 #[derive(Parser)]
@@ -451,13 +454,12 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
     }
     let shop = config.shop(github, Arc::clone(&stop), variable)?;
     fs::create_dir_all(&config.folder)?;
-    let engine = Engine::new(
-        Ledger::open(ledger)?,
-        github,
-        shop,
-        config.settings()?,
-        config.alerts(variable)?,
-    );
+    // Opening it shows that no other Shipru works here.
+    let ledger = Ledger::open(ledger)?;
+    if let Err(error) = shop.drop_downloads(DOWNLOADS) {
+        warn!(%error, "old downloads can't be deleted");
+    }
+    let engine = Engine::new(ledger, github, shop, config.settings()?, config.alerts(variable)?);
     info!("working");
     engine.run(&stop)?;
     info!("stopped");

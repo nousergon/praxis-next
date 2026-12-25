@@ -49,6 +49,7 @@ impl Setup {
             .map(|(name, value)| (name.to_owned(), value.to_owned()));
         let program = Program {
             command: vec![tools().join("fake.sh").to_str().unwrap().to_owned()],
+            ready_command: vec![],
             model: "made-up-1".into(),
             family: "made-up".into(),
             write_mode: None,
@@ -188,6 +189,47 @@ fn a_draft_that_misses_files_or_is_not_counted() {
         cached: 80,
     };
     assert_eq!(work.tokens, Some(tokens));
+}
+
+#[test]
+fn downloads_fill_the_disk_or_are_never_there() {
+    let setup = Setup::new("", "");
+    let kept = setup.shop.dir.join("installed/o/r");
+    setup.shop.drop_downloads(Duration::ZERO).unwrap();
+    fs::create_dir_all(&kept).unwrap();
+    setup.shop.drop_downloads(Duration::from_secs(3600)).unwrap();
+    assert!(kept.exists());
+    setup.shop.drop_downloads(Duration::ZERO).unwrap();
+    assert!(!kept.exists());
+}
+
+#[test]
+fn a_plan_that_is_used_up_is_used_on() {
+    let mut setup = Setup::new("", "");
+    for (command, ready) in [("true", true), ("false", false), ("/nowhere", false)] {
+        setup.agent().ready_command = vec![command.into()];
+        assert_eq!(setup.shop.ready("fake"), ready, "{command}");
+    }
+}
+
+#[test]
+fn half_of_an_issue_that_nobody_reviews_is_taken_for_all_of_it() {
+    let body = "## Files\n- `kept.txt`\n- `old.txt`\n\n## Acceptance\n- `kept.txt::works[1]` passes";
+    let issue = Issue {
+        body: body.into(),
+        ..issue()
+    };
+    let draft = |act: &str, say: &str| {
+        let setup = Setup::new(act, say);
+        let session = setup.shop.write(&setup.id, &issue, "fake", None, None);
+        session.result.map_err(|failure| failure.detail)
+    };
+    let left = draft("echo works >> kept.txt", "Done").err().unwrap();
+    assert!(left.contains("without a reason: old.txt."), "{left}");
+    let reason = "UNCHANGED: old.txt, nothing uses it";
+    assert!(draft("echo works >> kept.txt", reason).is_ok());
+    let untested = draft("echo worksnot >> kept.txt", reason).err().unwrap();
+    assert!(untested.contains("the test works in kept.txt"), "{untested}");
 }
 
 #[test]
@@ -614,6 +656,7 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
         family: "x".into(),
         daily_cost: None,
         daily_tokens: None,
+        not_for: vec![],
     });
     let task = |number, commit: &str| format!(r#"{{"issue":"o/r#{number}","commit":"{}"}}"#, commit.trim());
     let list = [task(3, &solved), task(1, &untested), task(2, &solved)].join(",");

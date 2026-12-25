@@ -610,6 +610,7 @@ mod tests {
             family: "f".into(),
             daily_cost: None,
             daily_tokens: None,
+            not_for: vec![],
         });
         let models = agents.iter().map(|agent| (agent.name.clone(), "now".into())).collect();
         let first = |records: &[Record], label: &str| {

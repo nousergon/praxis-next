@@ -385,6 +385,17 @@ impl Repo {
         Ok(Some(self.git(["cat-file", "-p", &blob])?.lines().count()))
     }
 
+    /// Whether a file has this word in a commit.
+    pub fn holds(&self, commit: &str, file: &str, word: &str) -> Result<bool, Trouble> {
+        let Some(blob) = self.find(&format!("{commit}:{file}"))? else {
+            return Ok(false);
+        };
+        let text = self.git(["cat-file", "-p", &blob])?;
+        Ok(text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|found| found == word))
+    }
+
     /// What a name in Git stands for, if anything.
     pub fn find(&self, name: &str) -> Result<Option<String>, Trouble> {
         let found = self.command(["rev-parse", "--verify", "--quiet", name]).output();

@@ -116,13 +116,20 @@ mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod) {
 const DO_NOT_MERGE: &str = "
 mutation($pull: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $pull }) { clientMutationId } }";
 
+pub struct Labels {
+    /// On an issue to work on.
+    pub ready: String,
+    /// For a pull request that only a person may merge.
+    pub held: Option<String>,
+}
+
 pub struct Github {
     http: Http,
     sign_in: SignIn,
     repos: Vec<String>,
     /// A repository whose issues may ask for a change in any of `repos`.
     tracker: Option<String>,
-    ready_label: String,
+    labels: Labels,
     /// Accounts whose label counts although GitHub gives them no access of their own, such as bots.
     trusted: Vec<String>,
     /// Where our copies of the code are.
@@ -137,7 +144,7 @@ impl Github {
         sign_in: SignIn,
         repos: &[String],
         tracker: Option<&str>,
-        ready_label: String,
+        labels: Labels,
         trusted: Vec<String>,
         folder: PathBuf,
     ) -> Self {
@@ -146,7 +153,7 @@ impl Github {
             sign_in,
             repos: repos.iter().map(|repo| repo.to_lowercase()).collect(),
             tracker: tracker.map(str::to_lowercase),
-            ready_label,
+            labels,
             trusted,
             folder,
             access: Mutex::default(),
@@ -193,7 +200,7 @@ impl Github {
 
     /// The pull request for this round of work. One that ended before the label was put on belongs to the last round.
     fn current<'a>(&self, at: &'a Repository) -> Option<&'a PullNode> {
-        let label = at.issue.as_ref().and_then(|issue| issue.label(&self.ready_label));
+        let label = at.issue.as_ref().and_then(|issue| issue.label(&self.labels.ready));
         let since = label.map(|label| label.created_at.as_str()).unwrap_or_default();
         let pulls = at.pull_requests.as_ref()?;
         pulls.nodes.iter().rev().find(|pull| {
@@ -210,7 +217,7 @@ impl Github {
     }
 
     fn problem(&self, repo: &str, issue: &IssueNode) -> Result<Option<shipru_core::Issue>, Trouble> {
-        let Some(label) = issue.label(&self.ready_label) else {
+        let Some(label) = issue.label(&self.labels.ready) else {
             return Ok(None);
         };
         if !self.may_change(repo, label.actor.as_ref())? {
@@ -267,7 +274,7 @@ impl Github {
     fn describe(&self, node: IssueNode, problem: Option<shipru_core::Issue>) -> Issue {
         Issue {
             label: node
-                .label(&self.ready_label)
+                .label(&self.labels.ready)
                 .map(|event| format!("{} {}", event.created_at, event.id)),
             title: node.title,
             body: node.body,
@@ -287,7 +294,7 @@ impl Hub for &Github {
             let (owner, name) = tracker.split_once('/').unwrap_or_default();
             let mut after = None;
             loop {
-                let variables = json!({ "owner": owner, "name": name, "label": self.ready_label, "after": after });
+                let variables = json!({ "owner": owner, "name": name, "label": self.labels.ready, "after": after });
                 let Some(issues) = self.ask(tracker, &format!("{READY}{ISSUE}"), &variables)?.issues else {
                     break;
                 };
@@ -436,6 +443,14 @@ impl Hub for &Github {
         self.http
             .put(&token, &path, &json!({ "sha": head, "merge_method": method }))
             .map(drop)
+    }
+
+    fn hand_over(&self, id: &ItemId) -> Result<(), Trouble> {
+        let Some(label) = &self.labels.held else { return Ok(()) };
+        let (_, pull) = self.open(id)?;
+        let path = format!("/repos/{}/issues/{}/labels", id.repo(), pull.number);
+        let token = self.token(id.repo(), Purpose::Talk)?;
+        self.http.post(&token, &path, &json!({ "labels": [label] })).map(drop)
     }
 
     /// Only checks that GitHub's rules require count. Others may fail and it merges all the same.
@@ -697,7 +712,10 @@ mod tests {
             sign_in,
             std::slice::from_ref(&repo),
             None,
-            "ready".into(),
+            Labels {
+                ready: "ready".into(),
+                held: None,
+            },
             vec![],
             "unused".into(),
         );

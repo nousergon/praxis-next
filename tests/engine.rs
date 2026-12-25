@@ -19,7 +19,9 @@ use shipru::{
     },
     ledger::{Ledger, Reader},
 };
-use shipru_core::{Draft, Event, Fault, Finding, Item, ItemId, MergedBy, Ours, Role, Seconds, Stage, Verdict, Work};
+use shipru_core::{
+    Draft, Event, Fault, Finding, Item, ItemId, MergedBy, Ours, Role, Seconds, Stage, StopReason, Verdict, Work,
+};
 use tempfile::TempDir;
 
 /// Everything outside Shipru. It outlives a crash, as GitHub does.
@@ -47,6 +49,8 @@ struct State {
     /// The writer says that there is nothing to change.
     already_done: bool,
     held: Vec<String>,
+    /// Agents whose plan is used up.
+    resting: Vec<String>,
     blocked: Vec<Blocked>,
     /// A person merges, before GitHub does what it was asked to.
     clicked: bool,
@@ -171,6 +175,9 @@ impl Hub for &World {
             s.merging.insert(head.into());
         })
     }
+    fn hand_over(&self, _: &ItemId) -> Result<(), Trouble> {
+        Ok(())
+    }
     fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<Blocked>, Trouble> {
         Ok(self.call(|s| s.blocked.pop()))
     }
@@ -183,6 +190,9 @@ impl Hub for &World {
 }
 
 impl Workshop for &World {
+    fn ready(&self, agent: &str) -> bool {
+        !self.state().resting.iter().any(|name| name == agent)
+    }
     fn catch_up(&self, _: &ItemId, head: &str) -> Result<String, Failure> {
         Ok(self.call(|_| format!("{head}+")))
     }
@@ -261,6 +271,7 @@ fn agent(name: &str, family: &str) -> Agent {
         family: family.into(),
         daily_cost: None,
         daily_tokens: None,
+        not_for: vec![],
     }
 }
 
@@ -838,10 +849,18 @@ fn a_person_who_is_needed_hears_nothing_or_hears_it_all_the_time() {
         let alerts = Alerts::new(setup.alerts.clone());
         for _ in 0..9 {
             alerts.fault(Ours::AgentStopped, "one");
+            alerts.stopped("o/r#1", StopReason::NoAgent);
         }
         reader.join().unwrap()
     });
-    assert_eq!(told, ["fault_credential two", "fault_agent_stopped one"]);
+    assert_eq!(
+        told,
+        [
+            "fault_credential two",
+            "stopped_no_agent o/r#1",
+            "fault_agent_stopped one"
+        ]
+    );
 }
 
 #[test]
@@ -970,4 +989,43 @@ fn a_landed_change_is_never_looked_at_again_or_too_soon_or_twice() {
             .count()
     };
     assert_eq!((aged(13), aged(15), aged(16)), (0, 1, 1));
+}
+
+#[test]
+fn a_cheap_agent_writes_what_is_too_hard_for_it_or_a_used_up_plan_is_used_on() {
+    let writes = |change: &dyn Fn(&mut Agent)| {
+        let mut setup = Setup::new();
+        setup
+            .world
+            .state()
+            .issues
+            .get_mut(&id())
+            .unwrap()
+            .labels
+            .push("hard".into());
+        change(&mut setup.settings.writers[0]);
+        setup.drive();
+        setup.world.state().asked[0].clone()
+    };
+    assert!(writes(&|one| one.not_for = vec!["easy".into()]).starts_with("one"));
+    assert!(writes(&|one| one.not_for = vec!["hard".into()]).starts_with("two"));
+
+    let setup = Setup::new();
+    setup.world.state().resting = vec!["one".into()];
+    setup.drive();
+    assert!(setup.world.state().asked[0].starts_with("two"));
+}
+
+#[test]
+fn an_issue_pays_for_a_conflict_that_someone_else_made() {
+    let conflict = || Blocked::Draft(Draft::Conflict, "no longer merges".into());
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![conflict()];
+    setup.drive();
+    assert_eq!(setup.item().failed_drafts, 0);
+
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![conflict(), conflict(), conflict()];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped, "it is written for ever");
 }

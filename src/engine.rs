@@ -114,6 +114,8 @@ pub trait Hub: Sync {
     fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
 
+    /// Marks the pull request as waiting for a person, if the settings have a label for that.
+    fn hand_over(&self, id: &ItemId) -> Result<(), Trouble>;
     /// What keeps this commit from ever merging, if anything does.
     fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble>;
 
@@ -138,6 +140,8 @@ pub struct Change {
 
 /// The agents, the sandbox and the local copies of the code.
 pub trait Workshop: Sync {
+    /// Whether an agent may begin something now.
+    fn ready(&self, agent: &str) -> bool;
     /// `budget` is what the session may cost, in millionths of a US dollar.
     fn write(
         &self,
@@ -164,6 +168,8 @@ pub struct Agent {
     /// It stops once it says that it used this much in 24 hours: millionths of a dollar, and tokens.
     pub daily_cost: Option<u64>,
     pub daily_tokens: Option<u64>,
+    /// Labels of issues that it may not write.
+    pub not_for: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -596,6 +602,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     );
                     let told = || self.hub.has_comment(id, &mark);
                     self.once(id, Action::Comment, told, || {
+                        self.hub.hand_over(id)?;
                         self.hub.comment(id, &mark, &text).map(|()| true)
                     })?;
                 } else if land {
@@ -617,7 +624,10 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return self.stop(id, item, StopReason::OutOfAttempts);
         }
         // A draft that nobody may review can't land, so it isn't written.
-        let usable = |writer: &&Agent| self.skips_review(issue).is_some() || self.reviewers(writer).next().is_some();
+        let usable = |writer: &&Agent| {
+            !writer.not_for.iter().any(|label| issue.labels.contains(label))
+                && (self.skips_review(issue).is_some() || self.reviewers(writer).next().is_some())
+        };
         let mut writers: Vec<_> = self.settings.writers.iter().filter(usable).collect();
         if writers.is_empty() {
             return self.stop(id, item, StopReason::NoAgent);
@@ -791,6 +801,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     /// Gives an agent a part of what is left of its day, unless it rests or has used that.
     fn allow<'a>(&'a self, agent: &'a Agent) -> Option<Allowance<'a>> {
         if lock(&self.resting).has(&agent.name, Instant::now()) {
+            return None;
+        }
+        if !self.workshop.ready(&agent.name) {
             return None;
         }
         // One session at a time asks, so no two get the same money.

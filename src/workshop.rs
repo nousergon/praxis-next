@@ -20,7 +20,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use shipru_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work};
+use shipru_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work, spec};
 use uuid::Uuid;
 
 use crate::{
@@ -47,6 +47,8 @@ const REPORT: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct Program {
     pub command: Vec<String>,
+    /// It says by failing that the agent has to wait, as when most of a plan is used. It is the operator's own.
+    pub ready_command: Vec<String>,
     pub model: String,
     pub family: String,
     /// The agent's own names for writing freely and for only reading.
@@ -131,6 +133,15 @@ pub struct Shop<S> {
 }
 
 impl<S: Source> Workshop for Shop<S> {
+    fn ready(&self, agent: &str) -> bool {
+        let command = self.programs.get(agent).map(|program| &program.ready_command);
+        let Some((program, args)) = command.and_then(|command| command.split_first()) else {
+            return true;
+        };
+        let output = Command::new(program).args(args).output();
+        output.is_ok_and(|output| output.status.success())
+    }
+
     fn write(
         &self,
         id: &ItemId,
@@ -181,6 +192,12 @@ impl<S: Source> Workshop for Shop<S> {
                         repo.forget(&id.key(), &base)?;
                         return Err(Failure {
                             fault: Fault::Draft(Draft::Forbidden),
+                            detail: problem,
+                        });
+                    }
+                    if let Some(problem) = unfinished(&repo, issue, &default, &head, &text)? {
+                        return Err(Failure {
+                            fault: Fault::Draft(Draft::CheckFailed),
                             detail: problem,
                         });
                     }
@@ -423,6 +440,20 @@ impl<S: Source> Shop<S> {
         // A link into what is kept would let an agent change it for everyone.
         unlink(&room.code).map_err(no_room)?;
         Ok(repo.turn(&room.code, default, commit)?)
+    }
+
+    /// Deletes every project's downloads if they began longer ago than this. Each new version of a package adds to them, and
+    /// nothing takes the old ones out. Only for before the work begins, because everything that runs reads them.
+    pub fn drop_downloads(&self, after: Duration) -> io::Result<()> {
+        let kept = self.dir.join("installed");
+        let began = match fs::metadata(&kept) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            about => about?.created()?,
+        };
+        if began.elapsed().is_ok_and(|age| age > after) {
+            fs::remove_dir_all(kept)?;
+        }
+        Ok(())
     }
 
     /// Where a project's downloads are kept. Only its install command may write there.
@@ -786,6 +817,14 @@ fn writing(issue: &Issue, findings: Option<&str>) -> String {
          issue asks, change nothing and make {DONE} the last line of your answer.\n\n# {}\n\n{}\n",
         issue.title, issue.body
     );
+    if !spec::files(&issue.body).is_empty() {
+        let _ = writeln!(
+            prompt,
+            "\nChange every file listed under \"Files\". If one has to stay as it is, say so in your answer with a line \
+             like this: {} path, and why.",
+            spec::UNCHANGED
+        );
+    }
     if let Some(findings) = findings {
         let _ = write!(
             prompt,
@@ -793,6 +832,37 @@ fn writing(issue: &Issue, findings: Option<&str>) -> String {
         );
     }
     prompt
+}
+
+/// What the issue names and a draft lacks, if anything. Not every change is reviewed, and a project's check can't know.
+fn unfinished(repo: &Repo, issue: &Issue, default: &str, head: &str, answer: &str) -> Result<Option<String>, Trouble> {
+    let listed = spec::files(&issue.body);
+    let places: Vec<String> = listed.iter().map(|file| (*file).to_owned()).collect();
+    let touched = repo.touched(default, head, &places)?;
+    let inside = |file: &str| {
+        let folder = file.trim_end_matches('/');
+        let fits = |path: &String| {
+            path.strip_prefix(folder)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        touched.iter().any(fits)
+    };
+    let left = spec::left_alone(&listed, inside, answer);
+    if !left.is_empty() {
+        return Ok(Some(format!(
+            "The issue lists these files, and the last draft left them as they are without a reason: {}. Change them, or \
+             say in your answer why not.",
+            left.join(", ")
+        )));
+    }
+    for (file, name) in spec::tests(&issue.body) {
+        if !repo.holds(head, file, name)? {
+            return Ok(Some(format!(
+                "The issue's \"Acceptance\" names the test {name} in {file}, and there is none."
+            )));
+        }
+    }
+    Ok(None)
 }
 
 fn reviewing(issue: &Issue, diff: &str) -> String {

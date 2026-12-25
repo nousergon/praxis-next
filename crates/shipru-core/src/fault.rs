@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::spec::section;
+
 /// Whose fault a failure is, which decides what happens next. There is no
 /// "unknown": code that can't say whose fault it is doesn't compile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -92,11 +94,9 @@ impl Issue {
 
     /// What an issue's text has to have before an agent is paid to work on it.
     pub fn missing_from(body: &str) -> Option<Self> {
-        let mut lines = body.lines().map(str::trim);
-        let heading = |line: &str| line.starts_with('#');
-        let found = lines.any(|line| heading(line) && line.to_lowercase().contains("acceptance"));
-        let filled = lines.take_while(|line| !heading(line)).any(|line| !line.is_empty());
-        (!found || !filled).then_some(Self::NoAcceptance)
+        let filled = section(body, |title| title.contains("acceptance"))
+            .is_some_and(|mut lines| lines.any(|line| !line.is_empty()));
+        (!filled).then_some(Self::NoAcceptance)
     }
 }
 
