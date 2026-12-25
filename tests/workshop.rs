@@ -478,9 +478,8 @@ fn a_draft_that_changes_what_every_other_check_uses() {
     );
 
     setup.act("echo more > a.lock");
-    let (what, detail) = fault(setup.write());
-    assert_eq!(what, Fault::Draft(Draft::Forbidden));
-    assert!(detail.contains("a.lock"), "{detail}");
+    let held = setup.shop.held(&setup.id, &setup.written().head).unwrap();
+    assert_eq!(held, ["a.lock"], "it merges by itself");
     // This draft built on the last one, but the install command never saw that.
     let seen = fs::read_to_string(setup.dir.path().join("shipru/installed/o/r/seen")).unwrap();
     assert_eq!(seen, git(&repo, &["rev-parse", "refs/shipru/default"]));

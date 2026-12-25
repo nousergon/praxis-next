@@ -140,7 +140,7 @@ struct Repository {
 struct InstallSettings {
     /// It runs on the default branch, never on a draft.
     command: String,
-    /// Files that say what to install, such as a lock file. Only a person may change them.
+    /// Files that say what to install, such as a lock file. Only a person may merge a change to them.
     lists: Vec<String>,
     /// Where it may download from, such as `pypi.org`.
     hosts: Vec<String>,
