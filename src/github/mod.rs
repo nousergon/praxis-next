@@ -116,7 +116,7 @@ const CHECKS: &str = "
 query($pull: ID!) {
   viewer { login }
   node(id: $pull) { ... on PullRequest {
-    mergeable mergeStateStatus
+    mergeable mergeStateStatus baseRefOid
     timelineItems(last: 1, itemTypes: [
       PULL_REQUEST_COMMIT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT,
       ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT
@@ -131,6 +131,19 @@ query($pull: ID!) {
     } } } } } }
   } }
 }";
+
+/// How the checks went without the change: on the code that it was tried with, and on the newest.
+const BASE: &str = "
+query($owner: String!, $name: String!, $base: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    then: object(oid: $base) { ...checks }
+    now: defaultBranchRef { target { ...checks } }
+  }
+}
+fragment checks on Commit { statusCheckRollup { contexts(first: 100) { nodes {
+  ... on CheckRun { name conclusion }
+  ... on StatusContext { name: context conclusion: state }
+} } } }";
 
 const MERGE: &str = "
 mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod) {
@@ -622,16 +635,26 @@ impl Hub for &Github {
             _ => {}
         }
         let commit = &pull["commits"]["nodes"][0]["commit"];
-        let empty = vec![];
-        let checks = commit["statusCheckRollup"]["contexts"]["nodes"]
-            .as_array()
-            .unwrap_or(&empty);
-        let red = |check: &&Value| {
-            let failed = matches!(check["conclusion"].as_str(), Some("FAILURE" | "ERROR" | "TIMED_OUT"));
-            commit["oid"] == head && check["required"] == true && failed
-        };
-        let Some(check) = checks.iter().find(red) else {
+        let mut red = failed(commit);
+        red.retain(|check| commit["oid"] == head && check["required"] == true);
+        if red.is_empty() {
             return Ok((pull["mergeStateStatus"] == "BEHIND").then_some(Blocked::Behind));
+        }
+        let (owner, name) = id.repo().split_once('/').unwrap_or_default();
+        let asked = json!({ "owner": owner, "name": name, "base": pull["baseRefOid"] });
+        let base = self.http.graphql(&token, BASE, &asked)?;
+        let without = |base: &Value, check: &Value| failed(base).iter().any(|other| other["name"] == check["name"]);
+        let (then, now) = (&base["repository"]["then"], &base["repository"]["now"]["target"]);
+        let ours = red.iter().find(|check| !without(then, check) && !without(now, check));
+        let Some(check) = ours else {
+            // The newest code may have mended it since.
+            let Some(check) = red.iter().find(|check| without(now, check)) else {
+                return Ok(Some(Blocked::Behind));
+            };
+            return Err(Trouble {
+                what: Ours::BrokenBase,
+                detail: format!("The check {} fails on GitHub without the change too.", check["name"]),
+            });
         };
         let mut detail = format!("The check {} failed on GitHub.", check["name"]);
         // GitHub's own checks keep a log. Others may not, and their name has to do.
@@ -877,6 +900,13 @@ fn labelled<'a>(name: &str, labels: &Nodes<Name>, happened: &'a Nodes<Happened>)
     events.find(|event| event.is("LabeledEvent") && event.label.as_ref().is_some_and(on))
 }
 
+/// The checks of a commit that failed.
+fn failed(commit: &Value) -> Vec<&Value> {
+    let checks = commit["statusCheckRollup"]["contexts"]["nodes"].as_array();
+    let failed = |check: &&Value| matches!(check["conclusion"].as_str(), Some("FAILURE" | "ERROR" | "TIMED_OUT"));
+    checks.into_iter().flatten().filter(failed).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,6 +946,11 @@ mod tests {
                 .has_comment(&format!("{repo}#1").parse().unwrap(), "none")
                 .unwrap()
         );
+
+        let (owner, name) = repo.split_once('/').unwrap();
+        let base = json!({ "owner": owner, "name": name, "base": variable("GITHUB_SHA") });
+        let base = github.http.graphql(&token, BASE, &base).unwrap();
+        assert!(base["repository"]["now"]["target"].is_object());
 
         // These need a pull request. GitHub checks the words first, so a made-up one will do.
         let wanted = json!({ "pull": "PR_none", "head": variable("GITHUB_SHA"), "method": "SQUASH" });

@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::{Value, json};
 use shipru::{
-    engine::{Blocked, Hub, PullState},
+    engine::{Blocked, Hub, PullState, Trouble},
     github::{App, Github, Labels, Registration, SignIn, VERDICT},
 };
 use shipru_core::{Draft, Issue, ItemId, Ours};
@@ -274,6 +274,21 @@ fn a_change_that_goes_around_the_merge_queue() {
 
 /// What Shipru makes of a pull request: its last event, and whether its failed check is a required one.
 fn blocked(mergeable: &str, state: &str, required: bool, last: &Value) -> Option<Blocked> {
+    blocked_on(mergeable, state, required, last, ["SUCCESS"; 2]).unwrap()
+}
+
+/// `base` is how the same check went without the change: on the code it was tried with, and on the newest.
+fn blocked_on(
+    mergeable: &str,
+    state: &str,
+    required: bool,
+    last: &Value,
+    base: [&str; 2],
+) -> Result<Option<Blocked>, Trouble> {
+    let [then, now] = base.map(|conclusion| {
+        let check = json!({ "name": "lint", "conclusion": conclusion });
+        json!({ "statusCheckRollup": { "contexts": { "nodes": [check] } } })
+    });
     let check = json!({ "name": "lint", "conclusion": "FAILURE", "databaseId": 3, "required": required });
     let checks = json!({ "contexts": { "nodes": [check] } });
     let commits = json!({ "nodes": [{ "commit": { "oid": "c9", "statusCheckRollup": checks } }] });
@@ -289,12 +304,13 @@ fn blocked(mergeable: &str, state: &str, required: bool, last: &Value) -> Option
             ),
             "POST /graphql" => {
                 let pulls = json!({ "nodes": [pull(9, "OPEN", None, false)] });
-                (200, json!({ "data": { "repository": { "pullRequests": pulls } } }))
+                let about = json!({ "pullRequests": pulls, "then": then, "now": { "target": now } });
+                (200, json!({ "data": { "repository": about } }))
             }
             _ => (200, json!("unused import")),
         }),
     );
-    (&setup.github).blocked(&id(), "c9").unwrap()
+    (&setup.github).blocked(&id(), "c9")
 }
 
 #[test]
@@ -311,6 +327,16 @@ fn a_change_that_can_not_merge_looks_like_one_that_waits() {
     assert!(detail.contains("lint") && detail.contains("unused import"), "{detail}");
     assert_eq!(blocked("MERGEABLE", "BEHIND", false), Some(Blocked::Behind));
     assert_eq!(blocked("MERGEABLE", "BLOCKED", false), None);
+}
+
+#[test]
+fn a_change_pays_for_a_check_that_fails_without_it() {
+    let after = |base| blocked_on("MERGEABLE", "BLOCKED", true, &Value::Null, base);
+    for base in [["FAILURE"; 2], ["SUCCESS", "FAILURE"]] {
+        assert_eq!(after(base).unwrap_err().what, Ours::BrokenBase);
+    }
+    // It was mended meanwhile, so the change only needs the newest code.
+    assert_eq!(after(["FAILURE", "SUCCESS"]).unwrap(), Some(Blocked::Behind));
 }
 
 #[test]
