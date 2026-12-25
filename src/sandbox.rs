@@ -200,6 +200,8 @@ impl Sandbox<'_> {
             Net::Machine => policy.net = Network::Loopback(Ports::Any),
             Net::Own => {
                 policy.ipc.sysv = true;
+                // Of services and container engines, it hides the sockets that are there when the run starts.
+                options = options.with_lower(LowerOptions::default().accept_spawn_snapshot());
                 if tells_sockets_apart() {
                     policy.net = Network::Ip;
                     policy.ipc.unix_sockets = vec![code, self.home.try_into().map_err(refused)?];
@@ -207,10 +209,8 @@ impl Sandbox<'_> {
                     // there when the run starts.
                     policy.accept.insert(Construct::IpcUnixSockets);
                 } else {
-                    // `alone` hides those in `/run`, where services have them, and those without a file. The sandbox hides
-                    // those of services and container engines elsewhere that are there when the run starts.
+                    // `alone` hides those in `/run`, where services have them, and those without a file.
                     policy.net = Network::All;
-                    options = options.with_lower(LowerOptions::default().accept_spawn_snapshot());
                 }
                 // Only its own are there. Any less, and it would get a second list of processes, which `/proc` doesn't match.
                 policy.process.signals = Signals::SameUser;
