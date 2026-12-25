@@ -107,18 +107,10 @@ query($pull: ID!) {
 }";
 
 const MERGE: &str = "
-mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
+mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod) {
   enablePullRequestAutoMerge(input: { pullRequestId: $pull, expectedHeadOid: $head, mergeMethod: $method }) {
     clientMutationId
   }
-}";
-
-const QUEUE: &str = "
-query($pull: ID!) {
-  node(id: $pull) { ... on PullRequest { mergeQueueEntry {
-    position headCommit { oid }
-    mergeQueue { entries(first: 100) { nodes { position pullRequest { headRefOid } } } }
-  } } }
 }";
 
 const DO_NOT_MERGE: &str = "
@@ -419,6 +411,12 @@ impl Hub for &Github {
     /// left to wait for it refuses to wait, so then it is asked to merge now.
     fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
         let (at, pull) = self.open(id)?;
+        let token = self.token(id.repo(), Purpose::Merge)?;
+        let mut wanted = json!({ "pull": pull.id, "head": head });
+        // A merge queue has a method of its own, and there is no way past it.
+        if self.rules(id.repo())?.1.queue {
+            return self.http.graphql(&token, MERGE, &wanted).map(drop);
+        }
         let method = match at {
             Repository {
                 squash_merge_allowed: Some(true),
@@ -430,8 +428,7 @@ impl Hub for &Github {
             } => "merge",
             _ => "rebase",
         };
-        let token = self.token(id.repo(), Purpose::Merge)?;
-        let wanted = json!({ "pull": pull.id, "head": head, "method": method.to_uppercase() });
+        wanted["method"] = method.to_uppercase().into();
         if self.http.graphql(&token, MERGE, &wanted).is_ok() {
             return Ok(());
         }
@@ -439,28 +436,6 @@ impl Hub for &Github {
         self.http
             .put(&token, &path, &json!({ "sha": head, "merge_method": method }))
             .map(drop)
-    }
-
-    fn group(&self, id: &ItemId, head: &str) -> Result<Option<String>, Trouble> {
-        let (_, pull) = self.open(id)?;
-        if pull.merge_queue_entry.is_none() || pull.head_ref_oid != head {
-            return Ok(None);
-        }
-        let token = self.token(id.repo(), Purpose::Read)?;
-        let answer = self.http.graphql(&token, QUEUE, &json!({ "pull": pull.id }))?;
-        let entry = &answer["node"]["mergeQueueEntry"];
-        let (Some(commit), Some(place)) = (entry["headCommit"]["oid"].as_str(), entry["position"].as_u64()) else {
-            return Ok(None);
-        };
-        // A group's commit holds every change that is ahead in the queue.
-        for other in entry["mergeQueue"]["entries"]["nodes"].as_array().into_iter().flatten() {
-            let ahead = other["position"].as_u64().is_none_or(|position| position < place);
-            let head = other["pullRequest"]["headRefOid"].as_str().unwrap_or_default();
-            if ahead && !self.has_verdict(id, head)? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(commit.to_owned()))
     }
 
     /// Only checks that GitHub's rules require count. Others may fail and it merges all the same.
@@ -742,7 +717,7 @@ mod tests {
         // These need a pull request. GitHub checks the words first, so a made-up one will do.
         let wanted = json!({ "pull": "PR_none", "head": variable("GITHUB_SHA"), "method": "SQUASH" });
         let pull = json!({ "pull": "PR_none" });
-        for (query, variables) in [(CHECKS, &pull), (QUEUE, &pull), (DO_NOT_MERGE, &pull), (MERGE, &wanted)] {
+        for (query, variables) in [(CHECKS, &pull), (DO_NOT_MERGE, &pull), (MERGE, &wanted)] {
             let refusal = github
                 .http
                 .graphql(&token, query, variables)

@@ -17,7 +17,7 @@ Please [report it privately](https://github.com/nousergon/shipru/security/adviso
 | Code in the change runs outside the sandbox | Git hooks and settings from a draft are never used. What installs packages runs on your default branch, before the draft is there |
 | A draft changes your CI or what is installed | A draft that touches a workflow or a package list is refused, because GitHub or the next install would run it unreviewed |
 | A draft changes who may merge | Everything in `.github`, `CODEOWNERS`, `shipru.toml` and whatever you name in `hold` waits for a person |
-| Something unreviewed is merged | The check, the review and the merge each name one commit, and it must be the last one. The App writes the verdict, so nobody else's counts |
+| Something unreviewed is merged | The check, the review and the merge each name one commit, and it must be the last one. The App writes the verdict, so nobody else's counts. Where a branch has a merge queue GitHub can't ask for that verdict, and only Shipru's own steps stand behind it |
 | A runaway bill | Each agent can have a limit for 24 hours. A crash loop can't spend past it |
 
 ## What it does not

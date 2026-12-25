@@ -48,7 +48,6 @@ struct State {
     already_done: bool,
     held: Vec<String>,
     blocked: Vec<Blocked>,
-    group: Option<String>,
     /// A person merges, before GitHub does what it was asked to.
     clicked: bool,
     /// Someone else pushed to the branch.
@@ -171,9 +170,6 @@ impl Hub for &World {
         self.change(format!("merge {head}"), |s| {
             s.merging.insert(head.into());
         })
-    }
-    fn group(&self, _: &ItemId, _: &str) -> Result<Option<String>, Trouble> {
-        Ok(self.call(|s| s.group.clone()))
     }
     fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<Blocked>, Trouble> {
         Ok(self.call(|s| s.blocked.pop()))
@@ -611,17 +607,6 @@ fn a_change_that_can_never_merge_waits_forever() {
         state.asked
     );
     assert_eq!(state.merging.iter().next_back().unwrap(), "c2");
-}
-
-#[test]
-fn a_merge_queue_waits_for_a_verdict_on_its_own_commit() {
-    let setup = Setup::new();
-    setup.world.state().group = Some("g1".into());
-    setup.drive();
-    assert_eq!(
-        setup.changes(),
-        ["push c1", "open pull", "verdict c1", "merge c1", "verdict g1"]
-    );
 }
 
 #[test]
