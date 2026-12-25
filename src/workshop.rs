@@ -6,7 +6,10 @@ use std::{
     fmt::Write as _,
     fs,
     io::{self, Write as _},
-    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
+    os::unix::{
+        fs::{MetadataExt as _, OpenOptionsExt as _},
+        process::ExitStatusExt as _,
+    },
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -531,6 +534,9 @@ impl<S: Source> Shop<S> {
         let mut last = tail(&output.text, TAIL).to_owned();
         if output.timed_out {
             let _ = write!(last, "\nIt took more than {} s.", self.limits.check.as_secs());
+        } else if let Some(signal) = output.status.signal() {
+            // Nothing else says so, not even the program itself.
+            let _ = write!(last, "\nSignal {signal} ended it.");
         }
         if ["EPERM", "EACCES", "not permitted", "ermission denied"]
             .iter()
