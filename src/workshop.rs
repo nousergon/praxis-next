@@ -247,6 +247,9 @@ impl<S: Source> Workshop for Shop<S> {
     fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str, budget: Option<u64>) -> Session<Verdict> {
         let start = || -> Result<_, Failure> {
             let (repo, default) = self.update(id)?;
+            if issue.offered && repo.find(&format!("{head}^{{commit}}"))?.is_none() {
+                repo.fetch_pull(&self.source.remote(id.repo())?, id.number())?;
+            }
             let room = Room::new(&self.dir, id, "review")?;
             repo.check_out(head, &room.code)?;
             let mut diff = repo.diff(&default, head)?;
@@ -876,7 +879,14 @@ fn unfinished(repo: &Repo, issue: &Issue, default: &str, head: &str, answer: &st
 
 fn reviewing(issue: &Issue, diff: &str) -> String {
     let Issue { title, body, .. } = issue;
-    let (task, change) = if diff.is_empty() {
+    let (task, change) = if issue.offered {
+        (
+            "Review a pull request that someone else opened. The current folder holds the code with the change. You \
+             can't edit it, and the project's tests run elsewhere. Turn it down only for a real defect: it does not \
+             do what it says, it breaks something, or it is unsafe. Style is not a defect.",
+            format!("# The change\n\n{diff}\n\n"),
+        )
+    } else if diff.is_empty() {
         (
             "Someone says that the code in the current folder already does what this issue asks, so that nothing has \
              to change. Find out whether that is true: go through everything the issue asks for, and look for it in the \

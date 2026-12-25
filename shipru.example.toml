@@ -5,6 +5,10 @@ level = "propose"
 folder = "shipru-data"
 # Goes on each pull request that only a person may merge, so that they are in one list.
 # held_label = "for-a-person"
+# On a pull request that Shipru didn't open, it asks for one review, which comes as a comment. Put it on again for another.
+# A model never reviews what its own family wrote, and these words in a branch, a text or a commit tell which that is.
+# review_label = "ready-for-review"
+# written_by = { "Co-Authored-By: Claude" = "anthropic", "codex/" = "openai" }
 # Tells you if fewer issues than this were finished in 24 hours while others waited all that time. It needs `alerts_env`,
 # the name of a variable that holds a web address, such as a Slack webhook.
 # finished_a_day = 10

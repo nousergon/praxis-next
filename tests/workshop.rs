@@ -141,6 +141,7 @@ fn issue() -> Issue {
         blocked: false,
         label: None,
         problem: None,
+        offered: false,
     }
 }
 
@@ -329,6 +330,27 @@ fn a_draft_that_can_not_be_pushed_or_must_not_be() {
         let history = git(&repo, &["log", "-p", "--format=%H", &head]);
         assert!(!history.contains(key) && !history.contains("a.yml"), "{act}");
     }
+}
+
+#[test]
+fn a_pull_request_from_a_fork_that_the_reviewer_never_sees() {
+    let setup = Setup::new(
+        r#"grep -q three kept.txt && grep -q "+three" "$HOME/prompt" && SAY='{\"verdict\":\"pass\"}'"#,
+        "",
+    );
+    let code = setup.dir.path().join("origin");
+    let tree = {
+        fs::write(code.join("kept.txt"), "one\ntwo\nthree\n").unwrap();
+        git(&code, &["stash", "create"])
+    };
+    git(&code, &["update-ref", "refs/pull/7/head", tree.trim()]);
+    git(&code, &["checkout", "-f", "-q"]);
+    let offered = Issue {
+        offered: true,
+        ..issue()
+    };
+    let session = setup.shop.review(&setup.id, &offered, tree.trim(), "fake", None);
+    assert_eq!(session.result.unwrap(), Verdict::Pass);
 }
 
 #[test]

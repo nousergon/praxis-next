@@ -6,7 +6,7 @@ mod rules;
 mod sign_in;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt::Write as _,
     path::PathBuf,
     sync::{Mutex, PoisonError},
@@ -31,7 +31,7 @@ use self::{
     sign_in::Purpose,
 };
 use crate::{
-    engine::{Blocked, Hub, Issue, Pull, PullState, Trouble},
+    engine::{Blocked, Hub, Issue, Offer, Pull, PullState, Trouble},
     git::{self, Remote, Repo},
     workshop::{Source, tail},
 };
@@ -68,6 +68,23 @@ query($owner: String!, $name: String!, $label: String!, $after: String) {
       nodes { ...issue }
       pageInfo { hasNextPage endCursor }
     }
+  }
+}";
+
+const OFFERS: &str = "
+query($owner: String!, $name: String!, $label: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    offers: pullRequests(labels: [$label], states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes {
+      number title body headRefName headRefOid baseRefName
+      labels(first: 100) { nodes { name } }
+      timelineItems(last: 100, itemTypes: [LABELED_EVENT]) { nodes {
+        __typename
+        ... on LabeledEvent { id createdAt label { name } actor { login __typename } }
+      } }
+      commits(last: 100) { nodes { commit { message } } }
+      closingIssuesReferences(first: 5) { nodes { title body } }
+    } }
   }
 }";
 
@@ -124,6 +141,10 @@ pub struct Labels {
     pub ready: String,
     /// For a pull request that only a person may merge.
     pub held: Option<String>,
+    /// On somebody else's pull request, for a review.
+    pub review: Option<String>,
+    /// What tells whose models wrote such a pull request, and their family.
+    pub written_by: BTreeMap<String, String>,
 }
 
 pub struct Github {
@@ -285,11 +306,91 @@ impl Github {
             open: node.state == "OPEN",
             blocked: node.dependencies.blocked_by > 0,
             problem,
+            offered: false,
         }
     }
 }
 
+impl Github {
+    fn offers_in(&self, repo: &str) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+        let Some(label) = &self.labels.review else {
+            return Ok(vec![]);
+        };
+        let (owner, name) = repo.split_once('/').unwrap_or_default();
+        let at = self.ask(repo, OFFERS, &json!({ "owner": owner, "name": name, "label": label }))?;
+        let default = at.default_branch_ref.map(|branch| branch.name);
+        let mut offers = vec![];
+        for node in at.offers.map(|offers| offers.nodes).unwrap_or_default() {
+            // Our copy of the code only knows how a change differs from the default branch.
+            if Some(&node.base_ref_name) != default.as_ref() {
+                warn!(
+                    repo,
+                    pull = node.number,
+                    "is not for the default branch, so it gets no review"
+                );
+                continue;
+            }
+            let Some(event) = labelled(label, &node.labels, &node.timeline_items) else {
+                continue;
+            };
+            let Ok(id) = format!("{repo}#{}", node.number).parse() else {
+                continue;
+            };
+            let stranger = !self.may_change(repo, event.actor.as_ref())?;
+            let mut words = format!("{}\n{}", node.head_ref_name, node.body);
+            for commit in &node.commits.nodes {
+                let _ = write!(words, "\n{}", commit.commit.message);
+            }
+            let words = words.to_lowercase();
+            let wrote = self
+                .labels
+                .written_by
+                .iter()
+                .filter(|(text, _)| words.contains(&text.to_lowercase()));
+            let mut families: Vec<String> = wrote.map(|(_, family)| family.clone()).collect();
+            families.sort();
+            families.dedup();
+            let mut body = node.body;
+            for issue in node.closes.nodes {
+                let _ = write!(body, "\n\n## The issue it closes: {}\n\n{}", issue.title, issue.body);
+            }
+            let issue = Issue {
+                label: Some(format!("{} {}", event.created_at, event.id)),
+                title: node.title,
+                body,
+                labels: node.labels.nodes.into_iter().map(|label| label.name).collect(),
+                open: true,
+                blocked: false,
+                problem: stranger.then_some(shipru_core::Issue::LabelledByStranger),
+                offered: true,
+            };
+            offers.push((
+                id,
+                Offer {
+                    issue,
+                    head: node.head_ref_oid,
+                    families,
+                },
+            ));
+        }
+        Ok(offers)
+    }
+}
+
 impl Hub for &Github {
+    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+        let mut offers = vec![];
+        for repo in &self.repos {
+            offers.extend(self.offers_in(repo)?);
+        }
+        Ok(offers)
+    }
+
+    fn offer(&self, id: &ItemId) -> Result<Option<Offer>, Trouble> {
+        let mut offers = self.offers_in(id.repo())?.into_iter();
+        Ok(offers.find(|(other, _)| other == id).map(|(_, offer)| offer))
+    }
+
     fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
         let mut ready = vec![];
         let elsewhere = self.tracker.iter().filter(|tracker| !self.repos.contains(tracker));
@@ -587,6 +688,7 @@ struct Repository {
     default_branch_ref: Option<Name>,
     issue: Option<IssueNode>,
     issues: Option<Page>,
+    offers: Option<Nodes<OfferNode>>,
     #[serde(rename = "ref")]
     branch: Option<Branch>,
     pull_requests: Option<Nodes<PullNode>>,
@@ -649,6 +751,38 @@ struct PullNode {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct OfferNode {
+    number: u64,
+    title: String,
+    body: String,
+    head_ref_name: String,
+    head_ref_oid: String,
+    base_ref_name: String,
+    labels: Nodes<Name>,
+    timeline_items: Nodes<Happened>,
+    commits: Nodes<Written>,
+    #[serde(rename = "closingIssuesReferences")]
+    closes: Nodes<Closes>,
+}
+
+#[derive(Deserialize)]
+struct Written {
+    commit: Message,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct Closes {
+    title: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct IssueNode {
     number: u64,
     title: String,
@@ -701,13 +835,17 @@ impl Happened {
 }
 
 impl IssueNode {
-    /// The latest act of putting a label on, if it is still on.
     fn label(&self, name: &str) -> Option<&Happened> {
-        let on = |label: &Name| label.name.eq_ignore_ascii_case(name);
-        self.labels.nodes.iter().find(|label| on(label))?;
-        let mut events = self.timeline_items.nodes.iter().rev();
-        events.find(|event| event.is("LabeledEvent") && event.label.as_ref().is_some_and(on))
+        labelled(name, &self.labels, &self.timeline_items)
     }
+}
+
+/// The latest act of putting a label on, if it is still on.
+fn labelled<'a>(name: &str, labels: &Nodes<Name>, happened: &'a Nodes<Happened>) -> Option<&'a Happened> {
+    let on = |label: &Name| label.name.eq_ignore_ascii_case(name);
+    labels.nodes.iter().find(|label| on(label))?;
+    let mut events = happened.nodes.iter().rev();
+    events.find(|event| event.is("LabeledEvent") && event.label.as_ref().is_some_and(on))
 }
 
 #[cfg(test)]
@@ -730,11 +868,14 @@ mod tests {
             Labels {
                 ready: "ready".into(),
                 held: None,
+                review: Some("review".into()),
+                written_by: BTreeMap::new(),
             },
             vec![],
             "unused".into(),
         );
         github.ready().unwrap();
+        github.offers().unwrap();
 
         let missing: ItemId = format!("{repo}#999999").parse().unwrap();
         assert!(!github.issue(&missing).unwrap().open);

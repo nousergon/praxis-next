@@ -14,7 +14,7 @@ use std::{
 use shipru::{
     alert::Alerts,
     engine::{
-        Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Pull, PullState, ReviewBy, Session, Settings,
+        Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Offer, Pull, PullState, ReviewBy, Session, Settings,
         Trouble, Workshop,
     },
     ledger::{Ledger, Reader},
@@ -31,6 +31,7 @@ struct World(Mutex<State>);
 #[derive(Default)]
 struct State {
     issues: BTreeMap<ItemId, Issue>,
+    offer: Option<Offer>,
     branch: BTreeMap<ItemId, String>,
     pulls: BTreeMap<ItemId, Pull>,
     /// Items whose pull request was opened, in order.
@@ -130,6 +131,12 @@ impl Hub for &World {
     }
     fn issue(&self, id: &ItemId) -> Result<Issue, Trouble> {
         Ok(self.call(|s| s.issues[id].clone()))
+    }
+    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+        Ok(self.call(|s| s.offer.clone().into_iter().map(|offer| (id(), offer)).collect()))
+    }
+    fn offer(&self, _: &ItemId) -> Result<Option<Offer>, Trouble> {
+        Ok(self.call(|s| s.offer.clone()))
     }
     fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble> {
         Ok(self.call(|s| s.branch.get(id).cloned()))
@@ -341,6 +348,7 @@ impl Setup {
             blocked: false,
             label: Some("1".into()),
             problem: None,
+            offered: false,
         };
         world.state().issues.insert(id(), issue);
         Self {
@@ -433,6 +441,68 @@ fn a_crash_does_something_twice_or_never() {
             }
         }
     }
+}
+
+#[test]
+fn a_pull_request_of_others_is_judged_by_its_own_kind_or_twice_or_changed() {
+    let offer = |head: &str, label: &str| Offer {
+        issue: Issue {
+            label: Some(label.into()),
+            offered: true,
+            ..Issue::default()
+        },
+        head: head.into(),
+        families: vec!["red".into(), "blue".into()],
+    };
+    for before in [true, false] {
+        for calls in 0.. {
+            let setup = Setup::new();
+            setup.world.state().issues.clear();
+            setup.world.state().offer = Some(offer("p1", "1"));
+            setup.engine().admit().unwrap();
+            // Its author pushed before anyone looked.
+            setup.world.state().offer = Some(offer("p2", "1"));
+            setup.world.state().fuse = Some((calls, before));
+            let crashed = catch_unwind(AssertUnwindSafe(|| setup.drive())).is_err();
+            setup.world.state().fuse = None;
+            setup.drive();
+            assert_eq!(setup.item().stage, Stage::Reviewed);
+            let state = setup.world.state();
+            assert_eq!(state.changes, ["comment"], "crash at call {calls}, before it: {before}");
+            assert!(state.comments[0].contains("PASS at head p2"), "{:?}", state.comments);
+            assert!(
+                state.asked.iter().all(|asked| asked == "three reviews p2"),
+                "{:?}",
+                state.asked
+            );
+            if !crashed {
+                break;
+            }
+        }
+    }
+
+    let setup = Setup::new();
+    setup.world.state().issues.clear();
+    setup.world.state().offer = Some(offer("p1", "1"));
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![Finding {
+            file: "a".into(),
+            line: 3,
+            problem: "wrong".into(),
+        }],
+    })];
+    setup.drive();
+    // The label is still on, and only putting it on again asks for more.
+    setup.world.state().offer = Some(offer("p2", "1"));
+    setup.drive();
+    assert_eq!(setup.world.state().comments.len(), 1);
+    assert!(setup.world.state().comments[0].contains("FAIL at head p1**\n\na:3: wrong"));
+    setup.world.state().offer = Some(offer("p2", "2"));
+    setup.drive();
+    assert!(setup.world.state().comments[1].contains("PASS at head p2"));
+    let reader = Reader::open(&setup.dir.path().join("shipru.db")).unwrap();
+    let total = shipru::metrics::Metrics::of(&reader.entries().unwrap(), 0, 0).total;
+    assert_eq!((total.reviewed, total.taken, total.faults.draft), (2, 0, 0));
 }
 
 #[test]

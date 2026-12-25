@@ -10,6 +10,14 @@ pub enum Event {
     Admitted { label: String, labels: Vec<String> },
     /// The label was put on again, whatever happened before.
     Relabelled { label: String, labels: Vec<String> },
+    /// Somebody asks for a review of a pull request that Shipru didn't open. It comes again if its commit changes first.
+    Offered {
+        label: String,
+        labels: Vec<String>,
+        head: String,
+        /// Whose models wrote it, as far as its own words tell. Empty if a person did.
+        families: Vec<String>,
+    },
     /// A writer took the item, or took over from one that could not finish.
     Started { writer: String },
     /// The writer's change was committed. With no files in it, the writer says that this commit needs no change.
@@ -32,6 +40,8 @@ pub enum Event {
     Merged { head: String, commit: String, by: MergedBy },
     /// The code at this commit already did what the issue asks, and that was reviewed. Nothing was merged.
     AlreadyDone { head: String },
+    /// The pull request that somebody offered has its answer.
+    Answered { head: String },
     /// Two weeks after it landed: how many of the lines it added were still there, unchanged.
     Aged { kept: u32, added: u32 },
     /// A step failed.

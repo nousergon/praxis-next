@@ -64,6 +64,12 @@ pub struct Config {
     ready_label: String,
     /// Goes on a pull request that only a person may merge, so that it shows up in a list.
     held_label: Option<String>,
+    /// On a pull request of anybody else, it asks for one review of it, as a comment.
+    review_label: Option<String>,
+    /// Whose models wrote such a pull request: a text in its branch's name, its own text or a commit message, and the
+    /// family. Without a match, a person wrote it.
+    #[serde(default)]
+    written_by: BTreeMap<String, String>,
     /// Labels that put an issue ahead of others, the most urgent first.
     #[serde(default)]
     priority_labels: Vec<String>,
@@ -258,6 +264,9 @@ impl Config {
                 "roles.review names no agent. Name one, or set review_by = \"off\"",
             ));
         }
+        if config.review_label.is_some() && config.roles.review.is_empty() {
+            return Err(wrong("review_label needs an agent in roles.review"));
+        }
         for repo in &config.repo {
             if repo.name.split('/').filter(|part| !part.is_empty()).count() != 2 {
                 return Err(wrong(format!("the repository {:?} is not owner/name", repo.name)));
@@ -306,6 +315,8 @@ impl Config {
             Labels {
                 ready: self.ready_label.clone(),
                 held: self.held_label.clone(),
+                review: self.review_label.clone(),
+                written_by: self.written_by.clone(),
             },
             settings.trusted.clone(),
             self.folder.clone(),

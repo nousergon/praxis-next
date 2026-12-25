@@ -77,6 +77,17 @@ impl Repo {
         self.git(["rev-parse", "refs/shipru/default"])
     }
 
+    /// Gets the newest commit of a pull request, which may come from a fork.
+    pub fn fetch_pull(&self, remote: &Remote, number: u64) -> Result<(), Trouble> {
+        let from = format!("+refs/pull/{number}/head:refs/shipru/offered/{number}");
+        let mut command = self.command(["fetch", "--quiet", "--no-tags", &remote.url, &from]);
+        sign_in(&mut command, remote);
+        output(command).map(drop).map_err(|error| Trouble {
+            what: Ours::Unreachable,
+            ..error
+        })
+    }
+
     /// Pushes exactly this commit. `false` if someone else pushed first, which is never overwritten.
     pub fn push(&self, remote: &Remote, key: &str, commit: &str) -> Result<bool, Trouble> {
         let target = format!("{commit}:refs/heads/{}", branch(key));

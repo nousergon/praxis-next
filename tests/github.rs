@@ -58,6 +58,10 @@ impl Setup {
             Labels {
                 ready: "ready".into(),
                 held: Some("for a person".into()),
+                review: Some("review".into()),
+                written_by: [("Co-Authored-By: Claude", "anthropic"), ("codex/", "openai")]
+                    .map(|(text, family)| (text.to_owned(), family.to_owned()))
+                    .into(),
             },
             vec!["sorter[bot]".into()],
             folder.path().into(),
@@ -516,6 +520,42 @@ fn an_issue_that_changes_the_wrong_repository() {
     assert_eq!(from("Fix it"), ["o/r#7"]);
     assert_eq!(from("Repo: O/Other\n\nFix it"), ["o/r#7:o/other"]);
     assert!(from("Repo: o/unknown").is_empty());
+}
+
+#[test]
+fn a_review_by_the_family_that_wrote_it_or_for_a_stranger() {
+    let from = |branch: &'static str, message: &'static str, base: &'static str, who: &'static str| {
+        let setup = Setup::new(
+            SignIn::Token("t".into()),
+            Box::new(move |what, _| {
+                if what.contains("/permission") {
+                    let may = if what.contains("/owner/") { "write" } else { "read" };
+                    return (200, json!({ "permission": may }));
+                }
+                let pull = json!({
+                    "number": 9, "title": "Mend it", "body": "As asked", "headRefName": branch, "headRefOid": "c1",
+                    "baseRefName": base, "labels": { "nodes": [{ "name": "review" }] },
+                    "timelineItems": { "nodes": [{
+                        "__typename": "LabeledEvent", "id": "L1", "createdAt": "2026-01-01T00:00:00Z",
+                        "label": { "name": "review" }, "actor": user(who),
+                    }] },
+                    "commits": { "nodes": [{ "commit": { "message": message } }] },
+                    "closingIssuesReferences": { "nodes": [{ "title": "It is broken", "body": "Badly" }] },
+                });
+                let repository = json!({ "defaultBranchRef": { "name": "main" }, "offers": { "nodes": [pull] } });
+                (200, json!({ "data": { "repository": repository } }))
+            }),
+        );
+        (&setup.github).offer(&"o/r#9".parse().unwrap()).unwrap()
+    };
+    let both = from("codex/9", "Mend\n\nco-authored-by: claude <a@b>", "main", "owner").unwrap();
+    assert_eq!(both.families, ["anthropic", "openai"]);
+    assert!(both.issue.body.contains("Badly"), "{}", both.issue.body);
+    assert_eq!(both.issue.problem, None);
+    let stranger = from("fix", "Mend", "main", "passer-by").unwrap();
+    assert!(stranger.families.is_empty());
+    assert_eq!(stranger.issue.problem, Some(Issue::LabelledByStranger));
+    assert!(from("fix", "Mend", "old-release", "owner").is_none());
 }
 
 /// What a browser gets for a path on the page that makes the app.

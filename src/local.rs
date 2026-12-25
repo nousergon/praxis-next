@@ -9,7 +9,7 @@ use std::{
 use shipru_core::ItemId;
 
 use crate::{
-    engine::{Blocked, Hub, Issue, Pull, PullState, Trouble},
+    engine::{Blocked, Hub, Issue, Offer, Pull, PullState, Trouble},
     git::{Remote, Repo},
     workshop::Source,
 };
@@ -62,6 +62,12 @@ impl Hub for &Local {
     }
     fn issue(&self, _: &ItemId) -> Result<Issue, Trouble> {
         Ok(self.issue.clone())
+    }
+    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+        Ok(vec![])
+    }
+    fn offer(&self, _: &ItemId) -> Result<Option<Offer>, Trouble> {
+        Ok(None)
     }
     fn pushed(&self, _: &ItemId) -> Result<Option<String>, Trouble> {
         Ok(self.head())

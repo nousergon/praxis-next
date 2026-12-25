@@ -115,7 +115,7 @@ impl Reader {
                  EXISTS (SELECT 1 FROM entry WHERE item = e.item AND kind = 'started' AND seq > taken.seq)
              FROM entry AS e
              JOIN entry AS taken ON taken.item = e.item AND taken.seq = (
-                 SELECT max(seq) FROM entry WHERE item = e.item AND kind IN ('admitted', 'relabelled')
+                 SELECT max(seq) FROM entry WHERE item = e.item AND kind IN ('admitted', 'relabelled', 'offered')
              )
              WHERE e.seq = (SELECT max(seq) FROM entry WHERE item = e.item)
              ORDER BY (SELECT min(id) FROM entry WHERE item = e.item)",

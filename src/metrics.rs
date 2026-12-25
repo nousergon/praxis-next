@@ -28,6 +28,8 @@ pub struct Round {
     /// Milliseconds since 1970, UTC.
     pub taken: u64,
     pub ended: Option<u64>,
+    /// It is somebody else's pull request, and only its review was asked for.
+    pub offered: bool,
     pub stage: &'static str,
     pub why: Option<StopReason>,
     /// What keeps it from going on, and how often in a row it did. It is our fault, not the item's.
@@ -89,6 +91,8 @@ pub struct Total {
     pub unaided: u32,
     /// The code already did what the issue asks, and a reviewer agreed.
     pub already_done: u32,
+    /// Other people's pull requests that got a review. They are in no other number here but the faults of ours and `used`.
+    pub reviewed: u32,
     pub stopped: u32,
     pub withdrawn: u32,
     pub unfinished: u32,
@@ -164,6 +168,13 @@ impl Metrics {
             if let Event::Admitted { labels, .. } | Event::Relabelled { labels, .. } = &entry.event {
                 rounds.push(Round::new(entry, labels));
             }
+            if let Event::Offered { labels, .. } = &entry.event {
+                let id = entry.id.to_string();
+                // A newer commit before its review is still the same request.
+                if rounds.last().is_none_or(|last| last.item != id || last.ended.is_some()) {
+                    rounds.push(Round::new(entry, labels));
+                }
+            }
             if let Some(round) = rounds.last_mut() {
                 let next = entries.get(n + 1).filter(|next| next.id == entry.id);
                 round.note(entry, next.map_or(now, |next| next.at));
@@ -186,6 +197,7 @@ impl Round {
             labels: labels.to_vec(),
             taken: entry.at,
             ended: None,
+            offered: entry.after.offered.is_some(),
             stage: entry.after.stage.name(),
             why: None,
             trouble: None,
@@ -289,6 +301,9 @@ impl fmt::Display for Metrics {
         if let Some(seconds) = self.total.median_seconds_to_land {
             writeln!(out, "Half landed within {} minutes", seconds.div_ceil(60))?;
         }
+        if self.total.reviewed > 0 {
+            writeln!(out, "Reviewed {} pull requests of others", self.total.reviewed)?;
+        }
         if self.total.aged > 0 {
             let Total { aged, standing, .. } = self.total;
             writeln!(out, "Two weeks after landing, {standing} of {aged} still stand")?;
@@ -344,6 +359,12 @@ fn total(rounds: &[Round]) -> Total {
     let mut total = Total::default();
     let mut waits = vec![];
     for round in rounds {
+        round.sessions.iter().for_each(|work| total.used.add(work));
+        total.faults.ours += round.faults.ours;
+        if round.offered {
+            total.reviewed += u32::from(round.stage == Stage::Reviewed.name());
+            continue;
+        }
         total.taken += 1;
         total.unaided += u32::from(round.unaided);
         let landed = round.stage == Stage::Landed.name();
@@ -363,10 +384,8 @@ fn total(rounds: &[Round]) -> Total {
                 .filter(|_| landed)
                 .map(|ended| ended.saturating_sub(round.taken) / 1000),
         );
-        total.faults.ours += round.faults.ours;
         total.faults.draft += round.faults.draft;
         total.faults.issue += round.faults.issue;
-        round.sessions.iter().for_each(|work| total.used.add(work));
     }
     waits.sort_unstable();
     total.median_seconds_to_land = waits.get(waits.len() / 2).copied();
