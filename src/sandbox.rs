@@ -17,7 +17,7 @@ use std::{
 use procage::{
     AsyncChild, Cage, CageOptions,
     policy::{
-        Access, Allowlist, Construct, FsRule, FsTarget, HardDenyClass, Lifetime, Network, Ports, Signals,
+        Access, Allowlist, Construct, FsRule, FsTarget, HardDenyClass, Lifetime, LowerOptions, Network, Ports, Signals,
         explain::{Decision, Op},
         presets,
     },
@@ -207,8 +207,10 @@ impl Sandbox<'_> {
                     // there when the run starts.
                     policy.accept.insert(Construct::IpcUnixSockets);
                 } else {
-                    // `alone` hides those in `/run`, where services have them, and those without a file.
+                    // `alone` hides those in `/run`, where services have them, and those without a file. The sandbox hides
+                    // those of services and container engines elsewhere that are there when the run starts.
                     policy.net = Network::All;
+                    options = options.with_lower(LowerOptions::default().accept_spawn_snapshot());
                 }
                 // Only its own are there. Any less, and it would get a second list of processes, which `/proc` doesn't match.
                 policy.process.signals = Signals::SameUser;
