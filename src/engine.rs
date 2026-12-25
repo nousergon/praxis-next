@@ -36,6 +36,8 @@ const REST: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long GitHub may take to merge what it was asked to, with all its checks.
+const UNMERGED: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// How long after a change landed it is looked at again.
 const AGED: Duration = Duration::from_secs(14 * 24 * 60 * 60);
@@ -75,6 +77,18 @@ pub struct Issue {
     pub blocked: bool,
     /// Why it can't be worked on as it is.
     pub problem: Option<shipru_core::Issue>,
+    /// It is a pull request that somebody else offers for review.
+    pub offered: bool,
+}
+
+/// Somebody else's pull request that waits for a review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    /// What it says it does, and the issues it closes.
+    pub issue: Issue,
+    pub head: String,
+    /// Whose models wrote it, as far as its own words tell.
+    pub families: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +114,11 @@ pub trait Hub: Sync {
     /// Every open issue with the ready label.
     fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble>;
     fn issue(&self, id: &ItemId) -> Result<Issue, Trouble>;
+
+    /// Every open pull request with the review label. Shipru answers these, and changes and merges nothing in them.
+    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble>;
+    /// One of those, if it still is.
+    fn offer(&self, id: &ItemId) -> Result<Option<Offer>, Trouble>;
 
     fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble>;
     /// `false` if someone else's commits are there. They are never overwritten.
@@ -355,8 +374,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     /// Takes in every issue that was labelled since the last look, and shows that it could look.
     pub fn admit(&self) -> Result<(), ledger::Error> {
-        let ready = match self.hub.ready() {
-            Ok(ready) => ready,
+        let (ready, offers) = match self.hub.ready().and_then(|ready| Ok((ready, self.hub.offers()?))) {
+            Ok(both) => both,
             Err(trouble) => {
                 warn!(fault = ?trouble.what, "can't list issues");
                 self.alerts.fault(trouble.what, "GitHub");
@@ -375,6 +394,16 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 Some(_) => continue,
             };
             self.record(&id, &event)?;
+        }
+        for (id, offer) in offers {
+            let label = offer.issue.label.as_deref();
+            let new = match self.item(&id)? {
+                None => label.is_some(),
+                Some(item) => !item.stage.unfinished() && label.is_some_and(|label| label != item.label),
+            };
+            if new {
+                self.record(&id, &offered(offer))?;
+            }
         }
         // Only now, because a Shipru that can't see its issues is as good as dead.
         self.ledger().alive()
@@ -398,16 +427,30 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         Ok(())
     }
 
-    /// Tells a person if too little was finished in the last day although there was work all along. An empty queue is
-    /// fine, and so is a change that waits for a person to merge it.
+    /// Tells a person if GitHub leaves a change unmerged, or if too little was finished in the last day although there
+    /// was work all along. An empty queue is fine, and so is a change that waits for a person to merge it.
     pub fn keeps_up(&self, now: SystemTime) -> Result<(), ledger::Error> {
+        let before = |time| {
+            let then = now.duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(time);
+            u64::try_from(then.as_millis()).unwrap_or(u64::MAX)
+        };
+        let mut waiting = self.ledger().unfinished()?;
+        let mut unmerged = vec![];
+        for item in &waiting {
+            if item.stage == Stage::Landing
+                && self.lands(&item.id)
+                && item.last <= before(UNMERGED)
+                && self.item(&item.id)?.is_some_and(|item| item.asked)
+            {
+                unmerged.push(item.id.to_string());
+            }
+        }
+        self.alerts.unmerged(&unmerged);
         let Some(wanted) = self.settings.finished_a_day else {
             return Ok(());
         };
-        let day_ago = now.duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(DAY);
-        let day_ago = u64::try_from(day_ago.as_millis()).unwrap_or(u64::MAX);
+        let day_ago = before(DAY);
         let finished = self.ledger().finished(day_ago)?;
-        let mut waiting = self.ledger().unfinished()?;
         waiting.retain(|item| item.since <= day_ago && (item.stage != Stage::Landing || self.lands(&item.id)));
         if finished < wanted && !waiting.is_empty() && !self.settings.pause_file.exists() {
             let waiting: Vec<_> = waiting.iter().map(|item| item.id.to_string()).collect();
@@ -475,7 +518,42 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         Ok(self.item(id)?.is_some_and(|item| item.stage == Stage::Landing))
     }
 
+    /// Reviews somebody else's pull request, and says what came out of it.
+    fn answer(&self, id: &ItemId, item: &Item) -> Result<Next, Interrupted> {
+        let Some(offer) = self.hub.offer(id)? else {
+            let why = Cancelled::Unlabelled;
+            self.record(id, &Event::Withdrawn { why })?;
+            return Ok(Next::Finished);
+        };
+        if let Some(why) = offer.issue.problem {
+            return self.stop(id, item, StopReason::Issue(why));
+        }
+        let head = item.head.as_deref().unwrap_or_default();
+        // Its author may push, or say who wrote it, while the review runs. Then that review is worth nothing.
+        if offer.head != head || Some(&offer.families) != item.offered.as_ref() {
+            self.record(id, &offered(offer))?;
+            return Ok(Next::Again);
+        }
+        if item.stage == Stage::Reviewing {
+            return self.review(id, item, &offer.issue, head);
+        }
+        let mark = format!("review-{}-{head}", item.label);
+        let text = match &item.findings {
+            Some(findings) => format!("**FAIL at head {head}**\n\n{findings}"),
+            None => format!("**PASS at head {head}**\n\n{}", self.reviewed(item)),
+        };
+        let told = || self.hub.has_comment(id, &mark);
+        self.once(id, Action::Comment, told, || {
+            self.hub.comment(id, &mark, &text).map(|()| true)
+        })?;
+        self.record(id, &Event::Answered { head: head.to_owned() })?;
+        Ok(Next::Finished)
+    }
+
     fn advance(&self, id: &ItemId, item: &Item) -> Result<Next, Interrupted> {
+        if item.offered.is_some() {
+            return self.answer(id, item);
+        }
         let issue = self.hub.issue(id)?;
         let pull = self.hub.pull(id)?;
         if let Some(Pull {
@@ -622,7 +700,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 }
                 Ok(Next::Later)
             }
-            Stage::Landed | Stage::AlreadyDone | Stage::Stopped | Stage::Withdrawn => Ok(Next::Finished),
+            Stage::Landed | Stage::AlreadyDone | Stage::Reviewed | Stage::Stopped | Stage::Withdrawn => {
+                Ok(Next::Finished)
+            }
         }
     }
 
@@ -633,7 +713,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         // A draft that nobody may review can't land, so it isn't written.
         let usable = |writer: &&Agent| {
             !writer.not_for.iter().any(|label| issue.labels.contains(label))
-                && (self.skips_review(issue).is_some() || self.reviewers(writer).next().is_some())
+                && (self.skips_review(issue).is_some()
+                    || self.reviewers(std::slice::from_ref(&writer.family)).next().is_some())
         };
         let mut writers: Vec<_> = self.settings.writers.iter().filter(usable).collect();
         if writers.is_empty() {
@@ -693,16 +774,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             )?;
             return Ok(Next::Again);
         }
-        let writer = self
-            .settings
-            .writers
-            .iter()
-            .find(|agent| Some(&agent.name) == item.writer.as_ref());
-        let Some(writer) = writer else {
+        let mut writers = self.settings.writers.iter();
+        let writer = writers.find(|agent| Some(&agent.name) == item.writer.as_ref());
+        let families = item
+            .offered
+            .clone()
+            .or_else(|| writer.map(|writer| vec![writer.family.clone()]));
+        let Some(families) = families else {
             return self.stop(id, item, StopReason::NoAgent);
         };
         let mut left = self
-            .reviewers(writer)
+            .reviewers(&families)
             .filter(|agent| !item.no_verdict.contains(&agent.name))
             .peekable();
         if left.peek().is_none() {
@@ -766,19 +848,22 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         if self.settings.review_by == ReviewBy::Off {
             return Some(Unreviewed::Off);
         }
-        let excused = issue
-            .labels
-            .iter()
-            .any(|label| self.settings.unreviewed_labels.contains(label));
+        // A review that somebody asked for is not excused.
+        let excused = !issue.offered
+            && issue
+                .labels
+                .iter()
+                .any(|label| self.settings.unreviewed_labels.contains(label));
         excused.then_some(Unreviewed::Label)
     }
 
-    fn reviewers<'a>(&'a self, writer: &'a Agent) -> impl Iterator<Item = &'a Agent> {
+    /// Who may review what models of these families wrote.
+    fn reviewers<'a>(&'a self, families: &'a [String]) -> impl Iterator<Item = &'a Agent> {
         let any = self.settings.review_by == ReviewBy::Any;
         self.settings
             .reviewers
             .iter()
-            .filter(move |agent| any || agent.family != writer.family)
+            .filter(move |agent| any || !families.contains(&agent.family))
     }
 
     /// The verdict in words. It says so if the review was not independent.
@@ -789,6 +874,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             agents.find(|agent| agent.name == name).map(|agent| &agent.family)
         };
         match &item.review {
+            Some(Review::By(reviewer)) if let Some(families) = &item.offered => {
+                let by = family(reviewer).map_or_else(|| "an unknown family", String::as_str);
+                let of = match families.as_slice() {
+                    [] => "It names no model that wrote it.".into(),
+                    families if family(reviewer).is_some_and(|own| families.contains(own)) => {
+                        "Models of the same family wrote it.".into()
+                    }
+                    families => format!("Models of {} wrote it.", families.join(" and ")),
+                };
+                format!("Reviewed and passed by {reviewer}, a model of {by}. {of}")
+            }
             Some(Review::By(reviewer)) => {
                 let kin = match (family(writer), family(reviewer)) {
                     (Some(one), Some(other)) if one != other => "another family of models",
@@ -938,6 +1034,15 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     fn ledger(&self) -> MutexGuard<'_, Ledger> {
         lock(&self.ledger)
+    }
+}
+
+fn offered(offer: Offer) -> Event {
+    Event::Offered {
+        label: offer.issue.label.unwrap_or_default(),
+        labels: offer.issue.labels,
+        head: offer.head,
+        families: offer.families,
     }
 }
 

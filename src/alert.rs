@@ -121,6 +121,24 @@ impl Alerts {
         );
     }
 
+    /// GitHub was asked to merge these and does not.
+    pub fn unmerged(&self, items: &[String]) {
+        if items.is_empty() || self.told("unmerged", QUIET) {
+            return;
+        }
+        let first = items[..items.len().min(5)].join(", ");
+        self.send(
+            "unmerged",
+            "unmerged",
+            &first,
+            &format!(
+                "GitHub was asked to merge {} reviewed changes more than 6 hours ago and has not, such as {first}. See on \
+                 the pull request what it waits for.",
+                items.len()
+            ),
+        );
+    }
+
     /// Whether this was told within `quiet`. If not, it is now.
     fn told(&self, kind: &str, quiet: Duration) -> bool {
         let now = Instant::now();

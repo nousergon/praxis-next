@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::{Value, json};
 use shipru::{
-    engine::{Blocked, Hub, PullState},
+    engine::{Blocked, Hub, PullState, Trouble},
     github::{App, Github, Labels, Registration, SignIn, VERDICT},
 };
 use shipru_core::{Draft, Issue, ItemId, Ours};
@@ -58,6 +58,10 @@ impl Setup {
             Labels {
                 ready: "ready".into(),
                 held: Some("for a person".into()),
+                review: Some("review".into()),
+                written_by: [("Co-Authored-By: Claude", "anthropic"), ("codex/", "openai")]
+                    .map(|(text, family)| (text.to_owned(), family.to_owned()))
+                    .into(),
             },
             vec!["sorter[bot]".into()],
             folder.path().into(),
@@ -270,6 +274,21 @@ fn a_change_that_goes_around_the_merge_queue() {
 
 /// What Shipru makes of a pull request: its last event, and whether its failed check is a required one.
 fn blocked(mergeable: &str, state: &str, required: bool, last: &Value) -> Option<Blocked> {
+    blocked_on(mergeable, state, required, last, ["SUCCESS"; 2]).unwrap()
+}
+
+/// `base` is how the same check went without the change: on the code it was tried with, and on the newest.
+fn blocked_on(
+    mergeable: &str,
+    state: &str,
+    required: bool,
+    last: &Value,
+    base: [&str; 2],
+) -> Result<Option<Blocked>, Trouble> {
+    let [then, now] = base.map(|conclusion| {
+        let check = json!({ "name": "lint", "conclusion": conclusion });
+        json!({ "statusCheckRollup": { "contexts": { "nodes": [check] } } })
+    });
     let check = json!({ "name": "lint", "conclusion": "FAILURE", "databaseId": 3, "required": required });
     let checks = json!({ "contexts": { "nodes": [check] } });
     let commits = json!({ "nodes": [{ "commit": { "oid": "c9", "statusCheckRollup": checks } }] });
@@ -285,12 +304,13 @@ fn blocked(mergeable: &str, state: &str, required: bool, last: &Value) -> Option
             ),
             "POST /graphql" => {
                 let pulls = json!({ "nodes": [pull(9, "OPEN", None, false)] });
-                (200, json!({ "data": { "repository": { "pullRequests": pulls } } }))
+                let about = json!({ "pullRequests": pulls, "then": then, "now": { "target": now } });
+                (200, json!({ "data": { "repository": about } }))
             }
             _ => (200, json!("unused import")),
         }),
     );
-    (&setup.github).blocked(&id(), "c9").unwrap()
+    (&setup.github).blocked(&id(), "c9")
 }
 
 #[test]
@@ -307,6 +327,16 @@ fn a_change_that_can_not_merge_looks_like_one_that_waits() {
     assert!(detail.contains("lint") && detail.contains("unused import"), "{detail}");
     assert_eq!(blocked("MERGEABLE", "BEHIND", false), Some(Blocked::Behind));
     assert_eq!(blocked("MERGEABLE", "BLOCKED", false), None);
+}
+
+#[test]
+fn a_change_pays_for_a_check_that_fails_without_it() {
+    let after = |base| blocked_on("MERGEABLE", "BLOCKED", true, &Value::Null, base);
+    for base in [["FAILURE"; 2], ["SUCCESS", "FAILURE"]] {
+        assert_eq!(after(base).unwrap_err().what, Ours::BrokenBase);
+    }
+    // It was mended meanwhile, so the change only needs the newest code.
+    assert_eq!(after(["FAILURE", "SUCCESS"]).unwrap(), Some(Blocked::Behind));
 }
 
 #[test]
@@ -516,6 +546,62 @@ fn an_issue_that_changes_the_wrong_repository() {
     assert_eq!(from("Fix it"), ["o/r#7"]);
     assert_eq!(from("Repo: O/Other\n\nFix it"), ["o/r#7:o/other"]);
     assert!(from("Repo: o/unknown").is_empty());
+}
+
+#[test]
+fn a_review_by_the_family_that_wrote_it_or_for_a_stranger() {
+    let edited = |by: &str| json!({ "nodes": [{ "editedAt": "2026-01-02T00:00:00Z", "editor": user(by) }] });
+    let from = |branch: &'static str, message: &'static str, base: &'static str, who: &'static str| {
+        let [labelled, wrote, closes] = {
+            let mut who = who.split(' ');
+            [
+                who.next().unwrap(),
+                who.next().unwrap_or("owner"),
+                who.next().unwrap_or("owner"),
+            ]
+        };
+        let (edits, closed) = (edited(wrote), edited(closes));
+        let setup = Setup::new(
+            SignIn::Token("t".into()),
+            Box::new(move |what, _| {
+                if what.contains("/permission") {
+                    let may = if what.contains("/owner/") { "write" } else { "read" };
+                    return (200, json!({ "permission": may }));
+                }
+                let pull = json!({
+                    "number": 9, "title": "Mend it", "body": "As asked", "headRefName": branch, "headRefOid": "c1",
+                    "baseRefName": base, "labels": { "nodes": [{ "name": "review" }] },
+                    "timelineItems": { "nodes": [{
+                        "__typename": "LabeledEvent", "id": "L1", "createdAt": "2026-01-01T00:00:00Z",
+                        "label": { "name": "review" }, "actor": user(labelled),
+                    }] },
+                    "userContentEdits": edits,
+                    "commits": { "nodes": [{ "commit": { "message": message } }] },
+                    "closingIssuesReferences": { "nodes": [{
+                        "title": "It is broken", "body": "Badly", "userContentEdits": closed,
+                        "timelineItems": { "nodes": [] },
+                    }] },
+                });
+                let repository = json!({ "defaultBranchRef": { "name": "main" }, "offers": { "nodes": [pull] } });
+                (200, json!({ "data": { "repository": repository } }))
+            }),
+        );
+        (&setup.github).offer(&"o/r#9".parse().unwrap()).unwrap()
+    };
+    let both = from("codex/9", "Mend\n\nco-authored-by: claude <a@b>", "main", "owner").unwrap();
+    assert_eq!(both.families, ["anthropic", "openai"]);
+    assert!(both.issue.body.contains("Badly"), "{}", both.issue.body);
+    assert_eq!(both.issue.problem, None);
+    let stranger = from("fix", "Mend", "main", "passer-by").unwrap();
+    assert!(stranger.families.is_empty());
+    assert_eq!(stranger.issue.problem, Some(Issue::LabelledByStranger));
+    let changed = from("fix", "Mend", "main", "owner passer-by").unwrap();
+    assert_eq!(changed.issue.problem, Some(Issue::ChangedAfterLabel));
+    let elsewhere = from("fix", "Mend", "main", "owner owner passer-by").unwrap();
+    assert_eq!(elsewhere.issue.problem, None);
+    assert!(!elsewhere.issue.body.contains("Badly"), "{}", elsewhere.issue.body);
+    assert!(from("fix", "Mend", "old-release", "owner").is_none());
+    assert!(from("shipru/7", "Mend", "main", "owner").is_none(), "it had its review");
 }
 
 /// What a browser gets for a path on the page that makes the app.

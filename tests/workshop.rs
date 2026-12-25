@@ -141,6 +141,7 @@ fn issue() -> Issue {
         blocked: false,
         label: None,
         problem: None,
+        offered: false,
     }
 }
 
@@ -332,6 +333,27 @@ fn a_draft_that_can_not_be_pushed_or_must_not_be() {
 }
 
 #[test]
+fn a_pull_request_from_a_fork_that_the_reviewer_never_sees() {
+    let setup = Setup::new(
+        r#"grep -q three kept.txt && grep -q "+three" "$HOME/prompt" && SAY='{\"verdict\":\"pass\"}'"#,
+        "",
+    );
+    let code = setup.dir.path().join("origin");
+    let tree = {
+        fs::write(code.join("kept.txt"), "one\ntwo\nthree\n").unwrap();
+        git(&code, &["stash", "create"])
+    };
+    git(&code, &["update-ref", "refs/pull/7/head", tree.trim()]);
+    git(&code, &["checkout", "-f", "-q"]);
+    let offered = Issue {
+        offered: true,
+        ..issue()
+    };
+    let session = setup.shop.review(&setup.id, &offered, tree.trim(), "fake", None);
+    assert_eq!(session.result.unwrap(), Verdict::Pass);
+}
+
+#[test]
 fn a_reviewer_that_changes_what_it_reviews() {
     let mut setup = Setup::new("echo three >> kept.txt", r#"{\"verdict\":\"pass\"}"#);
     let head = setup.written().head;
@@ -478,9 +500,8 @@ fn a_draft_that_changes_what_every_other_check_uses() {
     );
 
     setup.act("echo more > a.lock");
-    let (what, detail) = fault(setup.write());
-    assert_eq!(what, Fault::Draft(Draft::Forbidden));
-    assert!(detail.contains("a.lock"), "{detail}");
+    let held = setup.shop.held(&setup.id, &setup.written().head).unwrap();
+    assert_eq!(held, ["a.lock"], "it merges by itself");
     // This draft built on the last one, but the install command never saw that.
     let seen = fs::read_to_string(setup.dir.path().join("shipru/installed/o/r/seen")).unwrap();
     assert_eq!(seen, git(&repo, &["rev-parse", "refs/shipru/default"]));

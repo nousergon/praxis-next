@@ -14,7 +14,7 @@ use std::{
 use shipru::{
     alert::Alerts,
     engine::{
-        Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Pull, PullState, ReviewBy, Session, Settings,
+        Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Offer, Pull, PullState, ReviewBy, Session, Settings,
         Trouble, Workshop,
     },
     ledger::{Ledger, Reader},
@@ -31,6 +31,9 @@ struct World(Mutex<State>);
 #[derive(Default)]
 struct State {
     issues: BTreeMap<ItemId, Issue>,
+    offer: Option<Offer>,
+    /// What it is by the end of the next review.
+    pushed: Option<Offer>,
     branch: BTreeMap<ItemId, String>,
     pulls: BTreeMap<ItemId, Pull>,
     /// Items whose pull request was opened, in order.
@@ -130,6 +133,12 @@ impl Hub for &World {
     }
     fn issue(&self, id: &ItemId) -> Result<Issue, Trouble> {
         Ok(self.call(|s| s.issues[id].clone()))
+    }
+    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+        Ok(self.call(|s| s.offer.clone().into_iter().map(|offer| (id(), offer)).collect()))
+    }
+    fn offer(&self, _: &ItemId) -> Result<Option<Offer>, Trouble> {
+        Ok(self.call(|s| s.offer.clone()))
     }
     fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble> {
         Ok(self.call(|s| s.branch.get(id).cloned()))
@@ -259,6 +268,7 @@ impl Workshop for &World {
     fn review(&self, _: &ItemId, _: &Issue, head: &str, reviewer: &str, _: Option<u64>) -> Session<Verdict> {
         self.call(|s| {
             s.asked.push(format!("{reviewer} reviews {head}"));
+            s.offer = s.pushed.take().or(s.offer.take());
             Session {
                 work: Some(work(reviewer, Role::Reviewer)),
                 result: s.reviews.pop().unwrap_or(Ok(Verdict::Pass)),
@@ -341,6 +351,7 @@ impl Setup {
             blocked: false,
             label: Some("1".into()),
             problem: None,
+            offered: false,
         };
         world.state().issues.insert(id(), issue);
         Self {
@@ -433,6 +444,79 @@ fn a_crash_does_something_twice_or_never() {
             }
         }
     }
+}
+
+#[test]
+fn a_pull_request_of_others_is_judged_by_its_own_kind_or_twice_or_changed() {
+    let offer = |head: &str, label: &str| Offer {
+        issue: Issue {
+            label: Some(label.into()),
+            // It excuses an issue's change, not a review that somebody asked for.
+            labels: vec!["small".into()],
+            offered: true,
+            ..Issue::default()
+        },
+        head: head.into(),
+        families: vec!["red".into(), "blue".into()],
+    };
+    for before in [true, false] {
+        for calls in 0.. {
+            let setup = Setup::new();
+            setup.world.state().issues.clear();
+            setup.world.state().offer = Some(offer("p1", "1"));
+            setup.engine().admit().unwrap();
+            // Its author pushed before anyone looked.
+            setup.world.state().offer = Some(offer("p2", "1"));
+            setup.world.state().fuse = Some((calls, before));
+            let crashed = catch_unwind(AssertUnwindSafe(|| setup.drive())).is_err();
+            setup.world.state().fuse = None;
+            setup.drive();
+            assert_eq!(setup.item().stage, Stage::Reviewed);
+            let state = setup.world.state();
+            assert_eq!(state.changes, ["comment"], "crash at call {calls}, before it: {before}");
+            assert!(state.comments[0].contains("PASS at head p2"), "{:?}", state.comments);
+            assert!(
+                state.asked.iter().all(|asked| asked == "three reviews p2"),
+                "{:?}",
+                state.asked
+            );
+            if !crashed {
+                break;
+            }
+        }
+    }
+
+    let setup = Setup::new();
+    setup.world.state().issues.clear();
+    setup.world.state().offer = Some(offer("p1", "1"));
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![Finding {
+            file: "a".into(),
+            line: 3,
+            problem: "wrong".into(),
+        }],
+    })];
+    setup.drive();
+    // The label is still on, and only putting it on again asks for more.
+    setup.world.state().offer = Some(offer("p2", "1"));
+    setup.drive();
+    assert_eq!(setup.world.state().comments.len(), 1);
+    assert!(setup.world.state().comments[0].contains("FAIL at head p1**\n\na:3: wrong"));
+    setup.world.state().offer = Some(offer("p2", "2"));
+    // Its author pushes while the review runs, and in the next one says that the reviewer's family wrote it.
+    setup.world.state().pushed = Some(offer("p3", "2"));
+    setup.drive();
+    assert_eq!(setup.world.state().comments.len(), 2);
+    assert!(setup.world.state().comments[1].contains("PASS at head p3"));
+    let mut own = offer("p4", "3");
+    setup.world.state().offer = Some(own.clone());
+    own.families.push("green".into());
+    setup.world.state().pushed = Some(own);
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped, "nobody else may review it");
+    let reader = Reader::open(&setup.dir.path().join("shipru.db")).unwrap();
+    let total = shipru::metrics::Metrics::of(&reader.entries().unwrap(), 0, 0).total;
+    assert_eq!((total.reviewed, total.taken, total.faults.draft), (2, 0, 0));
 }
 
 #[test]
@@ -934,6 +1018,32 @@ fn a_shipru_that_finishes_too_little_says_nothing_or_calls_an_empty_queue_a_faul
 }
 
 #[test]
+fn a_change_that_github_never_merges_is_told_to_nobody() {
+    let inbox = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut setup = Setup::new();
+    setup.alerts = Some(format!("http://{}", inbox.server_addr()));
+    let engine = setup.engine();
+    engine.admit().unwrap();
+    while engine.step(&id()).unwrap() == Next::Again {}
+    let told = |hours: u32| {
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut request = inbox.recv_timeout(Duration::from_millis(300)).unwrap()?;
+                let text = std::io::read_to_string(request.as_reader()).unwrap();
+                request.respond(tiny_http::Response::empty(200)).unwrap();
+                Some(text)
+            });
+            let now = SystemTime::now() + Duration::from_secs(60 * 60) * hours;
+            engine.keeps_up(now).unwrap();
+            reader.join().unwrap()
+        })
+    };
+    assert_eq!(told(5), None);
+    assert!(told(7).unwrap().contains(&id().to_string()));
+    assert_eq!(told(7), None, "it was told already");
+}
+
+#[test]
 fn a_pause_starts_new_work_or_leaves_begun_work_lying() {
     let mut setup = Setup::new();
     setup.settings.pause_file = setup.dir.path().join("paused");
@@ -1072,4 +1182,15 @@ fn an_issue_pays_for_a_conflict_that_someone_else_made() {
     setup.world.state().blocked = vec![conflict(), conflict(), conflict()];
     setup.drive();
     assert_eq!(setup.item().stage, Stage::Stopped, "it is written for ever");
+}
+
+#[test]
+fn a_change_that_needs_no_review_waits_for_one_or_says_that_it_had_one() {
+    let setup = Setup::new();
+    setup.world.state().issues.get_mut(&id()).unwrap().labels = vec!["ready".into(), "small".into()];
+    setup.drive();
+    let state = setup.world.state();
+    assert_eq!(state.asked.len(), 1, "{:?}", state.asked);
+    assert!(state.verdicts["c1"].contains("Not reviewed"), "{:?}", state.verdicts);
+    assert!(state.merging.contains("c1"));
 }

@@ -6,7 +6,7 @@ mod rules;
 mod sign_in;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt::Write as _,
     path::PathBuf,
     sync::{Mutex, PoisonError},
@@ -31,7 +31,7 @@ use self::{
     sign_in::Purpose,
 };
 use crate::{
-    engine::{Blocked, Hub, Issue, Pull, PullState, Trouble},
+    engine::{Blocked, Hub, Issue, Offer, Pull, PullState, Trouble},
     git::{self, Remote, Repo},
     workshop::{Source, tail},
 };
@@ -71,6 +71,32 @@ query($owner: String!, $name: String!, $label: String!, $after: String) {
   }
 }";
 
+const OFFERS: &str = "
+query($owner: String!, $name: String!, $label: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    offers: pullRequests(labels: [$label], states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes {
+      number title body headRefName headRefOid baseRefName
+      labels(first: 100) { nodes { name } }
+      userContentEdits(first: 50) { nodes { editedAt editor { login __typename } } }
+      timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes {
+        __typename
+        ... on LabeledEvent { id createdAt label { name } actor { login __typename } }
+        ... on RenamedTitleEvent { createdAt actor { login __typename } }
+      } }
+      commits(last: 100) { nodes { commit { message } } }
+      closingIssuesReferences(first: 5) { nodes {
+        title body
+        userContentEdits(first: 50) { nodes { editedAt editor { login __typename } } }
+        timelineItems(last: 50, itemTypes: [RENAMED_TITLE_EVENT]) { nodes {
+          __typename
+          ... on RenamedTitleEvent { createdAt actor { login __typename } }
+        } }
+      } }
+    } }
+  }
+}";
+
 const ITEM: &str = "
 query($owner: String!, $name: String!, $trackerOwner: String!, $tracker: String!, $number: Int!, $branch: String!, $ref: String!) {
   viewer { login }
@@ -90,7 +116,7 @@ const CHECKS: &str = "
 query($pull: ID!) {
   viewer { login }
   node(id: $pull) { ... on PullRequest {
-    mergeable mergeStateStatus
+    mergeable mergeStateStatus baseRefOid
     timelineItems(last: 1, itemTypes: [
       PULL_REQUEST_COMMIT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT,
       ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT
@@ -105,6 +131,19 @@ query($pull: ID!) {
     } } } } } }
   } }
 }";
+
+/// How the checks went without the change: on the code that it was tried with, and on the newest.
+const BASE: &str = "
+query($owner: String!, $name: String!, $base: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    then: object(oid: $base) { ...checks }
+    now: defaultBranchRef { target { ...checks } }
+  }
+}
+fragment checks on Commit { statusCheckRollup { contexts(first: 100) { nodes {
+  ... on CheckRun { name conclusion }
+  ... on StatusContext { name: context conclusion: state }
+} } } }";
 
 const MERGE: &str = "
 mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod) {
@@ -124,6 +163,10 @@ pub struct Labels {
     pub ready: String,
     /// For a pull request that only a person may merge.
     pub held: Option<String>,
+    /// On somebody else's pull request, for a review.
+    pub review: Option<String>,
+    /// What tells whose models wrote such a pull request, and their family.
+    pub written_by: BTreeMap<String, String>,
 }
 
 pub struct Github {
@@ -223,22 +266,29 @@ impl Github {
         let Some(label) = issue.label(&self.labels.ready) else {
             return Ok(None);
         };
+        let stranger = self.stranger(repo, label, &issue.user_content_edits, &issue.timeline_items)?;
+        Ok(stranger.or_else(|| shipru_core::Issue::missing_from(&issue.body)))
+    }
+
+    /// Whether somebody who may not change the repository labelled it, or changed its words since.
+    fn stranger(
+        &self,
+        repo: &str,
+        label: &Happened,
+        edits: &Nodes<Edit>,
+        happened: &Nodes<Happened>,
+    ) -> Result<Option<shipru_core::Issue>, Trouble> {
         if !self.may_change(repo, label.actor.as_ref())? {
             return Ok(Some(shipru_core::Issue::LabelledByStranger));
         }
-        let edits = issue.user_content_edits.nodes.iter();
-        let edits = edits.map(|edit| (&edit.edited_at, &edit.editor));
-        let renames = issue
-            .timeline_items
-            .nodes
-            .iter()
-            .filter(|event| event.is("RenamedTitleEvent"));
+        let edits = edits.nodes.iter().map(|edit| (&edit.edited_at, &edit.editor));
+        let renames = happened.nodes.iter().filter(|event| event.is("RenamedTitleEvent"));
         for (at, by) in edits.chain(renames.map(|event| (&event.created_at, &event.actor))) {
             if *at > label.created_at && !self.may_change(repo, by.as_ref())? {
                 return Ok(Some(shipru_core::Issue::ChangedAfterLabel));
             }
         }
-        Ok(shipru_core::Issue::missing_from(&issue.body))
+        Ok(None)
     }
 
     /// Whether this account may change the repository anyway.
@@ -285,11 +335,100 @@ impl Github {
             open: node.state == "OPEN",
             blocked: node.dependencies.blocked_by > 0,
             problem,
+            offered: false,
         }
     }
 }
 
+impl Github {
+    fn offers_in(&self, repo: &str) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+        let Some(label) = &self.labels.review else {
+            return Ok(vec![]);
+        };
+        let (owner, name) = repo.split_once('/').unwrap_or_default();
+        let at = self.ask(repo, OFFERS, &json!({ "owner": owner, "name": name, "label": label }))?;
+        let default = at.default_branch_ref.map(|branch| branch.name);
+        let mut offers = vec![];
+        for node in at.offers.map(|offers| offers.nodes).unwrap_or_default() {
+            // Our own had their review.
+            if node.head_ref_name.starts_with(&git::branch("")) {
+                continue;
+            }
+            // Our copy of the code only knows how a change differs from the default branch.
+            if Some(&node.base_ref_name) != default.as_ref() {
+                warn!(
+                    repo,
+                    pull = node.number,
+                    "is not for the default branch, so it gets no review"
+                );
+                continue;
+            }
+            let Some(event) = labelled(label, &node.labels, &node.timeline_items) else {
+                continue;
+            };
+            let Ok(id) = format!("{repo}#{}", node.number).parse() else {
+                continue;
+            };
+            let problem = self.stranger(repo, event, &node.user_content_edits, &node.timeline_items)?;
+            let mut words = format!("{}\n{}", node.head_ref_name, node.body);
+            for commit in &node.commits.nodes {
+                let _ = write!(words, "\n{}", commit.commit.message);
+            }
+            let words = words.to_lowercase();
+            let wrote = self
+                .labels
+                .written_by
+                .iter()
+                .filter(|(text, _)| words.contains(&text.to_lowercase()));
+            let mut families: Vec<String> = wrote.map(|(_, family)| family.clone()).collect();
+            families.sort();
+            families.dedup();
+            let mut body = node.body;
+            for issue in &node.closes.nodes {
+                // Whoever asked for the review didn't see these words.
+                let unseen = self.stranger(repo, event, &issue.user_content_edits, &issue.timeline_items)?;
+                if unseen.is_some() {
+                    continue;
+                }
+                let _ = write!(body, "\n\n## The issue it closes: {}\n\n{}", issue.title, issue.body);
+            }
+            let issue = Issue {
+                label: Some(format!("{} {}", event.created_at, event.id)),
+                title: node.title,
+                body,
+                labels: node.labels.nodes.into_iter().map(|label| label.name).collect(),
+                open: true,
+                blocked: false,
+                problem,
+                offered: true,
+            };
+            offers.push((
+                id,
+                Offer {
+                    issue,
+                    head: node.head_ref_oid,
+                    families,
+                },
+            ));
+        }
+        Ok(offers)
+    }
+}
+
 impl Hub for &Github {
+    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+        let mut offers = vec![];
+        for repo in &self.repos {
+            offers.extend(self.offers_in(repo)?);
+        }
+        Ok(offers)
+    }
+
+    fn offer(&self, id: &ItemId) -> Result<Option<Offer>, Trouble> {
+        let mut offers = self.offers_in(id.repo())?.into_iter();
+        Ok(offers.find(|(other, _)| other == id).map(|(_, offer)| offer))
+    }
+
     fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
         let mut ready = vec![];
         let elsewhere = self.tracker.iter().filter(|tracker| !self.repos.contains(tracker));
@@ -496,16 +635,26 @@ impl Hub for &Github {
             _ => {}
         }
         let commit = &pull["commits"]["nodes"][0]["commit"];
-        let empty = vec![];
-        let checks = commit["statusCheckRollup"]["contexts"]["nodes"]
-            .as_array()
-            .unwrap_or(&empty);
-        let red = |check: &&Value| {
-            let failed = matches!(check["conclusion"].as_str(), Some("FAILURE" | "ERROR" | "TIMED_OUT"));
-            commit["oid"] == head && check["required"] == true && failed
-        };
-        let Some(check) = checks.iter().find(red) else {
+        let mut red = failed(commit);
+        red.retain(|check| commit["oid"] == head && check["required"] == true);
+        if red.is_empty() {
             return Ok((pull["mergeStateStatus"] == "BEHIND").then_some(Blocked::Behind));
+        }
+        let (owner, name) = id.repo().split_once('/').unwrap_or_default();
+        let asked = json!({ "owner": owner, "name": name, "base": pull["baseRefOid"] });
+        let base = self.http.graphql(&token, BASE, &asked)?;
+        let without = |base: &Value, check: &Value| failed(base).iter().any(|other| other["name"] == check["name"]);
+        let (then, now) = (&base["repository"]["then"], &base["repository"]["now"]["target"]);
+        let ours = red.iter().find(|check| !without(then, check) && !without(now, check));
+        let Some(check) = ours else {
+            // The newest code may have mended it since.
+            let Some(check) = red.iter().find(|check| without(now, check)) else {
+                return Ok(Some(Blocked::Behind));
+            };
+            return Err(Trouble {
+                what: Ours::BrokenBase,
+                detail: format!("The check {} fails on GitHub without the change too.", check["name"]),
+            });
         };
         let mut detail = format!("The check {} failed on GitHub.", check["name"]);
         // GitHub's own checks keep a log. Others may not, and their name has to do.
@@ -587,6 +736,7 @@ struct Repository {
     default_branch_ref: Option<Name>,
     issue: Option<IssueNode>,
     issues: Option<Page>,
+    offers: Option<Nodes<OfferNode>>,
     #[serde(rename = "ref")]
     branch: Option<Branch>,
     pull_requests: Option<Nodes<PullNode>>,
@@ -649,6 +799,42 @@ struct PullNode {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct OfferNode {
+    number: u64,
+    title: String,
+    body: String,
+    head_ref_name: String,
+    head_ref_oid: String,
+    base_ref_name: String,
+    labels: Nodes<Name>,
+    user_content_edits: Nodes<Edit>,
+    timeline_items: Nodes<Happened>,
+    commits: Nodes<Written>,
+    #[serde(rename = "closingIssuesReferences")]
+    closes: Nodes<Closes>,
+}
+
+#[derive(Deserialize)]
+struct Written {
+    commit: Message,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Closes {
+    title: String,
+    body: String,
+    user_content_edits: Nodes<Edit>,
+    timeline_items: Nodes<Happened>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct IssueNode {
     number: u64,
     title: String,
@@ -701,13 +887,24 @@ impl Happened {
 }
 
 impl IssueNode {
-    /// The latest act of putting a label on, if it is still on.
     fn label(&self, name: &str) -> Option<&Happened> {
-        let on = |label: &Name| label.name.eq_ignore_ascii_case(name);
-        self.labels.nodes.iter().find(|label| on(label))?;
-        let mut events = self.timeline_items.nodes.iter().rev();
-        events.find(|event| event.is("LabeledEvent") && event.label.as_ref().is_some_and(on))
+        labelled(name, &self.labels, &self.timeline_items)
     }
+}
+
+/// The latest act of putting a label on, if it is still on.
+fn labelled<'a>(name: &str, labels: &Nodes<Name>, happened: &'a Nodes<Happened>) -> Option<&'a Happened> {
+    let on = |label: &Name| label.name.eq_ignore_ascii_case(name);
+    labels.nodes.iter().find(|label| on(label))?;
+    let mut events = happened.nodes.iter().rev();
+    events.find(|event| event.is("LabeledEvent") && event.label.as_ref().is_some_and(on))
+}
+
+/// The checks of a commit that failed.
+fn failed(commit: &Value) -> Vec<&Value> {
+    let checks = commit["statusCheckRollup"]["contexts"]["nodes"].as_array();
+    let failed = |check: &&Value| matches!(check["conclusion"].as_str(), Some("FAILURE" | "ERROR" | "TIMED_OUT"));
+    checks.into_iter().flatten().filter(failed).collect()
 }
 
 #[cfg(test)]
@@ -730,11 +927,14 @@ mod tests {
             Labels {
                 ready: "ready".into(),
                 held: None,
+                review: Some("review".into()),
+                written_by: BTreeMap::new(),
             },
             vec![],
             "unused".into(),
         );
         github.ready().unwrap();
+        github.offers().unwrap();
 
         let missing: ItemId = format!("{repo}#999999").parse().unwrap();
         assert!(!github.issue(&missing).unwrap().open);
@@ -746,6 +946,11 @@ mod tests {
                 .has_comment(&format!("{repo}#1").parse().unwrap(), "none")
                 .unwrap()
         );
+
+        let (owner, name) = repo.split_once('/').unwrap();
+        let base = json!({ "owner": owner, "name": name, "base": variable("GITHUB_SHA") });
+        let base = github.http.graphql(&token, BASE, &base).unwrap();
+        assert!(base["repository"]["now"]["target"].is_object());
 
         // These need a pull request. GitHub checks the words first, so a made-up one will do.
         let wanted = json!({ "pull": "PR_none", "head": variable("GITHUB_SHA"), "method": "SQUASH" });

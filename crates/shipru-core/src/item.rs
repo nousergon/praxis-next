@@ -95,12 +95,14 @@ pub enum Stage {
     Landed,
     /// The code already did what the issue asks.
     AlreadyDone,
+    /// Somebody else's pull request has its review.
+    Reviewed,
     Stopped,
     Withdrawn,
 }
 
 impl Stage {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Ready,
         Self::Drafting,
         Self::Checking,
@@ -108,6 +110,7 @@ impl Stage {
         Self::Landing,
         Self::Landed,
         Self::AlreadyDone,
+        Self::Reviewed,
         Self::Stopped,
         Self::Withdrawn,
     ];
@@ -129,6 +132,7 @@ impl Stage {
             Self::Landing => "landing",
             Self::Landed => "landed",
             Self::AlreadyDone => "already_done",
+            Self::Reviewed => "reviewed",
             Self::Stopped => "stopped",
             Self::Withdrawn => "withdrawn",
         }
@@ -141,6 +145,8 @@ pub struct Item {
     pub stage: Stage,
     /// The act of labelling that this round of work answers.
     pub label: String,
+    /// Set for a pull request that somebody else offered for review: whose models wrote it.
+    pub offered: Option<Vec<String>>,
     /// Drafts that failed since the issue was last labelled.
     pub failed_drafts: u32,
     /// It once no longer merged with the newest code. The first time is bad luck and costs no attempt.
@@ -190,6 +196,7 @@ impl Item {
         let new = |stage, label: &String| Self {
             stage,
             label: label.clone(),
+            offered: None,
             failed_drafts: 0,
             conflicted: false,
             writer: None,
@@ -202,6 +209,20 @@ impl Item {
             caught_up: 0,
             pending: None,
         };
+        if let Event::Offered {
+            label, head, families, ..
+        } = event
+        {
+            return match before {
+                Some(item) if item.offered.is_none() => Err(illegal()),
+                _ => Ok(Self {
+                    offered: Some(families.clone()),
+                    head: Some(head.clone()),
+                    pending: before.and_then(|item| item.pending),
+                    ..new(Stage::Reviewing, label)
+                }),
+            };
+        }
         let Some(item) = before else {
             return match event {
                 Event::Admitted { label, .. } => Ok(new(Stage::Ready, label)),
@@ -270,6 +291,21 @@ impl Item {
                 ..to(Stage::Landed)
             }),
 
+            // Its author mends it. All that is left to do here is to say what was found.
+            (
+                Stage::Reviewing,
+                Event::Failed {
+                    fault: Fault::Draft(_),
+                    detail,
+                    ..
+                },
+            ) if item.offered.is_some() => Ok(Self {
+                findings: Some(detail.clone()),
+                ..to(Stage::Landing)
+            }),
+            (Stage::Landing, Event::Answered { head }) if same_head(head) && item.offered.is_some() => {
+                Ok(to(Stage::Reviewed))
+            }
             (stage, Event::Failed { fault, detail, agent }) if stage.unfinished() => Ok(match fault {
                 Fault::Ours(Ours::NoVerdict) => {
                     let mut no_verdict = item.no_verdict.clone();
@@ -295,10 +331,14 @@ impl Item {
             (stage, Event::Withdrawn { .. }) if stage.unfinished() || stage == Stage::Stopped => {
                 Ok(to(Stage::Withdrawn))
             }
-            (stage, Event::Relabelled { label, .. }) if !stage.unfinished() && *label != item.label => Ok(Self {
-                pending: item.pending,
-                ..new(Stage::Ready, label)
-            }),
+            (stage, Event::Relabelled { label, .. })
+                if !stage.unfinished() && item.offered.is_none() && *label != item.label =>
+            {
+                Ok(Self {
+                    pending: item.pending,
+                    ..new(Stage::Ready, label)
+                })
+            }
 
             (_, Event::Intended { action }) if item.pending.is_none() => Ok(Self {
                 pending: Some(*action),

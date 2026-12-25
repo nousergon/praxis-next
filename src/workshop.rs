@@ -98,7 +98,8 @@ pub struct Project {
 #[derive(Debug, Clone)]
 pub struct Install {
     pub command: String,
-    /// Files that say what to install. No draft may change them, because what they add could not be installed.
+    /// Files that say what to install. A person merges a change to them. Its check runs without what it adds, because
+    /// whatever the install command runs has a network.
     pub lists: Vec<String>,
     pub hosts: Vec<Host>,
 }
@@ -209,7 +210,7 @@ impl<S: Source> Workshop for Shop<S> {
                     })
                 }
                 Some(head) if change.files > 0 => {
-                    if let Some(problem) = self.forbidden(id, &repo, &secrets, &base, &head)? {
+                    if let Some(problem) = Self::forbidden(&repo, &secrets, &base, &head)? {
                         // The next draft builds on this one, so it must not even be in the history.
                         repo.forget(&id.key(), &base)?;
                         return Err(Failure {
@@ -246,6 +247,9 @@ impl<S: Source> Workshop for Shop<S> {
     fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str, budget: Option<u64>) -> Session<Verdict> {
         let start = || -> Result<_, Failure> {
             let (repo, default) = self.update(id)?;
+            if issue.offered && repo.find(&format!("{head}^{{commit}}"))?.is_none() {
+                repo.fetch_pull(&self.source.remote(id.repo())?, id.number())?;
+            }
             let room = Room::new(&self.dir, id, "review")?;
             repo.check_out(head, &room.code)?;
             let mut diff = repo.diff(&default, head)?;
@@ -315,7 +319,9 @@ impl<S: Source> Workshop for Shop<S> {
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure> {
         let (repo, default) = self.update(id)?;
         let project = self.project(id)?;
-        let mut held = repo.touched(&default, head, &project.hold)?;
+        let lists = project.install.iter().flat_map(|install| &install.lists);
+        let places: Vec<String> = project.hold.iter().chain(lists).cloned().collect();
+        let mut held = repo.touched(&default, head, &places)?;
         if let Some((program, args)) = project.hold_command.split_first() {
             let room = Room::new(&self.dir, id, "hold")?;
             let sandbox = Sandbox {
@@ -560,26 +566,13 @@ impl<S: Source> Shop<S> {
     }
 
     /// Why a draft may not leave this machine, if so.
-    fn forbidden(
-        &self,
-        id: &ItemId,
-        repo: &Repo,
-        secrets: &[String],
-        base: &str,
-        head: &str,
-    ) -> Result<Option<String>, Trouble> {
+    fn forbidden(repo: &Repo, secrets: &[String], base: &str, head: &str) -> Result<Option<String>, Trouble> {
         if repo.mentions(base, head, secrets)? {
             let why = "The last draft held a sign-in or key. Never write one into a file.";
             return Ok(Some(why.into()));
         }
         // GitHub runs workflows with the repository's own secrets, before anyone has reviewed them.
-        let mut places = vec![".github/workflows".to_owned()];
-        places.extend(
-            self.project(id)?
-                .install
-                .iter()
-                .flat_map(|install| install.lists.clone()),
-        );
+        let places = [".github/workflows".to_owned()];
         let touched = repo.touched(base, head, &places)?;
         Ok((!touched.is_empty()).then(|| {
             format!(
@@ -886,7 +879,14 @@ fn unfinished(repo: &Repo, issue: &Issue, default: &str, head: &str, answer: &st
 
 fn reviewing(issue: &Issue, diff: &str) -> String {
     let Issue { title, body, .. } = issue;
-    let (task, change) = if diff.is_empty() {
+    let (task, change) = if issue.offered {
+        (
+            "Review a pull request that someone else opened. The current folder holds the code with the change. You \
+             can't edit it, and the project's tests run elsewhere. Turn it down only for a real defect: it does not \
+             do what it says, it breaks something, or it is unsafe. Style is not a defect.",
+            format!("# The change\n\n{diff}\n\n"),
+        )
+    } else if diff.is_empty() {
         (
             "Someone says that the code in the current folder already does what this issue asks, so that nothing has \
              to change. Find out whether that is true: go through everything the issue asks for, and look for it in the \
