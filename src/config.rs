@@ -19,7 +19,7 @@ use crate::{
     alone,
     compare::Choice,
     engine::{Agent, ReviewBy, Settings},
-    github::{self, App, Github, SignIn},
+    github::{self, App, Github, Labels, SignIn},
     installed,
     pi::{self, Price},
     sandbox::Host,
@@ -62,6 +62,8 @@ pub struct Config {
     level: Level,
     #[serde(default = "ready")]
     ready_label: String,
+    /// Goes on a pull request that only a person may merge, so that it shows up in a list.
+    held_label: Option<String>,
     /// Labels that put an issue ahead of others, the most urgent first.
     #[serde(default)]
     priority_labels: Vec<String>,
@@ -163,6 +165,13 @@ struct AgentSettings {
     /// When to stop it, by what it says it used in 24 hours.
     daily_usd: Option<f64>,
     daily_tokens: Option<u64>,
+    /// Issues with any of these labels are written by another agent.
+    #[serde(default)]
+    not_for: Vec<String>,
+    /// A program and its arguments. While it fails, this agent begins nothing. For a plan with a limit of its own, it can
+    /// look at how much of that is used.
+    #[serde(default)]
+    ready_command: Vec<String>,
     /// For a model whose price the agent can't know, so its cost is counted.
     price: Option<Price>,
     /// Replaces the program's usual command, such as `["npx", "pi-acp"]`.
@@ -294,7 +303,10 @@ impl Config {
             sign_in,
             &self.repo.iter().map(|repo| repo.name.clone()).collect::<Vec<_>>(),
             settings.tracker.as_deref(),
-            self.ready_label.clone(),
+            Labels {
+                ready: self.ready_label.clone(),
+                held: self.held_label.clone(),
+            },
             settings.trusted.clone(),
             self.folder.clone(),
         ))
@@ -374,6 +386,7 @@ impl Config {
                 family: settings.family.clone(),
                 daily_cost,
                 daily_tokens: settings.daily_tokens,
+                not_for: settings.not_for.clone(),
             })
         };
         names.iter().map(agent).collect()
@@ -475,6 +488,7 @@ impl Config {
         let runs = agent.runs(name);
         let mut program = Program {
             command: vec![],
+            ready_command: agent.ready_command.clone(),
             model: agent.model(name),
             family: agent.family.clone(),
             write_mode: None,

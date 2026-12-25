@@ -3,6 +3,7 @@
 mod event;
 mod fault;
 mod item;
+pub mod spec;
 mod verdict;
 
 pub use event::{Action, Agent, Cancelled, Event, MergedBy, Role, Seconds, StopReason, Tokens, Unreviewed, Work};

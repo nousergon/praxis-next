@@ -11,7 +11,7 @@ use std::{
         process::ExitStatusExt as _,
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -20,7 +20,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use shipru_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work};
+use shipru_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work, spec};
 use uuid::Uuid;
 
 use crate::{
@@ -47,6 +47,8 @@ const REPORT: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct Program {
     pub command: Vec<String>,
+    /// It says by failing that the agent has to wait, as when most of a plan is used. It is the operator's own.
+    pub ready_command: Vec<String>,
     pub model: String,
     pub family: String,
     /// The agent's own names for writing freely and for only reading.
@@ -131,6 +133,31 @@ pub struct Shop<S> {
 }
 
 impl<S: Source> Workshop for Shop<S> {
+    fn ready(&self, agent: &str) -> bool {
+        let command = self.programs.get(agent).map(|program| &program.ready_command);
+        let Some((program, args)) = command.and_then(|command| command.split_first()) else {
+            return true;
+        };
+        let began = Instant::now();
+        let quiet = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut asked) = quiet else { return false };
+        // An answer that never comes must not hold up everything else.
+        while began.elapsed() < Duration::from_secs(5) {
+            match asked.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                ended => return ended.is_ok_and(|status| status.is_some_and(|status| status.success())),
+            }
+        }
+        let _ = asked.kill();
+        let _ = asked.wait();
+        false
+    }
+
     fn write(
         &self,
         id: &ItemId,
@@ -168,7 +195,13 @@ impl<S: Source> Workshop for Shop<S> {
             // An earlier draft may be in the folder, so what counts is the difference from the default branch.
             let change = repo.change(&default, head.clone().unwrap_or_else(|| base.clone()))?;
             let says_done = text.lines().rev().find(|line| !line.trim().is_empty());
+            // The last draft may have lacked only the reason why a listed file stays as it is.
+            let explained = head.is_none()
+                && change.files > 0
+                && unfinished(&repo, issue, &default, &base, "")?.is_some()
+                && unfinished(&repo, issue, &default, &base, &text)?.is_none();
             match head {
+                _ if explained => Ok(change),
                 _ if change.files == 0 && says_done.is_some_and(|line| line.trim_matches([' ', '*', '.']) == DONE) => {
                     Ok(Change {
                         head: default,
@@ -181,6 +214,12 @@ impl<S: Source> Workshop for Shop<S> {
                         repo.forget(&id.key(), &base)?;
                         return Err(Failure {
                             fault: Fault::Draft(Draft::Forbidden),
+                            detail: problem,
+                        });
+                    }
+                    if let Some(problem) = unfinished(&repo, issue, &default, &head, &text)? {
+                        return Err(Failure {
+                            fault: Fault::Draft(Draft::CheckFailed),
                             detail: problem,
                         });
                     }
@@ -423,6 +462,20 @@ impl<S: Source> Shop<S> {
         // A link into what is kept would let an agent change it for everyone.
         unlink(&room.code).map_err(no_room)?;
         Ok(repo.turn(&room.code, default, commit)?)
+    }
+
+    /// Deletes every project's downloads if they began longer ago than this. Each new version of a package adds to them, and
+    /// nothing takes the old ones out. Only for before the work begins, because everything that runs reads them.
+    pub fn drop_downloads(&self, after: Duration) -> io::Result<()> {
+        let kept = self.dir.join("installed");
+        let began = match fs::metadata(&kept) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            about => about?.created()?,
+        };
+        if began.elapsed().is_ok_and(|age| age > after) {
+            fs::remove_dir_all(kept)?;
+        }
+        Ok(())
     }
 
     /// Where a project's downloads are kept. Only its install command may write there.
@@ -786,6 +839,14 @@ fn writing(issue: &Issue, findings: Option<&str>) -> String {
          issue asks, change nothing and make {DONE} the last line of your answer.\n\n# {}\n\n{}\n",
         issue.title, issue.body
     );
+    if !spec::files(&issue.body).is_empty() {
+        let _ = writeln!(
+            prompt,
+            "\nChange every file listed under \"Files\". If one has to stay as it is, say so in your answer with a line \
+             like this: {} path, and why.",
+            spec::UNCHANGED
+        );
+    }
     if let Some(findings) = findings {
         let _ = write!(
             prompt,
@@ -793,6 +854,34 @@ fn writing(issue: &Issue, findings: Option<&str>) -> String {
         );
     }
     prompt
+}
+
+/// What the issue names and a draft lacks, if anything. Not every change is reviewed, and a project's check can't know.
+fn unfinished(repo: &Repo, issue: &Issue, default: &str, head: &str, answer: &str) -> Result<Option<String>, Trouble> {
+    let listed = spec::files(&issue.body);
+    let mut changed = vec![];
+    for file in &listed {
+        // Git knows best what a name with `./` or `*` in it fits.
+        if !repo.touched(default, head, &[(*file).to_owned()])?.is_empty() {
+            changed.push(*file);
+        }
+    }
+    let left = spec::left_alone(&listed, |file| changed.contains(&file), answer);
+    if !left.is_empty() {
+        return Ok(Some(format!(
+            "The issue lists these files, and the last draft left them as they are without a reason: {}. Change them, or \
+             say in your answer why not.",
+            left.join(", ")
+        )));
+    }
+    for (file, name) in spec::tests(&issue.body) {
+        if !repo.holds(head, file, name)? {
+            return Ok(Some(format!(
+                "The issue's \"Acceptance\" names the test {name} in {file}, and there is none."
+            )));
+        }
+    }
+    Ok(None)
 }
 
 fn reviewing(issue: &Issue, diff: &str) -> String {

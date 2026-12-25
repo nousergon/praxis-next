@@ -19,7 +19,9 @@ use shipru::{
     },
     ledger::{Ledger, Reader},
 };
-use shipru_core::{Draft, Event, Fault, Finding, Item, ItemId, MergedBy, Ours, Role, Seconds, Stage, Verdict, Work};
+use shipru_core::{
+    Draft, Event, Fault, Finding, Item, ItemId, MergedBy, Ours, Role, Seconds, Stage, StopReason, Verdict, Work,
+};
 use tempfile::TempDir;
 
 /// Everything outside Shipru. It outlives a crash, as GitHub does.
@@ -47,8 +49,9 @@ struct State {
     /// The writer says that there is nothing to change.
     already_done: bool,
     held: Vec<String>,
+    /// Agents whose plan is used up.
+    resting: Vec<String>,
     blocked: Vec<Blocked>,
-    group: Option<String>,
     /// A person merges, before GitHub does what it was asked to.
     clicked: bool,
     /// Someone else pushed to the branch.
@@ -58,11 +61,18 @@ struct State {
     together: usize,
     /// GitHub doesn't answer.
     dark: bool,
+    /// GitHub doesn't say whether a verdict is there.
+    mute: bool,
     /// Crash at this call to the outside, before it or after it.
     fuse: Option<(u32, bool)>,
 }
 
 struct Crash;
+
+const REFUSED: Trouble = Trouble {
+    what: Ours::Refused,
+    detail: String::new(),
+};
 
 impl World {
     fn call<T>(&self, act: impl FnOnce(&mut State) -> T) -> T {
@@ -108,11 +118,7 @@ impl World {
 impl Hub for &World {
     fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
         if self.state().dark {
-            let detail = String::new();
-            return Err(Trouble {
-                what: Ours::Refused,
-                detail,
-            });
+            return Err(REFUSED);
         }
         Ok(self.call(|s| {
             s.issues
@@ -157,7 +163,13 @@ impl Hub for &World {
         })
     }
     fn has_verdict(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
-        Ok(self.call(|s| s.verdicts.contains_key(head)))
+        self.call(|s| {
+            if s.mute {
+                Err(REFUSED)
+            } else {
+                Ok(s.verdicts.contains_key(head))
+            }
+        })
     }
     fn write_verdict(&self, _: &ItemId, head: &str, text: &str) -> Result<(), Trouble> {
         self.change(format!("verdict {head}"), |s| {
@@ -172,8 +184,18 @@ impl Hub for &World {
             s.merging.insert(head.into());
         })
     }
-    fn group(&self, _: &ItemId, _: &str) -> Result<Option<String>, Trouble> {
-        Ok(self.call(|s| s.group.clone()))
+    fn call_off(&self, id: &ItemId) -> Result<(), Trouble> {
+        self.call(|s| {
+            let asked = !s.merging.is_empty() && s.pulls.get(id).is_some_and(|pull| pull.state == PullState::Open);
+            if asked {
+                s.merging.clear();
+                s.changes.push("call off".into());
+            }
+        });
+        Ok(())
+    }
+    fn hand_over(&self, _: &ItemId) -> Result<(), Trouble> {
+        Ok(())
     }
     fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<Blocked>, Trouble> {
         Ok(self.call(|s| s.blocked.pop()))
@@ -187,6 +209,9 @@ impl Hub for &World {
 }
 
 impl Workshop for &World {
+    fn ready(&self, agent: &str) -> bool {
+        !self.state().resting.iter().any(|name| name == agent)
+    }
     fn catch_up(&self, _: &ItemId, head: &str) -> Result<String, Failure> {
         Ok(self.call(|_| format!("{head}+")))
     }
@@ -265,6 +290,7 @@ fn agent(name: &str, family: &str) -> Agent {
         family: family.into(),
         daily_cost: None,
         daily_tokens: None,
+        not_for: vec![],
     }
 }
 
@@ -614,17 +640,6 @@ fn a_change_that_can_never_merge_waits_forever() {
 }
 
 #[test]
-fn a_merge_queue_waits_for_a_verdict_on_its_own_commit() {
-    let setup = Setup::new();
-    setup.world.state().group = Some("g1".into());
-    setup.drive();
-    assert_eq!(
-        setup.changes(),
-        ["push c1", "open pull", "verdict c1", "merge c1", "verdict g1"]
-    );
-}
-
-#[test]
 fn a_review_by_a_sibling_looks_like_an_independent_one() {
     for (family, said) in [("red", "the same family"), ("blue", "another family")] {
         let mut setup = Setup::new();
@@ -644,6 +659,28 @@ fn a_person_who_pushed_first_is_overruled_or_waited_for_for_ever() {
     setup.drive();
     assert_eq!(setup.changes(), ["comment"]);
     assert_eq!(setup.item().stage, Stage::Stopped);
+}
+
+#[test]
+fn what_someone_else_pushes_or_nobody_wants_merges_because_we_had_asked() {
+    for change in ["closed", "pushed", "held", "level"] {
+        let mut setup = Setup::new();
+        let engine = setup.engine();
+        engine.admit().unwrap();
+        while engine.step(&id()).unwrap() == Next::Again {}
+        drop(engine);
+        match change {
+            "closed" => setup.world.state().issues.get_mut(&id()).unwrap().open = false,
+            "pushed" => setup.world.state().pulls.get_mut(&id()).unwrap().head = "theirs".into(),
+            "held" => setup.world.state().held = vec!["migrations/1".into()],
+            _ => setup.settings.land.clear(),
+        }
+        // Nothing that fails on the way may keep the merge we asked for.
+        setup.world.state().mute = true;
+        drop(setup.engine().step(&id()));
+        assert_eq!(setup.changes()[4], "call off");
+        assert!(setup.world.state().merging.is_empty());
+    }
 }
 
 #[test]
@@ -843,7 +880,9 @@ fn a_person_who_is_needed_hears_nothing_or_hears_it_all_the_time() {
             while let Ok(Some(mut request)) = inbox.recv_timeout(Duration::from_secs(1)) {
                 let alert: serde_json::Value = serde_json::from_reader(request.as_reader()).unwrap();
                 told.push(format!("{} {}", alert["kind"], alert["about"]).replace('"', ""));
-                request.respond(tiny_http::Response::empty(200)).unwrap();
+                // It refuses one alert, which then has to come again.
+                let status = if told.len() == 2 { 500 } else { 200 };
+                request.respond(tiny_http::Response::empty(status)).unwrap();
             }
             told
         });
@@ -853,10 +892,19 @@ fn a_person_who_is_needed_hears_nothing_or_hears_it_all_the_time() {
         let alerts = Alerts::new(setup.alerts.clone());
         for _ in 0..9 {
             alerts.fault(Ours::AgentStopped, "one");
+            alerts.stopped("o/r#1", StopReason::NoAgent);
         }
         reader.join().unwrap()
     });
-    assert_eq!(told, ["fault_credential two", "fault_agent_stopped one"]);
+    assert_eq!(
+        told,
+        [
+            "fault_credential two",
+            "stopped_no_agent o/r#1",
+            "stopped_no_agent o/r#1",
+            "fault_agent_stopped one"
+        ]
+    );
 }
 
 #[test]
@@ -985,4 +1033,43 @@ fn a_landed_change_is_never_looked_at_again_or_too_soon_or_twice() {
             .count()
     };
     assert_eq!((aged(13), aged(15), aged(16)), (0, 1, 1));
+}
+
+#[test]
+fn a_cheap_agent_writes_what_is_too_hard_for_it_or_a_used_up_plan_is_used_on() {
+    let writes = |change: &dyn Fn(&mut Agent)| {
+        let mut setup = Setup::new();
+        setup
+            .world
+            .state()
+            .issues
+            .get_mut(&id())
+            .unwrap()
+            .labels
+            .push("hard".into());
+        change(&mut setup.settings.writers[0]);
+        setup.drive();
+        setup.world.state().asked[0].clone()
+    };
+    assert!(writes(&|one| one.not_for = vec!["easy".into()]).starts_with("one"));
+    assert!(writes(&|one| one.not_for = vec!["hard".into()]).starts_with("two"));
+
+    let setup = Setup::new();
+    setup.world.state().resting = vec!["one".into()];
+    setup.drive();
+    assert!(setup.world.state().asked[0].starts_with("two"));
+}
+
+#[test]
+fn an_issue_pays_for_a_conflict_that_someone_else_made() {
+    let conflict = || Blocked::Draft(Draft::Conflict, "no longer merges".into());
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![conflict()];
+    setup.drive();
+    assert_eq!(setup.item().failed_drafts, 0);
+
+    let setup = Setup::new();
+    setup.world.state().blocked = vec![conflict(), conflict(), conflict()];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped, "it is written for ever");
 }

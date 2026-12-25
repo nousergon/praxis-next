@@ -7,12 +7,12 @@ use super::{Github, SignIn, VERDICT, sign_in::Purpose};
 use crate::engine::Trouble;
 
 /// What a branch requires before a merge.
-struct Rules {
+pub(super) struct Rules {
     /// Each required check, and the app it has to come from, if that is set.
     checks: Vec<(String, Option<u64>)>,
     /// A required workflow is a check too.
     workflows: bool,
-    queue: bool,
+    pub(super) queue: bool,
 }
 
 impl Github {
@@ -24,17 +24,21 @@ impl Github {
         Ok(about["default_branch"].as_str().unwrap_or("main").to_owned())
     }
 
-    /// What has to change on GitHub before Shipru may merge here. Nothing means it may.
-    pub fn unsafe_to_land(&self, repo: &str, reviewed: bool) -> Result<Vec<String>, Trouble> {
+    /// The branch that changes go into, and what it requires.
+    pub(super) fn rules(&self, repo: &str) -> Result<(String, Rules), Trouble> {
         let token = self.token(repo, Purpose::Read)?;
-        let branch = &self.default_branch(repo)?;
+        let branch = self.default_branch(repo)?;
         // Rulesets are in one place and the older branch protection in another.
         let rules = self
             .http
             .get(&token, &format!("/repos/{repo}/rules/branches/{branch}?per_page=100"))?;
         let older = self.http.get(&token, &format!("/repos/{repo}/branches/{branch}"))?;
-        let rules = Rules::read(&rules, &older);
+        Ok((branch, Rules::read(&rules, &older)))
+    }
 
+    /// What has to change on GitHub before Shipru may merge here. Nothing means it may.
+    pub fn unsafe_to_land(&self, repo: &str, reviewed: bool) -> Result<Vec<String>, Trouble> {
+        let (branch, rules) = self.rules(repo)?;
         let mut problems = vec![];
         if !rules.workflows && !rules.checks.iter().any(|(name, _)| name != VERDICT) {
             problems.push(format!(
@@ -46,15 +50,18 @@ impl Github {
             SignIn::Token(_) => None,
         };
         let ours = |(name, from): &(String, Option<u64>)| name == VERDICT && from.is_some() && *from == app;
-        if reviewed && !rules.checks.iter().any(ours) {
+        if rules.queue {
+            // A queue tests a commit of its own, which carries no verdict. So every change of anyone would wait there.
+            if rules.checks.iter().any(|(name, _)| name == VERDICT) {
+                problems.push(format!(
+                    "GitHub requires the check \"{VERDICT}\" on {branch}, and nothing passes its merge queue that way. \
+                     Remove that rule. Shipru puts only what it reviewed into the queue"
+                ));
+            }
+        } else if reviewed && !rules.checks.iter().any(ours) {
             problems.push(format!(
                 "GitHub does not require the check \"{VERDICT}\" on {branch} from your Shipru app only.{}",
                 app.map(|app| own_rule(repo, app)).unwrap_or_default()
-            ));
-        }
-        if rules.queue {
-            problems.push(format!(
-                "{branch} has a merge queue, which Shipru can't use yet. Use level = \"propose\" there"
             ));
         }
         Ok(problems)

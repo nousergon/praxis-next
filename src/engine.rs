@@ -114,8 +114,11 @@ pub trait Hub: Sync {
     fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
 
-    /// The commit that a merge queue is trying this change in, if everything else in it was reviewed too.
-    fn group(&self, id: &ItemId, head: &str) -> Result<Option<String>, Trouble>;
+    /// Takes back our request to merge, if GitHub still has one. Without it, whatever is pushed next could merge.
+    fn call_off(&self, id: &ItemId) -> Result<(), Trouble>;
+
+    /// Marks the pull request as waiting for a person, if the settings have a label for that.
+    fn hand_over(&self, id: &ItemId) -> Result<(), Trouble>;
     /// What keeps this commit from ever merging, if anything does.
     fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble>;
 
@@ -140,6 +143,8 @@ pub struct Change {
 
 /// The agents, the sandbox and the local copies of the code.
 pub trait Workshop: Sync {
+    /// Whether an agent may begin something now.
+    fn ready(&self, agent: &str) -> bool;
     /// `budget` is what the session may cost, in millionths of a US dollar.
     fn write(
         &self,
@@ -166,6 +171,8 @@ pub struct Agent {
     /// It stops once it says that it used this much in 24 hours: millionths of a dollar, and tokens.
     pub daily_cost: Option<u64>,
     pub daily_tokens: Option<u64>,
+    /// Labels of issues that it may not write.
+    pub not_for: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -499,6 +506,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             } else {
                 Cancelled::Closed
             };
+            self.let_go(id, item)?;
             self.record(id, &Event::Withdrawn { why })?;
             return Ok(Next::Finished);
         }
@@ -558,16 +566,19 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 if pull.is_none_or(|pull| pull.state == PullState::Closed || pull.head != head) {
                     return self.stop(id, item, StopReason::TakenOver);
                 }
+                let held = self.workshop.held(id, head);
+                // The settings may have changed since we asked. What may merge without a person is decided every time,
+                // before anything else that can fail.
+                if !land || !held.as_ref().is_ok_and(Vec::is_empty) {
+                    self.let_go(id, item)?;
+                }
                 self.once(
                     id,
                     Action::WriteVerdict,
                     || self.hub.has_verdict(id, head),
                     || self.hub.write_verdict(id, head, &self.reviewed(item)).map(|()| true),
                 )?;
-                let held = self
-                    .workshop
-                    .held(id, head)
-                    .map_err(|failure| Interrupted::Failed(failure, None))?;
+                let held = held.map_err(|failure| Interrupted::Failed(failure, None))?;
                 match self.hub.blocked(id, head)? {
                     Some(Blocked::Draft(what, detail)) => {
                         let fault = Fault::Draft(what);
@@ -598,6 +609,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     );
                     let told = || self.hub.has_comment(id, &mark);
                     self.once(id, Action::Comment, told, || {
+                        self.hub.hand_over(id)?;
                         self.hub.comment(id, &mark, &text).map(|()| true)
                     })?;
                 } else if land {
@@ -607,19 +619,6 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         || self.hub.merge_requested(id, head),
                         || self.hub.request_merge(id, head).map(|()| true),
                     )?;
-                    // A queue tests a commit of its own, where our verdict would be missing.
-                    if let Some(group) = self.hub.group(id, head)? {
-                        self.once(
-                            id,
-                            Action::WriteVerdict,
-                            || self.hub.has_verdict(id, &group),
-                            || {
-                                self.hub
-                                    .write_verdict(id, &group, "Every change in this group has its own verdict.")
-                                    .map(|()| true)
-                            },
-                        )?;
-                    }
                 }
                 Ok(Next::Later)
             }
@@ -632,7 +631,10 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return self.stop(id, item, StopReason::OutOfAttempts);
         }
         // A draft that nobody may review can't land, so it isn't written.
-        let usable = |writer: &&Agent| self.skips_review(issue).is_some() || self.reviewers(writer).next().is_some();
+        let usable = |writer: &&Agent| {
+            !writer.not_for.iter().any(|label| issue.labels.contains(label))
+                && (self.skips_review(issue).is_some() || self.reviewers(writer).next().is_some())
+        };
         let mut writers: Vec<_> = self.settings.writers.iter().filter(usable).collect();
         if writers.is_empty() {
             return self.stop(id, item, StopReason::NoAgent);
@@ -808,6 +810,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         if lock(&self.resting).has(&agent.name, Instant::now()) {
             return None;
         }
+        if !self.workshop.ready(&agent.name) {
+            return None;
+        }
         // One session at a time asks, so no two get the same money.
         let mut held = lock(&self.held);
         // If the ledger can't say what was used, nothing more may be.
@@ -838,8 +843,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         })
     }
 
+    /// Takes back our request to merge. One that a person made stays.
+    fn let_go(&self, id: &ItemId, item: &Item) -> Result<(), Trouble> {
+        if item.asked || item.pending == Some(Action::Merge) {
+            self.hub.call_off(id)?;
+        }
+        Ok(())
+    }
+
     /// Tells the issue's author why, then stops. In that order, so a crash can't leave them untold.
     fn stop(&self, id: &ItemId, item: &Item, why: StopReason) -> Result<Next, Interrupted> {
+        self.let_go(id, item)?;
         let mark = format!("stopped-{}", item.label);
         let text = explain(why, item.findings.as_deref());
         self.once(

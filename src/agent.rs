@@ -23,9 +23,11 @@ use agent_client_protocol::{
     },
 };
 use serde::Deserialize;
+use serde_json::Value;
 use shipru_core::{Fault, Ours, Tokens};
 use tokio::io::AsyncReadExt;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+use tracing::warn;
 
 use crate::{
     engine::{Failure, Trouble},
@@ -188,6 +190,15 @@ async fn talk(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) -
             ErrorCode::AUTH_REQUIRED => Ours::Credential,
             _ => Ours::AgentStopped,
         };
+        // The log gets only the names and numbers it gives, because its sentences may repeat the task or a key.
+        let program = lock(heard).program.clone();
+        let named = error.data.as_ref().map(named).unwrap_or_default();
+        warn!(
+            agent = program,
+            code = i32::from(error.code),
+            named = named.join(" "),
+            "the agent failed"
+        );
         let complaints = String::from_utf8_lossy(&complaints);
         Failure {
             fault: Fault::Ours(what),
@@ -259,6 +270,24 @@ impl Usage {
     }
 }
 
+/// The names and numbers in what came with an error, such as `usageLimitExceeded` or an HTTP status.
+fn named(data: &Value) -> Vec<String> {
+    let name = |text: &str| {
+        let plain = text.len() <= 40 && text.chars().all(|c| c.is_ascii_alphabetic() || c == '_');
+        plain.then(|| text.to_owned())
+    };
+    match data {
+        Value::String(text) => name(text).into_iter().collect(),
+        Value::Number(number) => vec![number.to_string()],
+        Value::Array(all) => all.iter().flat_map(named).collect(),
+        Value::Object(all) => all
+            .iter()
+            .flat_map(|(key, value)| name(key).into_iter().chain(named(value)))
+            .collect(),
+        Value::Null | Value::Bool(_) => Vec::new(),
+    }
+}
+
 fn stopped(detail: String) -> Failure {
     Trouble {
         what: Ours::AgentStopped,
@@ -269,4 +298,33 @@ fn stopped(detail: String) -> Failure {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::named;
+
+    #[test]
+    fn a_log_that_hides_why_an_agent_failed_or_shows_a_key() {
+        let data = json!({
+            "message": "Your key sk-1234 is out of credit",
+            "codexErrorInfo": { "responseStreamDisconnected": { "httpStatusCode": 429 } },
+            "key": "sk-1234",
+        });
+        let mut said = named(&data);
+        said.sort();
+        assert_eq!(
+            said,
+            [
+                "429",
+                "codexErrorInfo",
+                "httpStatusCode",
+                "key",
+                "message",
+                "responseStreamDisconnected"
+            ]
+        );
+    }
 }

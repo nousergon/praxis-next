@@ -3,6 +3,8 @@ level = "propose"
 # Where it keeps its record of everything it did and spent. It starts a new one if the folder has none, so keep the
 # folder you have when you update.
 folder = "shipru-data"
+# Goes on each pull request that only a person may merge, so that they are in one list.
+# held_label = "for-a-person"
 # Tells you if fewer issues than this were finished in 24 hours while others waited all that time. It needs `alerts_env`,
 # the name of a variable that holds a web address, such as a Slack webhook.
 # finished_a_day = 10
@@ -47,6 +49,10 @@ key_env = "ROUTER_KEY"
 [agents.codex]
 family = "openai"
 
+# While this program fails, the agent begins nothing new. For a plan with a limit of its own, it can look at how much of
+# that is used.
+# ready_command = ["/usr/local/bin/codex-has-room"]
+
 # Any model the router knows. It runs in the open agent Pi.
 [agents.deepseek]
 model = "deepseek-v4"
@@ -57,6 +63,8 @@ price = { input = 0.3, output = 1.2, cached = 0.03 }
 # still have asked its model for something, and that is not in its count. Claude Code says what it cost only at the end
 # of a session. For a limit that nothing passes, give the router's key a budget too.
 daily_usd = 5.0
+# Issues with one of these labels are written by another agent.
+# not_for = ["hard"]
 
 # Those that write are tried in this order. A review comes from another family of models, unless review_by is "any" or "off".
 [roles]

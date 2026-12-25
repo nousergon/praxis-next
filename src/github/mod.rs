@@ -107,22 +107,24 @@ query($pull: ID!) {
 }";
 
 const MERGE: &str = "
-mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
+mutation($pull: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod) {
   enablePullRequestAutoMerge(input: { pullRequestId: $pull, expectedHeadOid: $head, mergeMethod: $method }) {
     clientMutationId
   }
 }";
 
-const QUEUE: &str = "
-query($pull: ID!) {
-  node(id: $pull) { ... on PullRequest { mergeQueueEntry {
-    position headCommit { oid }
-    mergeQueue { entries(first: 100) { nodes { position pullRequest { headRefOid } } } }
-  } } }
-}";
-
 const DO_NOT_MERGE: &str = "
 mutation($pull: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $pull }) { clientMutationId } }";
+
+const LEAVE_QUEUE: &str = "
+mutation($pull: ID!) { dequeuePullRequest(input: { id: $pull }) { clientMutationId } }";
+
+pub struct Labels {
+    /// On an issue to work on.
+    pub ready: String,
+    /// For a pull request that only a person may merge.
+    pub held: Option<String>,
+}
 
 pub struct Github {
     http: Http,
@@ -130,7 +132,7 @@ pub struct Github {
     repos: Vec<String>,
     /// A repository whose issues may ask for a change in any of `repos`.
     tracker: Option<String>,
-    ready_label: String,
+    labels: Labels,
     /// Accounts whose label counts although GitHub gives them no access of their own, such as bots.
     trusted: Vec<String>,
     /// Where our copies of the code are.
@@ -145,7 +147,7 @@ impl Github {
         sign_in: SignIn,
         repos: &[String],
         tracker: Option<&str>,
-        ready_label: String,
+        labels: Labels,
         trusted: Vec<String>,
         folder: PathBuf,
     ) -> Self {
@@ -154,7 +156,7 @@ impl Github {
             sign_in,
             repos: repos.iter().map(|repo| repo.to_lowercase()).collect(),
             tracker: tracker.map(str::to_lowercase),
-            ready_label,
+            labels,
             trusted,
             folder,
             access: Mutex::default(),
@@ -201,7 +203,7 @@ impl Github {
 
     /// The pull request for this round of work. One that ended before the label was put on belongs to the last round.
     fn current<'a>(&self, at: &'a Repository) -> Option<&'a PullNode> {
-        let label = at.issue.as_ref().and_then(|issue| issue.label(&self.ready_label));
+        let label = at.issue.as_ref().and_then(|issue| issue.label(&self.labels.ready));
         let since = label.map(|label| label.created_at.as_str()).unwrap_or_default();
         let pulls = at.pull_requests.as_ref()?;
         pulls.nodes.iter().rev().find(|pull| {
@@ -218,7 +220,7 @@ impl Github {
     }
 
     fn problem(&self, repo: &str, issue: &IssueNode) -> Result<Option<shipru_core::Issue>, Trouble> {
-        let Some(label) = issue.label(&self.ready_label) else {
+        let Some(label) = issue.label(&self.labels.ready) else {
             return Ok(None);
         };
         if !self.may_change(repo, label.actor.as_ref())? {
@@ -275,7 +277,7 @@ impl Github {
     fn describe(&self, node: IssueNode, problem: Option<shipru_core::Issue>) -> Issue {
         Issue {
             label: node
-                .label(&self.ready_label)
+                .label(&self.labels.ready)
                 .map(|event| format!("{} {}", event.created_at, event.id)),
             title: node.title,
             body: node.body,
@@ -295,7 +297,7 @@ impl Hub for &Github {
             let (owner, name) = tracker.split_once('/').unwrap_or_default();
             let mut after = None;
             loop {
-                let variables = json!({ "owner": owner, "name": name, "label": self.ready_label, "after": after });
+                let variables = json!({ "owner": owner, "name": name, "label": self.labels.ready, "after": after });
                 let Some(issues) = self.ask(tracker, &format!("{READY}{ISSUE}"), &variables)?.issues else {
                     break;
                 };
@@ -330,11 +332,7 @@ impl Hub for &Github {
 
     fn push(&self, id: &ItemId, head: &str) -> Result<bool, Trouble> {
         // GitHub was asked to merge the last commit. It must not take this one before it has passed too.
-        let at = self.look(id)?;
-        if let Some(pull) = self.current(&at).filter(|pull| pull.auto_merge_request.is_some()) {
-            let token = self.token(id.repo(), Purpose::Merge)?;
-            self.http.graphql(&token, DO_NOT_MERGE, &json!({ "pull": pull.id }))?;
-        }
+        self.call_off(id)?;
         let repo = Repo::open(&self.folder, id.repo())?;
         let remote = Remote {
             token: Some(self.token(id.repo(), Purpose::Push)?),
@@ -419,6 +417,12 @@ impl Hub for &Github {
     /// left to wait for it refuses to wait, so then it is asked to merge now.
     fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
         let (at, pull) = self.open(id)?;
+        let token = self.token(id.repo(), Purpose::Merge)?;
+        let mut wanted = json!({ "pull": pull.id, "head": head });
+        // A merge queue has a method of its own, and there is no way past it.
+        if self.rules(id.repo())?.1.queue {
+            return self.http.graphql(&token, MERGE, &wanted).map(drop);
+        }
         let method = match at {
             Repository {
                 squash_merge_allowed: Some(true),
@@ -430,8 +434,7 @@ impl Hub for &Github {
             } => "merge",
             _ => "rebase",
         };
-        let token = self.token(id.repo(), Purpose::Merge)?;
-        let wanted = json!({ "pull": pull.id, "head": head, "method": method.to_uppercase() });
+        wanted["method"] = method.to_uppercase().into();
         if self.http.graphql(&token, MERGE, &wanted).is_ok() {
             return Ok(());
         }
@@ -441,26 +444,28 @@ impl Hub for &Github {
             .map(drop)
     }
 
-    fn group(&self, id: &ItemId, head: &str) -> Result<Option<String>, Trouble> {
-        let (_, pull) = self.open(id)?;
-        if pull.merge_queue_entry.is_none() || pull.head_ref_oid != head {
-            return Ok(None);
-        }
-        let token = self.token(id.repo(), Purpose::Read)?;
-        let answer = self.http.graphql(&token, QUEUE, &json!({ "pull": pull.id }))?;
-        let entry = &answer["node"]["mergeQueueEntry"];
-        let (Some(commit), Some(place)) = (entry["headCommit"]["oid"].as_str(), entry["position"].as_u64()) else {
-            return Ok(None);
+    fn call_off(&self, id: &ItemId) -> Result<(), Trouble> {
+        let at = self.look(id)?;
+        let Some(pull) = self.current(&at).filter(|pull| pull.state == "OPEN") else {
+            return Ok(());
         };
-        // A group's commit holds every change that is ahead in the queue.
-        for other in entry["mergeQueue"]["entries"]["nodes"].as_array().into_iter().flatten() {
-            let ahead = other["position"].as_u64().is_none_or(|position| position < place);
-            let head = other["pullRequest"]["headRefOid"].as_str().unwrap_or_default();
-            if ahead && !self.has_verdict(id, head)? {
-                return Ok(None);
-            }
+        let asked = [
+            (pull.auto_merge_request.is_some(), DO_NOT_MERGE),
+            (pull.merge_queue_entry.is_some(), LEAVE_QUEUE),
+        ];
+        for (_, query) in asked.into_iter().filter(|(asked, _)| *asked) {
+            let token = self.token(id.repo(), Purpose::Merge)?;
+            self.http.graphql(&token, query, &json!({ "pull": pull.id }))?;
         }
-        Ok(Some(commit.to_owned()))
+        Ok(())
+    }
+
+    fn hand_over(&self, id: &ItemId) -> Result<(), Trouble> {
+        let Some(label) = &self.labels.held else { return Ok(()) };
+        let (_, pull) = self.open(id)?;
+        let path = format!("/repos/{}/issues/{}/labels", id.repo(), pull.number);
+        let token = self.token(id.repo(), Purpose::Talk)?;
+        self.http.post(&token, &path, &json!({ "labels": [label] })).map(drop)
     }
 
     /// Only checks that GitHub's rules require count. Others may fail and it merges all the same.
@@ -722,7 +727,10 @@ mod tests {
             sign_in,
             std::slice::from_ref(&repo),
             None,
-            "ready".into(),
+            Labels {
+                ready: "ready".into(),
+                held: None,
+            },
             vec![],
             "unused".into(),
         );
@@ -742,7 +750,12 @@ mod tests {
         // These need a pull request. GitHub checks the words first, so a made-up one will do.
         let wanted = json!({ "pull": "PR_none", "head": variable("GITHUB_SHA"), "method": "SQUASH" });
         let pull = json!({ "pull": "PR_none" });
-        for (query, variables) in [(CHECKS, &pull), (QUEUE, &pull), (DO_NOT_MERGE, &pull), (MERGE, &wanted)] {
+        for (query, variables) in [
+            (CHECKS, &pull),
+            (DO_NOT_MERGE, &pull),
+            (LEAVE_QUEUE, &pull),
+            (MERGE, &wanted),
+        ] {
             let refusal = github
                 .http
                 .graphql(&token, query, variables)

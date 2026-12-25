@@ -47,10 +47,19 @@ pub struct Round {
     /// Seconds spent in each stage.
     pub seconds: BTreeMap<&'static str, u64>,
     pub faults: Faults,
+    /// What failed and in which stage, in order.
+    pub failures: Vec<Failed>,
     pub sessions: Vec<Work>,
     /// Who wrote the last draft, and its commit.
     #[serde(skip)]
     last: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Failed {
+    pub stage: &'static str,
+    #[serde(flatten)]
+    pub fault: Fault,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -190,6 +199,7 @@ impl Round {
             removed: 0,
             seconds: BTreeMap::new(),
             faults: Faults::default(),
+            failures: vec![],
             sessions: vec![],
             last: None,
         }
@@ -197,7 +207,7 @@ impl Round {
 
     fn note(&mut self, entry: &Entry, until: u64) {
         let stage = entry.after.stage;
-        self.stage = stage.name();
+        let before = std::mem::replace(&mut self.stage, stage.name());
         if stage.unfinished() {
             *self.seconds.entry(stage.name()).or_default() += until.saturating_sub(entry.at) / 1000;
         } else {
@@ -235,7 +245,13 @@ impl Round {
                 });
             }
             Event::Worked(work) => self.sessions.push(work.clone()),
-            Event::Failed { fault, .. } => self.faults.add(*fault),
+            Event::Failed { fault, .. } => {
+                self.faults.add(*fault);
+                self.failures.push(Failed {
+                    stage: before,
+                    fault: *fault,
+                });
+            }
             Event::Stopped { why } => self.why = Some(*why),
             Event::CaughtUp { head } => {
                 if let Some((_, last)) = &mut self.last {
@@ -531,6 +547,14 @@ mod tests {
         );
 
         assert_eq!((rounds[0].drafts, rounds[0].edited, rounds[1].edited), (2, false, true));
+        assert_eq!(
+            serde_json::to_value(&rounds[0].failures).unwrap(),
+            serde_json::json!([
+                { "stage": "checking", "whose": "draft", "what": "check_failed" },
+                { "stage": "drafting", "whose": "ours", "what": "agent_stopped" },
+            ]),
+            "a failure is counted against the step after it"
+        );
         assert_eq!(rounds[0].seconds.values().sum::<u64>(), 16);
         assert_eq!(rounds[2].seconds["ready"], 9, "the wait until now is missing");
         assert!(Metrics::of(&all, 1, 9000).rounds.is_empty());

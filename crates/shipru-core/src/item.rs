@@ -2,7 +2,7 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, Event, Fault, MergedBy, Ours, Unreviewed};
+use crate::{Action, Draft, Event, Fault, MergedBy, Ours, Unreviewed};
 
 /// One issue, written `owner/name#12`. If it asks for a change in another
 /// repository than its own, that one follows: `owner/name#12:owner/other`.
@@ -143,6 +143,8 @@ pub struct Item {
     pub label: String,
     /// Drafts that failed since the issue was last labelled.
     pub failed_drafts: u32,
+    /// It once no longer merged with the newest code. The first time is bad luck and costs no attempt.
+    pub conflicted: bool,
     /// The agent that wrote the draft, or is writing it.
     pub writer: Option<String>,
     /// The commit under check, review or landing. A failed draft has none.
@@ -189,6 +191,7 @@ impl Item {
             stage,
             label: label.clone(),
             failed_drafts: 0,
+            conflicted: false,
             writer: None,
             head: None,
             no_change: false,
@@ -278,8 +281,9 @@ impl Item {
                 }
                 Fault::Ours(_) => item.clone(),
                 Fault::Draft(_) if stage == Stage::Ready => return Err(illegal()),
-                Fault::Draft(_) => Self {
-                    failed_drafts: item.failed_drafts + 1,
+                Fault::Draft(what) => Self {
+                    failed_drafts: item.failed_drafts + u32::from(*what != Draft::Conflict || item.conflicted),
+                    conflicted: item.conflicted || *what == Draft::Conflict,
                     writer: None,
                     head: None,
                     findings: Some(detail.clone()),
@@ -319,7 +323,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{Cancelled, Draft, Issue, Ours, StopReason};
+    use crate::{Cancelled, Issue, StopReason};
 
     fn after(events: &[Event]) -> Result<Item, Illegal> {
         let mut item = None;

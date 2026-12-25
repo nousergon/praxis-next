@@ -8,6 +8,7 @@ One row per module. A new module adds its row.
 | `crates/shipru-core/src/item.rs`  | The stages, and what an item becomes after an event                                |
 | `crates/shipru-core/src/event.rs` | Everything that can happen to an item, with what the metrics need                  |
 | `crates/shipru-core/src/fault.rs` | Whose fault a failure is                                                           |
+| `crates/shipru-core/src/spec.rs`  | What an issue's text asks for in a form that needs no model to check |
 | `src/alert.rs` | When a person has to hear of something, and how often |
 | `src/installed.rs` | Where a program is installed, so its sandbox can read it |
 | `src/ledger.rs`, `src/ledger.sql` | The record of events in SQLite: one writer, rows only added, checked when opened   |

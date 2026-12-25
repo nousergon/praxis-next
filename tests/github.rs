@@ -11,7 +11,7 @@ use std::{
 use serde_json::{Value, json};
 use shipru::{
     engine::{Blocked, Hub, PullState},
-    github::{App, Github, Registration, SignIn, VERDICT},
+    github::{App, Github, Labels, Registration, SignIn, VERDICT},
 };
 use shipru_core::{Draft, Issue, ItemId, Ours};
 use tempfile::TempDir;
@@ -55,7 +55,10 @@ impl Setup {
             sign_in,
             &["o/r".into(), "o/other".into()],
             Some("o/r"),
-            "ready".into(),
+            Labels {
+                ready: "ready".into(),
+                held: Some("for a person".into()),
+            },
             vec!["sorter[bot]".into()],
             folder.path().into(),
         );
@@ -230,6 +233,41 @@ fn a_merge_of_something_other_than_the_checked_commit() {
     assert_eq!(merged, [json!({ "sha": "c9", "merge_method": "squash" })]);
 }
 
+#[test]
+fn a_change_that_waits_for_a_person_is_in_no_list() {
+    let setup = Setup::with(Value::Null, json!([pull(9, "OPEN", None, false)]));
+    (&setup.github).hand_over(&id()).unwrap();
+    let labels = setup.requests("POST /repos/o/r/issues/9/labels");
+    assert_eq!(labels, [json!({ "labels": ["for a person"] })]);
+}
+
+#[test]
+fn a_change_that_goes_around_the_merge_queue() {
+    let setup = Setup::new(
+        SignIn::Token("t".into()),
+        Box::new(|what, body| match what {
+            "POST /graphql" if body["query"].as_str().unwrap().contains("mutation") => {
+                (200, json!({ "errors": [{ "type": "UNPROCESSABLE", "message": "no" }] }))
+            }
+            "POST /graphql" => {
+                let pulls = json!({ "nodes": [pull(9, "OPEN", None, false)] });
+                let about = json!({ "squashMergeAllowed": true, "pullRequests": pulls });
+                (200, json!({ "data": { "repository": about } }))
+            }
+            "GET /repos/o/r/rules/branches/main?per_page=100" => (200, json!([{ "type": "merge_queue" }])),
+            _ => (200, json!({})),
+        }),
+    );
+    assert!((&setup.github).request_merge(&id(), "c9").is_err());
+    let asked = setup.requests("POST /graphql");
+    assert_eq!(
+        asked.last().unwrap()["variables"],
+        json!({ "pull": "P9", "head": "c9" }),
+        "the queue has its own method"
+    );
+    assert!(setup.requests("PUT /repos/o/r/pulls/9/merge").is_empty());
+}
+
 /// What Shipru makes of a pull request: its last event, and whether its failed check is a required one.
 fn blocked(mergeable: &str, state: &str, required: bool, last: &Value) -> Option<Blocked> {
     let check = json!({ "name": "lint", "conclusion": "FAILURE", "databaseId": 3, "required": required });
@@ -362,39 +400,6 @@ fn a_deleted_issue_that_stops_everything() {
     assert!(!(&setup.github).issue(&id()).unwrap().open);
 }
 
-#[test]
-fn a_merge_queue_lands_a_change_that_nobody_reviewed() {
-    let group = |ahead: &'static str| {
-        let setup = Setup::new(
-            SignIn::Token("t".into()),
-            Box::new(move |what, body| match what {
-                "POST /graphql" if body["variables"]["pull"] == "P9" => {
-                    let entry = |position: u64, head: &str| json!({ "position": position, "pullRequest": { "headRefOid": head } });
-                    let entries = json!({ "nodes": [entry(1, ahead), entry(2, "c9"), entry(3, "later")] });
-                    let ours =
-                        json!({ "position": 2, "headCommit": { "oid": "g" }, "mergeQueue": { "entries": entries } });
-                    (200, json!({ "data": { "node": { "mergeQueueEntry": ours } } }))
-                }
-                "POST /graphql" => {
-                    let mut queued = pull(9, "OPEN", None, false);
-                    queued["mergeQueueEntry"] = json!({ "id": "E" });
-                    (
-                        200,
-                        json!({ "data": { "repository": { "pullRequests": { "nodes": [queued] } } } }),
-                    )
-                }
-                "GET /repos/o/r/commits/reviewed/status?per_page=100" => {
-                    (200, json!({ "statuses": [{ "context": VERDICT, "state": "success" }] }))
-                }
-                _ => (200, json!({ "statuses": [] })),
-            }),
-        );
-        (&setup.github).group(&id(), "c9").unwrap()
-    };
-    assert_eq!(group("reviewed").as_deref(), Some("g"));
-    assert_eq!(group("unreviewed"), None);
-}
-
 fn app() -> App {
     let key = Command::new("openssl")
         .args(["genrsa", "-traditional", "2048"])
@@ -446,9 +451,13 @@ fn a_repository_where_github_would_not_stop_a_bad_merge() {
     let older = json!({ "context": "test", "app_id": null });
     let older = json!({ "protection": { "required_status_checks": { "checks": [older] } } });
     let queue = json!({ "type": "merge_queue" });
-    let mut both = rules(json!([review(42)]));
-    both.as_array_mut().unwrap().push(queue);
-    assert!(problems(both, older)[0].contains("merge queue"));
+    let queued = |checks| {
+        let mut rules = rules(checks);
+        rules.as_array_mut().unwrap().push(queue.clone());
+        problems(rules, older.clone())
+    };
+    assert!(queued(json!([])).is_empty());
+    assert!(queued(json!([review(42)]))[0].contains("nothing passes its merge queue"));
 }
 
 #[test]

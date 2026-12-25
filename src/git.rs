@@ -3,7 +3,7 @@
 //! used, because an agent may have written it.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ffi::OsStr,
     fmt::Write as _,
     fs::{self, File},
@@ -383,6 +383,17 @@ impl Repo {
             return Ok(None);
         };
         Ok(Some(self.git(["cat-file", "-p", &blob])?.lines().count()))
+    }
+
+    /// Whether a file has every word of this name in a commit. A test's name can hold more than one, as in `Kind/case`.
+    pub fn holds(&self, commit: &str, file: &str, name: &str) -> Result<bool, Trouble> {
+        let Some(blob) = self.find(&format!("{commit}:{file}"))? else {
+            return Ok(false);
+        };
+        let text = self.git(["cat-file", "-p", &blob])?;
+        let words = |text| str::split(text, |c: char| !c.is_alphanumeric() && c != '_');
+        let there: HashSet<&str> = words(&text).collect();
+        Ok(words(name).all(|word| word.is_empty() || there.contains(word)))
     }
 
     /// What a name in Git stands for, if anything.

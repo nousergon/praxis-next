@@ -49,10 +49,17 @@ impl Alerts {
             StopReason::Outpaced => "stopped_outpaced",
             StopReason::Issue(_) => "stopped_issue",
         };
+        if self.told(kind, QUIET) {
+            return;
+        }
         self.send(
             kind,
+            kind,
             item,
-            &format!("Shipru stopped work on {item}. The issue says why."),
+            &format!(
+                "Shipru stopped work on {item}. The issue says why. For the next 6 hours, no other issue that stops for \
+                 the same reason is told here. `shipru log` has them all."
+            ),
         );
     }
 
@@ -79,7 +86,8 @@ impl Alerts {
         };
         let now = Instant::now();
         let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
-        let seen = faults.entry(format!("{kind} {who}")).or_default();
+        let key = format!("{kind} {who}");
+        let seen = faults.entry(key.clone()).or_default();
         seen.times.retain(|time| now.duration_since(*time) < TOGETHER);
         seen.times.push(now);
         if seen.times.len() < enough || seen.told.is_some_and(|told| now.duration_since(told) < QUIET) {
@@ -88,6 +96,7 @@ impl Alerts {
         seen.told = Some(now);
         drop(faults);
         self.send(
+            &key,
             kind,
             who,
             &format!("Shipru can't go on with {who}: {}. {act}.", what.words()),
@@ -96,16 +105,12 @@ impl Alerts {
 
     /// Fewer issues were finished in a day than the operator wants, and these waited all that time.
     pub fn slow(&self, finished: u32, wanted: u32, waiting: &[String]) {
-        let now = Instant::now();
-        let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
-        let told = &mut faults.entry("slow".into()).or_default().told;
-        if told.is_some_and(|told| now.duration_since(told) < DAY) {
+        if self.told("slow", DAY) {
             return;
         }
-        *told = Some(now);
-        drop(faults);
         let (count, first) = (waiting.len(), &waiting[..waiting.len().min(5)]);
         self.send(
+            "slow",
             "slow",
             &first.join(", "),
             &format!(
@@ -116,13 +121,28 @@ impl Alerts {
         );
     }
 
-    /// `text` is what Slack and others that take the same form show.
-    fn send(&self, kind: &str, about: &str, text: &str) {
+    /// Whether this was told within `quiet`. If not, it is now.
+    fn told(&self, kind: &str, quiet: Duration) -> bool {
+        let now = Instant::now();
+        let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = &mut faults.entry(kind.to_owned()).or_default().told;
+        let lately = told.is_some_and(|told| now.duration_since(told) < quiet);
+        if !lately {
+            *told = Some(now);
+        }
+        lately
+    }
+
+    /// `text` is what Slack and others that take the same form show. What could not be sent counts as not told, under `key`.
+    fn send(&self, key: &str, kind: &str, about: &str, text: &str) {
         let Some(address) = &self.address else { return };
         let alert = json!({ "text": text, "kind": kind, "about": about });
         // The address may hold a secret, and so may an error about it.
-        if web(Duration::from_secs(10)).post(address).send_json(alert).is_err() {
+        let answer = web(Duration::from_secs(10)).post(address).send_json(alert);
+        if !answer.is_ok_and(|answer| answer.status().is_success()) {
             warn!(kind, about, "an alert could not be sent");
+            let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
+            faults.entry(key.to_owned()).or_default().told = None;
         }
     }
 }
