@@ -40,7 +40,7 @@ pub struct Round {
     pub tries: u32,
     /// It landed exactly as an agent wrote it, and Shipru merged it.
     pub unaided: bool,
-    /// A person merged something other than the last draft.
+    /// A person merged something other than a draft of ours.
     pub edited: bool,
     /// Two weeks after it landed: the lines it added, and those still there. `None` before that.
     pub aged: Option<Aged>,
@@ -55,9 +55,18 @@ pub struct Round {
     /// What failed and in which stage, in order.
     pub failures: Vec<Failed>,
     pub sessions: Vec<Work>,
-    /// Who wrote the last draft, and its commit.
+    /// Every version of its drafts, the one that counts last.
     #[serde(skip)]
-    last: Option<(String, String)>,
+    versions: Vec<Version>,
+}
+
+#[derive(Debug, Clone)]
+struct Version {
+    head: String,
+    model: String,
+    files: u32,
+    added: u32,
+    removed: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -202,7 +211,7 @@ fn land_the_round_of(head: &str, rounds: &mut Vec<Round>) {
     let Some(item) = rounds.last().map(|round| round.item.clone()) else {
         return;
     };
-    let wrote = |round: &Round| round.item == item && round.last.as_ref().is_some_and(|(_, last)| last == head);
+    let wrote = |round: &Round| round.item == item && round.versions.iter().any(|one| one.head == head);
     let Some(at) = rounds.iter().rposition(wrote) else {
         return;
     };
@@ -210,7 +219,7 @@ fn land_the_round_of(head: &str, rounds: &mut Vec<Round>) {
     let Some(landed) = rounds.last_mut().filter(|_| !later.is_empty()) else {
         return;
     };
-    landed.ended = None;
+    (landed.ended, landed.why) = (None, None);
     for round in later {
         landed.drafts += round.drafts;
         landed.sessions.extend(round.sessions);
@@ -247,8 +256,13 @@ impl Round {
             faults: Faults::default(),
             failures: vec![],
             sessions: vec![],
-            last: None,
+            versions: vec![],
         }
+    }
+
+    fn counts(&mut self, version: Version) {
+        (self.files, self.added, self.removed) = (version.files, version.added, version.removed);
+        self.versions.push(version);
     }
 
     fn note(&mut self, entry: &Entry, until: u64) {
@@ -280,9 +294,14 @@ impl Round {
                 ..
             } => {
                 self.drafts += 1;
-                (self.files, self.added, self.removed) = (*files, *added, *removed);
                 let mut writers = self.sessions.iter().rev().filter(|work| work.role == Role::Writer);
-                self.last = writers.next().map(|work| (work.agent.model.clone(), head.clone()));
+                self.counts(Version {
+                    head: head.clone(),
+                    model: writers.next().map(|work| work.agent.model.clone()).unwrap_or_default(),
+                    files: *files,
+                    added: *added,
+                    removed: *removed,
+                });
             }
             Event::Aged { kept, added } => {
                 self.aged = Some(Aged {
@@ -300,13 +319,19 @@ impl Round {
             }
             Event::Stopped { why } => self.why = Some(*why),
             Event::CaughtUp { head } => {
-                if let Some((_, last)) = &mut self.last {
-                    last.clone_from(head);
+                if let Some(last) = self.versions.last().cloned() {
+                    self.counts(Version {
+                        head: head.clone(),
+                        ..last
+                    });
                 }
             }
             Event::Merged { by, head, .. } => {
                 self.unaided = *by == MergedBy::Shipru;
-                self.edited = self.last.as_ref().is_none_or(|(_, last)| last != head);
+                let ours = self.versions.iter().rfind(|one| one.head == *head).cloned();
+                self.edited = ours.is_none();
+                // The newest one may still have been on its way.
+                ours.into_iter().for_each(|merged| self.counts(merged));
             }
             _ => {}
         }
@@ -554,11 +579,11 @@ fn models(rounds: &[Round]) -> Vec<Model> {
             known.used.add(work);
         }
         let last = round
-            .last
-            .clone()
+            .versions
+            .last()
             // Nothing to change says nothing about how well a model writes.
             .filter(|_| round.ended.is_some() && round.stage != Stage::AlreadyDone.name());
-        if let Some(known) = last.and_then(|(model, _)| models.get_mut(&(model, false))) {
+        if let Some(known) = last.and_then(|last| models.get_mut(&(last.model.clone(), false))) {
             known.ended += 1;
             known.landed += u32::from(round.stage == Stage::Landed.name());
             let stands = round.aged.and_then(Aged::stands);
@@ -665,8 +690,17 @@ mod tests {
         };
         let twice = vec![withdrawn.clone(), again("2"), withdrawn.clone(), again("3")];
         let another = work(Role::Writer, "other", Some(1));
-        let drafted = vec![withdrawn, again("2"), started, another, committed("b")];
-        for (between, drafts) in [(twice, 1), (drafted, 2)] {
+        let next = vec![started, another, committed("b")];
+        let relabelled = vec![withdrawn, again("2")];
+        let drafted = [&relabelled[..], &next].concat();
+        // The pull request still shows the first draft while the next one is checked.
+        let failed = Event::Failed {
+            fault: Fault::Draft(Draft::ReviewFindings),
+            detail: String::new(),
+            agent: None,
+        };
+        let replaced = [&[failed], &next[..], &relabelled].concat();
+        for (between, drafts) in [(twice, 1), (drafted, 2), (replaced, 2)] {
             let events = [&first[..], &between, std::slice::from_ref(&merged)].concat();
             let metrics = Metrics::of(&entries("o/r#1", &events), 0, 9000);
             assert_eq!((metrics.total.landed, metrics.total.withdrawn), (1, 0));

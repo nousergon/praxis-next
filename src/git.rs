@@ -121,23 +121,8 @@ impl Repo {
         };
         match self.catch_up(key, &last, default)? {
             Some(merged) => Ok(merged),
-            None => self.drop_draft(&last, default),
+            None => self.join(&format!("{default}^{{tree}}"), &last, default),
         }
-    }
-
-    /// Starts an issue again from the default branch. Its branch still moves forward, so GitHub takes it, but nothing of
-    /// the drafts so far is left in the code. `false` if a commit doesn't say who wrote it: that may be a person's.
-    pub fn start_over(&self, key: &str, default: &str) -> Result<bool, Trouble> {
-        let Some(last) = self.last(key)? else { return Ok(true) };
-        if self.writers(key)?.iter().any(|name| name == "?") {
-            return Ok(false);
-        }
-        let empty = self.drop_draft(&last, default)?;
-        self.git(["update-ref", &draft_ref(key), &empty]).map(|_| true)
-    }
-
-    fn drop_draft(&self, last: &str, default: &str) -> Result<String, Trouble> {
-        self.join(&format!("{default}^{{tree}}"), last, default)
     }
 
     /// Who wrote what an issue's branch holds, as each commit says in its message. The next draft builds on all of it.
@@ -146,29 +131,14 @@ impl Repo {
         let Some(last) = self.last(key)? else {
             return Ok(vec![]);
         };
-        // What a new start left out of the code is nobody's any more.
-        let mut besides = vec!["^refs/shipru/default".to_owned()];
-        let merges = self.git([
+        let range = format!("refs/shipru/default..{last}");
+        let names = self.git([
             "log",
-            "--first-parent",
-            "--merges",
-            "--format=%H %T %P",
-            &last,
-            &besides[0],
+            "--reverse",
+            "--no-merges",
+            "--format=by %(trailers:key=Written-by,valueonly,separator=%x20)",
+            &range,
         ])?;
-        for merge in merges.lines() {
-            let [commit, tree, _, default] = merge.split(' ').collect::<Vec<_>>()[..] else {
-                continue;
-            };
-            if self.git(["rev-parse", &format!("{default}^{{tree}}")])? == tree {
-                besides.push(format!("^{commit}"));
-                break;
-            }
-        }
-        let format = "--format=by %(trailers:key=Written-by,valueonly,separator=%x20)";
-        let mut ask = vec!["log", "--reverse", "--no-merges", format, &last];
-        ask.extend(besides.iter().map(String::as_str));
-        let names = self.git(ask)?;
         let mut writers: Vec<String> = Vec::new();
         for line in names.lines() {
             let name = Some(line.trim_start_matches("by").trim())

@@ -431,17 +431,9 @@ fn a_writer_is_forgotten_whose_lines_the_next_draft_keeps() {
     write(&setup, "other").unwrap();
     assert_eq!(writers(&setup), ["fake", "other"]);
 
-    // Nothing of theirs is left after a new start, and the branch still only moves forward.
-    let draft = "refs/shipru/draft/7";
+    // A commit of an older release doesn't say who wrote it. Nobody may take that for nobody.
     let repo = setup.dir.path().join("shipru/repos/o/r.git");
-    let before = git(&repo, &["rev-parse", draft]);
-    assert!(setup.shop.start_over(&setup.id).unwrap());
-    assert_eq!(writers(&setup), [""; 0]);
-    let next = write(&setup, "other").unwrap();
-    assert_eq!((next.files, writers(&setup)), (1, vec!["other".to_owned()]));
-    git(&repo, &["merge-base", "--is-ancestor", before.trim(), &next.head]);
-
-    // A commit of an older release, or of a person, doesn't say who wrote it. Nobody may take that for nobody, or drop it.
+    let draft = "refs/shipru/draft/7";
     let old = git(
         &repo,
         &[
@@ -454,9 +446,7 @@ fn a_writer_is_forgotten_whose_lines_the_next_draft_keeps() {
         ],
     );
     git(&repo, &["update-ref", draft, old.trim()]);
-    assert_eq!(writers(&setup), ["other", "?"]);
-    assert!(!setup.shop.start_over(&setup.id).unwrap());
-    assert_eq!(writers(&setup), ["other", "?"]);
+    assert_eq!(writers(&setup), ["fake", "other", "?"]);
 }
 
 #[test]

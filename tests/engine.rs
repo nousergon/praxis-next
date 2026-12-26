@@ -256,13 +256,6 @@ impl Workshop for &World {
     fn writers(&self, _: &ItemId) -> Result<Vec<String>, Trouble> {
         Ok(self.call(|s| s.wrote.clone()))
     }
-    fn start_over(&self, _: &ItemId) -> Result<bool, Trouble> {
-        if self.state().overtaken {
-            return Ok(false);
-        }
-        self.change("start over".into(), |s| s.wrote.clear())?;
-        Ok(true)
-    }
     fn changes_workflows(&self, _: &ItemId, _: &str) -> Result<bool, Failure> {
         Ok(self.call(|s| s.held.iter().any(|file| file.starts_with(".github/workflows"))))
     }
@@ -698,19 +691,11 @@ fn a_model_reviews_its_own_lines_in_somebody_elses_draft() {
 }
 
 #[test]
-fn an_issue_stops_because_every_family_or_an_unknown_one_had_a_part_in_its_last_draft() {
-    for wrote in [&["one", "two", "three"][..], &["gone"]] {
-        let setup = Setup::new();
-        setup.world.state().wrote = wrote.iter().map(|&name| name.into()).collect();
-        setup.drive();
-        assert_eq!(setup.item().stage, Stage::Landed, "{wrote:?}");
-        assert_eq!(setup.changes()[0], "start over", "nobody is left to review that");
-    }
+fn an_issue_stops_for_an_unknown_former_writer_although_anyone_may_review_it() {
     let setup = Setup::new();
-    setup.world.state().wrote = vec!["?".into()];
-    setup.world.state().overtaken = true;
+    setup.world.state().wrote = vec!["gone".into()];
     setup.drive();
-    assert_eq!(setup.item().stage, Stage::Stopped, "a person wrote there");
+    assert_eq!(setup.item().stage, Stage::Stopped, "nobody can say who may review that");
 
     let mut setup = Setup::new();
     setup.settings.review_by = ReviewBy::Any;
