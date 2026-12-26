@@ -709,7 +709,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return self.stop(id, item, StopReason::OutOfAttempts);
         }
         // A draft that nobody may review can't land, so it isn't written. It builds on what others wrote before it.
-        let before = self.families(&self.workshop.writers(id)?);
+        let before = self.barred(&self.workshop.writers(id)?);
         let usable = |writer: &&Agent| {
             !writer.not_for.iter().any(|label| issue.labels.contains(label))
                 && (self.skips_review(issue).is_some()
@@ -779,7 +779,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         }
         let families = match &item.offered {
             Some(families) => Some(families.clone()),
-            None => self.families(&self.writers(id, item)?),
+            None => self.barred(&self.writers(id, item)?),
         };
         let Some(families) = families else {
             return self.stop(id, item, StopReason::NoAgent);
@@ -899,6 +899,14 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let mut writers = self.workshop.writers(id)?;
         writers.extend(item.writer.clone().filter(|last| !writers.contains(last)));
         Ok(writers)
+    }
+
+    /// The families that may not review what these agents wrote. `None` if nobody can say.
+    fn barred(&self, writers: &[String]) -> Option<Vec<String>> {
+        match self.settings.review_by {
+            ReviewBy::OtherFamily => self.families(writers),
+            ReviewBy::Any | ReviewBy::Off => Some(vec![]),
+        }
     }
 
     /// The families of these agents. `None` if the settings no longer know one.

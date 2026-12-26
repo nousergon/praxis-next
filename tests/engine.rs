@@ -670,11 +670,17 @@ fn a_model_reviews_its_own_lines_in_somebody_elses_draft() {
 }
 
 #[test]
-fn an_issue_that_needs_no_review_stops_because_a_former_writer_is_unknown() {
+fn an_issue_stops_for_an_unknown_former_writer_although_anyone_may_review_it() {
     let setup = Setup::new();
     setup.world.state().wrote = vec!["gone".into()];
     setup.drive();
     assert_eq!(setup.item().stage, Stage::Stopped, "nobody can say who may review that");
+
+    let mut setup = Setup::new();
+    setup.settings.review_by = ReviewBy::Any;
+    setup.world.state().wrote = vec!["gone".into()];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed);
 
     let setup = Setup::new();
     setup.world.state().wrote = vec!["gone".into()];

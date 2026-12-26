@@ -126,6 +126,7 @@ impl Repo {
     }
 
     /// Who wrote what an issue's branch holds, as each commit says in its message. The next draft builds on all of it.
+    /// One that doesn't say it, such as one of a release before 0.1, gives "?".
     pub fn writers(&self, key: &str) -> Result<Vec<String>, Trouble> {
         let Some(last) = self.last(key)? else {
             return Ok(vec![]);
@@ -134,11 +135,15 @@ impl Repo {
         let names = self.git([
             "log",
             "--reverse",
-            "--format=%(trailers:key=Written-by,valueonly)",
+            "--no-merges",
+            "--format=by %(trailers:key=Written-by,valueonly,separator=%x20)",
             &range,
         ])?;
         let mut writers: Vec<String> = Vec::new();
-        for name in names.lines().filter(|name| !name.is_empty()) {
+        for line in names.lines() {
+            let name = Some(line.trim_start_matches("by").trim())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("?");
             if !writers.iter().any(|known| known == name) {
                 writers.push(name.to_owned());
             }

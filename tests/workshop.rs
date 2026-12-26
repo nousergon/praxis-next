@@ -367,6 +367,23 @@ fn a_writer_is_forgotten_whose_lines_the_next_draft_keeps() {
     setup.shop.programs.get_mut("other").unwrap().env[0].1 = "echo two > two.txt".into();
     write(&setup, "other").unwrap();
     assert_eq!(writers(&setup), ["fake", "other"]);
+
+    // A commit of an older release doesn't say who wrote it. Nobody may take that for nobody.
+    let repo = setup.dir.path().join("shipru/repos/o/r.git");
+    let draft = "refs/shipru/draft/7";
+    let old = git(
+        &repo,
+        &[
+            "commit-tree",
+            &format!("{draft}^{{tree}}"),
+            "-p",
+            draft,
+            "-m",
+            "Say more",
+        ],
+    );
+    git(&repo, &["update-ref", draft, old.trim()]);
+    assert_eq!(writers(&setup), ["fake", "other", "?"]);
 }
 
 #[test]
