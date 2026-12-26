@@ -21,6 +21,10 @@ check = "make check"
 # level = "land"
 # Only a person may merge a change to these.
 hold = ["migrations"]
+# Lets drafts change GitHub's workflow files. GitHub runs those with the repository's secrets as soon as they are pushed,
+# so Shipru pushes such a change only after a review, whatever its labels say, and only a person merges it. A GitHub App
+# needs the permission "Workflows: write" for it.
+# workflows = true
 # Where its tests are. `shipru compare` grades each model with the tests of a change that was made before.
 # A model passes only if every test ran that passes with the real change, so the check has to write a JUnit report to
 # `$REPORT`. If the whole check takes long, let it run only `$TESTS`, which names that change's test files and is empty

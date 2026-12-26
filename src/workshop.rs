@@ -32,6 +32,10 @@ use crate::{
     sandbox::{Host, Net, Output, Sandbox},
 };
 
+/// GitHub runs a workflow as soon as it is pushed, so this review is all that stands before that.
+const RUNS_AT_ONCE: &str = "This changes GitHub workflows. They run with the repository's secrets as soon as you \
+     pass them. Fail it if one could show or send a secret, run code from outside that isn't pinned to a commit, or \
+     do anything that the issue doesn't ask for.\n\n";
 /// A review prompt holds the change itself up to this size. A larger one goes in a file.
 const SHOWN: usize = 60_000;
 /// How much of a failed check's output the next writer sees.
@@ -84,6 +88,8 @@ pub struct Project {
     pub hold: Vec<String>,
     /// A program that looks at a change, and holds it for a person by failing. What it prints says why.
     pub hold_command: Vec<String>,
+    /// Whether a draft may change GitHub's workflow files.
+    pub workflows: bool,
     /// Where its tests are, for comparing models.
     pub tests: Vec<String>,
     pub test_settings: Vec<String>,
@@ -210,7 +216,8 @@ impl<S: Source> Workshop for Shop<S> {
                     })
                 }
                 Some(head) if change.files > 0 => {
-                    if let Some(problem) = Self::forbidden(&repo, &secrets, &base, &head)? {
+                    if let Some(problem) = Self::forbidden(&repo, &secrets, &base, &head, self.project(id)?.workflows)?
+                    {
                         // The next draft builds on this one, so it must not even be in the history.
                         repo.forget(&id.key(), &base)?;
                         return Err(Failure {
@@ -258,7 +265,11 @@ impl<S: Source> Workshop for Shop<S> {
                 fs::write(&path, &diff).map_err(no_room)?;
                 diff = format!("It is too long to show here. Read all of {}.", path.display());
             }
-            Ok((repo, room, reviewing(issue, &diff)))
+            let mut prompt = reviewing(issue, &diff);
+            if !issue.offered && !repo.workflows(&default, head)?.is_empty() {
+                prompt.insert_str(0, RUNS_AT_ONCE);
+            }
+            Ok((repo, room, prompt))
         };
         let (repo, room, prompt) = match start() {
             Ok(ready) => ready,
@@ -314,6 +325,11 @@ impl<S: Source> Workshop for Shop<S> {
 
     fn kept(&self, id: &ItemId, commit: &str, then: u64) -> Result<(u32, u32), Trouble> {
         self.update(id)?.0.kept(commit, then)
+    }
+
+    fn changes_workflows(&self, id: &ItemId, head: &str) -> Result<bool, Failure> {
+        let (repo, default) = self.update(id)?;
+        Ok(!repo.workflows(&default, head)?.is_empty())
     }
 
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure> {
@@ -566,14 +582,21 @@ impl<S: Source> Shop<S> {
     }
 
     /// Why a draft may not leave this machine, if so.
-    fn forbidden(repo: &Repo, secrets: &[String], base: &str, head: &str) -> Result<Option<String>, Trouble> {
+    fn forbidden(
+        repo: &Repo,
+        secrets: &[String],
+        base: &str,
+        head: &str,
+        workflows: bool,
+    ) -> Result<Option<String>, Trouble> {
         if repo.mentions(base, head, secrets)? {
             let why = "The last draft held a sign-in or key. Never write one into a file.";
             return Ok(Some(why.into()));
         }
-        // GitHub runs workflows with the repository's own secrets, before anyone has reviewed them.
-        let places = [".github/workflows".to_owned()];
-        let touched = repo.touched(base, head, &places)?;
+        if workflows {
+            return Ok(None);
+        }
+        let touched = repo.workflows(base, head)?;
         Ok((!touched.is_empty()).then(|| {
             format!(
                 "The last draft changed {}. Only a person may do that. Leave those files as they are.",

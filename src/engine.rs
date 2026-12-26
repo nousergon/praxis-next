@@ -121,8 +121,9 @@ pub trait Hub: Sync {
     fn offer(&self, id: &ItemId) -> Result<Option<Offer>, Trouble>;
 
     fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble>;
-    /// `false` if someone else's commits are there. They are never overwritten.
-    fn push(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
+    /// `false` if someone else's commits are there. They are never overwritten. GitHub wants to know beforehand whether
+    /// workflow files change.
+    fn push(&self, id: &ItemId, head: &str, workflows: bool) -> Result<bool, Trouble>;
 
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble>;
     fn open_pull(&self, id: &ItemId, title: &str, text: &str) -> Result<(), Trouble>;
@@ -181,6 +182,9 @@ pub trait Workshop: Sync {
     fn kept(&self, id: &ItemId, commit: &str, then: u64) -> Result<(u32, u32), Trouble>;
     /// The files in a change that only a person may merge.
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure>;
+    /// Whether it changes workflow files. GitHub runs those with the repository's secrets as soon as they are pushed, so
+    /// nothing may leave this machine before a review has passed it.
+    fn changes_workflows(&self, id: &ItemId, head: &str) -> Result<bool, Failure>;
 }
 
 #[derive(Debug, Clone)]
@@ -535,7 +539,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return Ok(Next::Again);
         }
         if item.stage == Stage::Reviewing {
-            return self.review(id, item, &offer.issue, head);
+            return self.review(id, item, &offer.issue, head, false);
         }
         let mark = format!("review-{}-{head}", item.label);
         let text = match &item.findings {
@@ -612,36 +616,25 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 self.record(id, &Event::CheckPassed { head: head.to_owned() })?;
                 Ok(Next::Again)
             }
-            Stage::Reviewing if item.no_change => self.review(id, item, &issue, head),
+            Stage::Reviewing if item.no_change => self.review(id, item, &issue, head, false),
             Stage::Reviewing => {
                 if pull.is_some_and(|pull| pull.state == PullState::Closed) {
                     return self.stop(id, item, StopReason::TakenOver);
                 }
-                let pushed = self.once(
-                    id,
-                    Action::Push,
-                    || Ok(self.hub.pushed(id)?.as_deref() == Some(head)),
-                    || self.hub.push(id, head),
-                )?;
-                if !pushed {
+                let workflows = self.changes_workflows(id, head)?;
+                if !workflows && !self.publish(id, item, &issue, head, false)? {
                     return self.stop(id, item, StopReason::TakenOver);
                 }
-                self.once(
-                    id,
-                    Action::OpenPullRequest,
-                    || Ok(self.hub.pull(id)?.is_some()),
-                    || {
-                        self.hub
-                            .open_pull(id, &issue.title, &introduce(id, item))
-                            .map(|()| true)
-                    },
-                )?;
-                self.review(id, item, &issue, head)
+                self.review(id, item, &issue, head, workflows)
             }
             Stage::Landing if item.no_change => self.already_done(id, item, head),
             Stage::Landing => {
                 let land = self.lands(id);
-                if pull.is_none_or(|pull| pull.state == PullState::Closed || pull.head != head) {
+                let closed = pull.as_ref().is_some_and(|pull| pull.state == PullState::Closed);
+                if closed || pull.is_none_or(|pull| pull.head != head) {
+                    if !closed && self.changes_workflows(id, head)? && self.publish(id, item, &issue, head, true)? {
+                        return Ok(Next::Later);
+                    }
                     return self.stop(id, item, StopReason::TakenOver);
                 }
                 let held = self.workshop.held(id, head);
@@ -761,8 +754,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         Ok(Next::Again)
     }
 
-    fn review(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str) -> Result<Next, Interrupted> {
-        let skips = self.skips_review(issue);
+    /// `must` says that nothing excuses this change from a review.
+    fn review(&self, id: &ItemId, item: &Item, issue: &Issue, head: &str, must: bool) -> Result<Next, Interrupted> {
+        let skips = self.skips_review(issue).filter(|_| !must);
         // The check says nothing about a claim that no change is needed. So a label alone doesn't excuse it.
         if let Some(why) = skips.filter(|why| !item.no_change || *why == Unreviewed::Off) {
             self.record(
@@ -828,6 +822,40 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 failed(Fault::Draft(Draft::ReviewFindings), list.collect::<Vec<_>>().join("\n"))
             }
         }
+    }
+
+    fn changes_workflows(&self, id: &ItemId, head: &str) -> Result<bool, Interrupted> {
+        let known = self.workshop.changes_workflows(id, head);
+        known.map_err(|failure| Interrupted::Failed(failure, None))
+    }
+
+    /// Pushes a change and opens its pull request. `false` if someone else's commits are there.
+    fn publish(
+        &self,
+        id: &ItemId,
+        item: &Item,
+        issue: &Issue,
+        head: &str,
+        workflows: bool,
+    ) -> Result<bool, Interrupted> {
+        let pushed = self.once(
+            id,
+            Action::Push,
+            || Ok(self.hub.pushed(id)?.as_deref() == Some(head)),
+            || self.hub.push(id, head, workflows),
+        )?;
+        if pushed {
+            self.once(
+                id,
+                Action::OpenPullRequest,
+                || Ok(self.hub.pull(id)?.is_some()),
+                || {
+                    let text = introduce(id, item);
+                    self.hub.open_pull(id, &issue.title, &text).map(|()| true)
+                },
+            )?;
+        }
+        Ok(pushed)
     }
 
     /// Records what a session used before looking at how it ended.

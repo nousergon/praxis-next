@@ -76,7 +76,7 @@ impl Alerts {
             Ours::Unpaid => (
                 1,
                 "fault_unpaid",
-                "Top up its account, or wait until its plan starts again. Shipru tries once an hour and goes on by itself",
+                "Top up its account, or wait until its plan starts again. Shipru tries about once an hour and goes on by itself",
             ),
             Ours::Refused => (1, "fault_refused", "Check that Shipru has the permissions it needs"),
             Ours::BrokenBase => (

@@ -285,6 +285,29 @@ impl Repo {
         Ok(names.lines().map(str::to_owned).collect())
     }
 
+    /// The workflow files that any commit of a change touches, also one that a later merge undid: GitHub looks at each
+    /// commit. A merge itself brings nothing new. What it takes from the default branch is on GitHub already, and that
+    /// needs no permission.
+    pub fn workflows(&self, base: &str, head: &str) -> Result<Vec<String>, Trouble> {
+        let range = format!("{base}..{head}");
+        let names = self.git([
+            "log",
+            "--no-merges",
+            "--full-history",
+            "--no-renames",
+            "--format=",
+            "--name-only",
+            &range,
+            "--",
+            ".github/workflows",
+        ])?;
+        Ok(names
+            .lines()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// How many lines a landed change added, and how many of those the default branch still had at `then`, in
     /// seconds since 1970. A line that moved with its file counts as kept.
     pub fn kept(&self, commit: &str, then: u64) -> Result<(u32, u32), Trouble> {
