@@ -349,11 +349,7 @@ impl Config {
         if let Some(linear) = &self.linear {
             let key = variable(&linear.key_env).filter(|key| !key.is_empty());
             let key = key.ok_or_else(|| wrong(format!("Linear needs the variable {}", linear.key_env)))?;
-            let teams = linear
-                .teams
-                .iter()
-                .map(|(team, repo)| (team.to_uppercase(), repo.clone()));
-            let source = Linear::new(github::LINEAR_API, key, teams.collect());
+            let source = Linear::new(github::LINEAR_API, key, &linear.teams);
             github.listen_to(source, linear.people.clone());
         }
         Ok(github)

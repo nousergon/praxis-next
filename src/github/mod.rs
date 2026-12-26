@@ -273,14 +273,15 @@ impl Github {
             .map_err(|error| trouble(Ours::Unreachable, format!("GitHub's answer makes no sense: {error}")))
     }
 
-    /// An issue asks for a change in `usual`. In a tracker for more than one repository, a line like `Repo: owner/name` may
-    /// name another.
-    fn id(&self, tracker: &str, usual: &str, issue: &IssueNode) -> Option<ItemId> {
+    /// An issue asks for a change in its own repository, and one in Linear in its team's. In Linear and in the shared
+    /// tracker, a line like `Repo: owner/name` may name another.
+    fn id(&self, tracker: &str, issue: &IssueNode) -> Option<ItemId> {
         let named = issue.body.lines().find_map(|line| line.trim().strip_prefix("Repo:"));
-        let shared = self.tracker.as_deref() == Some(tracker) || tracker.starts_with(LINEAR);
+        let usual = self.linear.as_ref().and_then(|linear| linear.repo(tracker));
+        let shared = self.tracker.as_deref() == Some(tracker) || usual.is_some();
         let repo = match named.filter(|_| shared) {
             Some(name) => name.trim().trim_matches('`').to_lowercase(),
-            None => usual.to_lowercase(),
+            None => usual.unwrap_or(tracker).to_owned(),
         };
         let id = format!("{tracker}#{}:{repo}", issue.number);
         self.repos.contains(&repo).then(|| id.parse().ok()).flatten()
@@ -386,6 +387,24 @@ impl Github {
 }
 
 impl Github {
+    /// The open issues with the ready label.
+    fn labelled(&self, repo: &str) -> Result<Vec<IssueNode>, Trouble> {
+        let (owner, name) = repo.split_once('/').unwrap_or_default();
+        let mut found = vec![];
+        let mut after = None;
+        loop {
+            let variables = json!({ "owner": owner, "name": name, "label": self.labels.ready, "after": after });
+            let Some(issues) = self.ask(repo, &format!("{READY}{ISSUE}"), &variables)?.issues else {
+                return Ok(found);
+            };
+            found.extend(issues.nodes);
+            after = issues.page_info.end_cursor;
+            if !issues.page_info.has_next_page {
+                return Ok(found);
+            }
+        }
+    }
+
     fn offers_in(&self, repo: &str) -> Result<Vec<(ItemId, Offer)>, Trouble> {
         let Some(label) = &self.labels.review else {
             return Ok(vec![]);
@@ -461,12 +480,18 @@ impl Github {
 }
 
 impl Hub for &Github {
-    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble> {
-        let mut offers = vec![];
-        for repo in &self.repos {
-            offers.extend(self.offers_in(repo)?);
+    fn places(&self) -> Vec<String> {
+        let elsewhere = self.tracker.iter().filter(|tracker| !self.repos.contains(tracker));
+        let teams = self.linear.iter().flat_map(Linear::trackers);
+        self.repos.iter().chain(elsewhere).chain(teams).cloned().collect()
+    }
+
+    fn offers(&self, place: &str) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+        if self.repos.iter().any(|repo| repo == place) {
+            self.offers_in(place)
+        } else {
+            Ok(vec![])
         }
-        Ok(offers)
     }
 
     fn offer(&self, id: &ItemId) -> Result<Option<Offer>, Trouble> {
@@ -474,35 +499,16 @@ impl Hub for &Github {
         Ok(offers.find(|(other, _)| other == id).map(|(_, offer)| offer))
     }
 
-    fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
+    fn ready(&self, place: &str) -> Result<Vec<(ItemId, Issue)>, Trouble> {
+        let issues = match &self.linear {
+            Some(linear) if place.starts_with(LINEAR) => linear.ready(place, &self.labels.ready)?,
+            _ => self.labelled(place)?,
+        };
         let mut ready = vec![];
-        let elsewhere = self.tracker.iter().filter(|tracker| !self.repos.contains(tracker));
-        for tracker in self.repos.iter().chain(elsewhere) {
-            let (owner, name) = tracker.split_once('/').unwrap_or_default();
-            let mut after = None;
-            loop {
-                let variables = json!({ "owner": owner, "name": name, "label": self.labels.ready, "after": after });
-                let Some(issues) = self.ask(tracker, &format!("{READY}{ISSUE}"), &variables)?.issues else {
-                    break;
-                };
-                for issue in issues.nodes {
-                    match self.id(tracker, tracker, &issue) {
-                        Some(id) => ready.push((id, self.describe(issue, None))),
-                        None => warn!(tracker, issue = issue.number, "names no repository in the settings"),
-                    }
-                }
-                after = issues.page_info.end_cursor;
-                if !issues.page_info.has_next_page {
-                    break;
-                }
-            }
-        }
-        if let Some(linear) = &self.linear {
-            for (tracker, usual, issue) in linear.ready(&self.labels.ready)? {
-                match self.id(&tracker, usual, &issue) {
-                    Some(id) => ready.push((id, self.describe(issue, None))),
-                    None => warn!(tracker, issue = issue.number, "names no repository in the settings"),
-                }
+        for issue in issues {
+            match self.id(place, &issue) {
+                Some(id) => ready.push((id, self.describe(issue, None))),
+                None => warn!(place, issue = issue.number, "names no repository in the settings"),
             }
         }
         Ok(ready)
@@ -510,8 +516,8 @@ impl Hub for &Github {
 
     fn issue(&self, id: &ItemId) -> Result<Issue, Trouble> {
         let issue = self.look(id)?.issue;
-        // A deleted or moved issue is as good as closed.
-        let Some(issue) = issue else {
+        // One that was deleted or moved, or that names another repository by now, is as good as closed.
+        let Some(issue) = issue.filter(|issue| self.id(id.tracker(), issue).as_ref() == Some(id)) else {
             return Ok(Issue::default());
         };
         let problem = self.problem(id.tracker(), &issue)?;
@@ -997,8 +1003,8 @@ mod tests {
             vec![],
             "unused".into(),
         );
-        github.ready().unwrap();
-        github.offers().unwrap();
+        github.ready(&repo).unwrap();
+        github.offers(&repo).unwrap();
 
         let missing: ItemId = format!("{repo}#999999").parse().unwrap();
         assert!(!github.issue(&missing).unwrap().open);

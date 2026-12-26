@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use shipru_core::{ItemId, LINEAR, Ours};
@@ -26,16 +26,22 @@ query($filter: IssueFilter!, $after: String) {
       creator { email }
       labels(first: 50) { nodes { name } }
       inverseRelations(first: 50) { nodes { type issue { state { type } } } }
-      history(first: 50) {
-        nodes {
-          id createdAt updatedAt fromTitle updatedDescription
-          actor { email } descriptionUpdatedBy { email } addedLabels { name }
-        }
-        pageInfo { hasNextPage }
-      }
+      history(first: 50) { ...entries }
     }
     pageInfo { hasNextPage endCursor }
   }
+}";
+
+const HISTORY: &str = "
+query($id: String!, $after: String) { issue(id: $id) { history(first: 250, after: $after) { ...entries } } }";
+
+const ENTRIES: &str = "
+fragment entries on IssueHistoryConnection {
+  nodes {
+    id createdAt updatedAt fromTitle updatedDescription
+    actor { email } descriptionUpdatedBy { email } addedLabels { name }
+  }
+  pageInfo { hasNextPage endCursor }
 }";
 
 const TEAMS: &str = "
@@ -53,39 +59,43 @@ const OVER: [&str; 3] = ["completed", "canceled", "duplicate"];
 pub struct Linear {
     http: Http,
     key: String,
-    /// The key of each team that Shipru takes issues from, such as `ENG`, and the repository they are about.
+    /// Each team that Shipru takes issues from, as the tracker of an item, and the repository they are about.
     teams: BTreeMap<String, String>,
 }
 
 impl Linear {
-    /// `api` is `https://api.linear.app`, except in a test.
-    pub fn new(api: &str, key: String, teams: BTreeMap<String, String>) -> Self {
+    /// `api` is `https://api.linear.app`, except in a test. `teams` has the key of each team, such as `ENG`, and a repository.
+    pub fn new(api: &str, key: String, teams: &BTreeMap<String, String>) -> Self {
+        let teams = teams
+            .iter()
+            .map(|(team, repo)| (format!("{LINEAR}{team}").to_lowercase(), repo.to_lowercase()));
         Self {
             http: Http::new("Linear", api),
             key,
-            teams,
+            teams: teams.collect(),
         }
     }
 
-    /// The issues with the ready label, each with its tracker and the repository of its team.
-    pub(super) fn ready(&self, label: &str) -> Result<Vec<(String, &str, IssueNode)>, Trouble> {
-        let mut ready = vec![];
-        for (team, repo) in &self.teams {
-            let filter = json!({
-                "team": { "key": { "eq": team } },
-                "labels": { "some": { "name": { "eqIgnoreCase": label } } },
-                "state": { "type": { "nin": OVER } },
-            });
-            let tracker = format!("{LINEAR}{}", team.to_lowercase());
-            let issues = self.issues(&filter)?;
-            ready.extend(issues.into_iter().map(|issue| (tracker.clone(), repo.as_str(), issue)));
-        }
-        Ok(ready)
+    pub(super) fn trackers(&self) -> impl Iterator<Item = &String> {
+        self.teams.keys()
+    }
+
+    /// The repository that the issues of this tracker are about, if it is one of Linear's.
+    pub(super) fn repo(&self, tracker: &str) -> Option<&str> {
+        self.teams.get(tracker).map(String::as_str)
+    }
+
+    /// The open issues of a team with the ready label.
+    pub(super) fn ready(&self, tracker: &str, label: &str) -> Result<Vec<IssueNode>, Trouble> {
+        self.issues(&json!({
+            "team": { "key": { "eq": team(tracker) } },
+            "labels": { "some": { "name": { "eqIgnoreCase": label } } },
+            "state": { "type": { "nin": OVER } },
+        }))
     }
 
     pub(super) fn issue(&self, id: &ItemId) -> Result<Option<IssueNode>, Trouble> {
-        let team = id.tracker().trim_start_matches(LINEAR);
-        let filter = json!({ "team": { "key": { "eqIgnoreCase": team } }, "number": { "eq": id.number() } });
+        let filter = json!({ "team": { "key": { "eq": team(id.tracker()) } }, "number": { "eq": id.number() } });
         Ok(self.issues(&filter)?.pop())
     }
 
@@ -93,10 +103,12 @@ impl Linear {
         let mut issues = vec![];
         let mut after = None;
         loop {
-            let page = self.ask(ISSUES, &json!({ "filter": filter, "after": after }))?["issues"].take();
-            let page: Page = serde_json::from_value(page)
-                .map_err(|error| trouble(Ours::Unreachable, format!("Linear's answer makes no sense: {error}")))?;
-            issues.extend(page.nodes.into_iter().map(IssueNode::from));
+            let variables = json!({ "filter": filter, "after": after });
+            let page: Page = understood(self.ask(&format!("{ISSUES}{ENTRIES}"), &variables)?["issues"].take())?;
+            for mut node in page.nodes {
+                self.read_on(&mut node)?;
+                issues.push(node.into());
+            }
             after = page.page_info.end_cursor;
             if !page.page_info.has_next_page {
                 return Ok(issues);
@@ -104,9 +116,21 @@ impl Linear {
         }
     }
 
+    /// Reads the rest of a long history. Who put the label on may be far back.
+    fn read_on(&self, node: &mut Node) -> Result<(), Trouble> {
+        while node.history.page_info.has_next_page {
+            let variables = json!({ "id": node.id, "after": node.history.page_info.end_cursor });
+            let answer = self.ask(&format!("{HISTORY}{ENTRIES}"), &variables)?["issue"]["history"].take();
+            let History { nodes, page_info } = understood(answer)?;
+            node.history.nodes.extend(nodes);
+            node.history.page_info = page_info;
+        }
+        Ok(())
+    }
+
     /// The teams in the settings that Linear doesn't show us.
     pub(super) fn unknown_teams(&self) -> Result<Vec<String>, Trouble> {
-        let teams: Vec<_> = self.teams.keys().collect();
+        let teams: Vec<_> = self.trackers().map(|tracker| team(tracker)).collect();
         let known = self.ask(TEAMS, &json!({ "filter": { "key": { "in": teams } } }))?;
         let known = known["teams"]["nodes"]
             .as_array()
@@ -135,6 +159,16 @@ impl Linear {
     fn ask(&self, query: &str, variables: &Value) -> Result<Value, Trouble> {
         self.http.graphql(&self.key, query, variables)
     }
+}
+
+fn understood<T: DeserializeOwned>(answer: Value) -> Result<T, Trouble> {
+    serde_json::from_value(answer)
+        .map_err(|error| trouble(Ours::Unreachable, format!("Linear's answer makes no sense: {error}")))
+}
+
+/// `ENG` for `linear.app/eng`.
+fn team(tracker: &str) -> String {
+    tracker.trim_start_matches(LINEAR).to_uppercase()
 }
 
 /// Linear's editor drops what is hidden in a text, but a comment may bring its own id. The same mark always gives the same.
@@ -236,19 +270,12 @@ impl From<Node> for IssueNode {
         };
         let mut happened = vec![];
         // An issue may be made with its labels, and then no entry of its history tells of them.
-        if !node.history.page_info.has_next_page {
-            for label in &node.labels.nodes {
-                let (label, by) = (
-                    Name {
-                        name: label.name.clone(),
-                    },
-                    node.creator.as_ref(),
-                );
-                let by = actor(by.map(|by| User {
-                    email: by.email.clone(),
-                }));
-                happened.push(labelled(node.id.clone(), node.created_at.clone(), label, by));
-            }
+        for Name { name } in &node.labels.nodes {
+            let by = node.creator.as_ref().map(|by| User {
+                email: by.email.clone(),
+            });
+            let label = Name { name: name.clone() };
+            happened.push(labelled(node.id.clone(), node.created_at.clone(), label, actor(by)));
         }
         let mut edits = vec![];
         let mut history = node.history.nodes;
