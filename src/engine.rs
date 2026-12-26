@@ -108,6 +108,19 @@ pub enum PullState {
     },
 }
 
+/// What a review found, and between which families of models.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub head: String,
+    /// Somebody else's pull request, which the item is named after.
+    pub offered: bool,
+    pub passed: bool,
+    pub text: String,
+    pub reviewer: String,
+    /// Empty if a person wrote it.
+    pub writers: Vec<String>,
+}
+
 /// GitHub. Every change has a question that tells whether it was already made,
 /// so a crash in the middle never makes it twice.
 pub trait Hub: Sync {
@@ -131,6 +144,8 @@ pub trait Hub: Sync {
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble>;
     fn open_pull(&self, id: &ItemId, title: &str, text: &str) -> Result<(), Trouble>;
 
+    /// Hands what a review found to the operator's own program, which may be told twice. `false` if there is none.
+    fn tell(&self, id: &ItemId, told: &Told) -> Result<bool, Trouble>;
     fn has_verdict(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     fn write_verdict(&self, id: &ItemId, head: &str, text: &str) -> Result<(), Trouble>;
 
@@ -566,14 +581,25 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return self.review(id, item, &offer.issue, head, false);
         }
         let mark = format!("review-{}-{head}", item.label);
-        let text = match &item.findings {
-            Some(findings) => format!("**FAIL at head {head}**\n\n{findings}"),
-            None => format!("**PASS at head {head}**\n\n{}", self.reviewed(item, &[])),
+        let (word, text) = match &item.findings {
+            Some(findings) => ("FAIL", findings.clone()),
+            None => ("PASS", self.reviewed(item, &[])),
         };
-        let told = || self.hub.has_comment(id, &mark);
-        self.once(id, Action::Comment, told, || {
-            self.hub.comment(id, &mark, &text).map(|()| true)
-        })?;
+        let comment = format!("**{word} at head {head}**\n\n{text}");
+        let told = self.told(item, head, offer.families, text);
+        self.once(
+            id,
+            Action::Comment,
+            || self.hub.has_comment(id, &mark),
+            || {
+                if let Some(told) = &told
+                    && self.hub.tell(id, told)?
+                {
+                    return Ok(true);
+                }
+                self.hub.comment(id, &mark, &comment).map(|()| true)
+            },
+        )?;
         self.record(id, &Event::Answered { head: head.to_owned() })?;
         Ok(Next::Finished)
     }
@@ -695,7 +721,13 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     Action::WriteVerdict,
                     || self.hub.has_verdict(id, head),
                     || {
-                        let text = self.reviewed(item, &self.writers(id, item)?);
+                        let writers = self.writers(id, item)?;
+                        let text = self.reviewed(item, &writers);
+                        let family = |name: &String| self.family(name).map_or("unknown", String::as_str).to_owned();
+                        let families = writers.iter().map(family).collect();
+                        if let Some(told) = self.told(item, head, families, text.clone()) {
+                            self.hub.tell(id, &told)?;
+                        }
                         self.hub.write_verdict(id, head, &text).map(|()| true)
                     },
                 )?;
@@ -970,6 +1002,23 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     fn family(&self, name: &str) -> Option<&String> {
         let mut agents = self.settings.writers.iter().chain(&self.settings.reviewers);
         agents.find(|agent| agent.name == name).map(|agent| &agent.family)
+    }
+
+    /// `None` if nobody reviewed it.
+    fn told(&self, item: &Item, head: &str, mut writers: Vec<String>, text: String) -> Option<Told> {
+        let Some(Review::By(reviewer)) = &item.review else {
+            return None;
+        };
+        writers.sort();
+        writers.dedup();
+        Some(Told {
+            head: head.to_owned(),
+            offered: item.offered.is_some(),
+            passed: item.findings.is_none() || item.offered.is_none(),
+            text,
+            reviewer: self.family(reviewer).map_or("unknown", String::as_str).to_owned(),
+            writers,
+        })
     }
 
     /// The verdict in words. It says so if the review was not independent.

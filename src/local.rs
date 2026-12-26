@@ -9,7 +9,7 @@ use std::{
 use shipru_core::ItemId;
 
 use crate::{
-    engine::{Blocked, Hub, Issue, Offer, Pull, PullState, Trouble},
+    engine::{Blocked, Hub, Issue, Offer, Pull, PullState, Told, Trouble},
     git::{Remote, Repo},
     workshop::Source,
 };
@@ -113,6 +113,9 @@ impl Hub for &Local {
         Ok(false)
     }
     fn has_comment(&self, _: &ItemId, _: &str) -> Result<bool, Trouble> {
+        Ok(false)
+    }
+    fn tell(&self, _: &ItemId, _: &Told) -> Result<bool, Trouble> {
         Ok(false)
     }
     fn comment(&self, _: &ItemId, _: &str, text: &str) -> Result<(), Trouble> {

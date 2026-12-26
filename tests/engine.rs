@@ -15,7 +15,7 @@ use shipru::{
     alert::Alerts,
     engine::{
         Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Offer, Pull, PullState, ReviewBy, Session, Settings,
-        Trouble, Workshop,
+        Told, Trouble, Workshop,
     },
     ledger::{Ledger, Reader},
 };
@@ -72,6 +72,10 @@ struct State {
     together: usize,
     /// GitHub doesn't answer.
     dark: bool,
+    /// The operator's program: what it got, whether there is one, and whether it fails.
+    told: Vec<Told>,
+    tells: bool,
+    deaf: bool,
     /// GitHub doesn't say whether a verdict is there.
     mute: bool,
     /// Crash at this call to the outside, before it or after it.
@@ -180,6 +184,15 @@ impl Hub for &World {
                     state: PullState::Open,
                 },
             );
+        })
+    }
+    fn tell(&self, _: &ItemId, told: &Told) -> Result<bool, Trouble> {
+        self.call(|s| {
+            if s.deaf {
+                return Err(REFUSED);
+            }
+            s.told.push(told.clone());
+            Ok(s.tells)
         })
     }
     fn has_verdict(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
@@ -547,6 +560,63 @@ fn a_pull_request_of_others_is_judged_by_its_own_kind_or_twice_or_changed() {
     let reader = Reader::open(&setup.dir.path().join("shipru.db")).unwrap();
     let total = shipru::metrics::Metrics::of(&reader.entries().unwrap(), 0, 0).total;
     assert_eq!((total.reviewed, total.taken, total.faults.draft), (2, 0, 0));
+}
+
+#[test]
+fn a_verdict_that_the_operators_program_never_gets_or_that_names_the_wrong_reviewer() {
+    let told = |head: &str, offered, passed, writers: &[&str]| {
+        let writers: Vec<_> = writers.iter().map(ToString::to_string).collect();
+        (head.to_owned(), offered, passed, "green".to_owned(), writers)
+    };
+    let got = |setup: &Setup| {
+        let state = setup.world.state();
+        let all = state.told.iter().cloned();
+        all.map(|t| (t.head, t.offered, t.passed, t.reviewer, t.writers))
+            .collect::<Vec<_>>()
+    };
+    let setup = Setup::new();
+    setup.world.state().tells = true;
+    setup.world.state().deaf = true;
+    setup.drive();
+    assert_eq!(
+        setup.changes(),
+        ["push c1", "open pull"],
+        "nothing merges before it knows"
+    );
+    setup.world.state().deaf = false;
+    setup.drive();
+    assert_eq!(setup.changes(), ["push c1", "open pull", "verdict c1", "merge c1"]);
+    let mut own = told("c1", false, true, &["red"]);
+    own.3 = "blue".into();
+    assert_eq!(got(&setup), [own]);
+
+    let setup = Setup::new();
+    setup.world.state().tells = true;
+    setup.world.state().issues.clear();
+    setup.world.state().offer = Some(Offer {
+        issue: Issue {
+            label: Some("1".into()),
+            offered: true,
+            ..Issue::default()
+        },
+        head: "p1".into(),
+        families: vec!["red".into(), "blue".into()],
+    });
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![Finding {
+            file: "a".into(),
+            line: 3,
+            problem: "wrong".into(),
+        }],
+    })];
+    setup.drive();
+    assert_eq!(got(&setup), [told("p1", true, false, &["blue", "red"])]);
+    assert_eq!(setup.world.state().told[0].text, "a:3: wrong");
+    assert_eq!(
+        setup.changes(),
+        Vec::<String>::new(),
+        "it takes the place of the comment"
+    );
 }
 
 #[test]

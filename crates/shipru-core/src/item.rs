@@ -173,7 +173,7 @@ pub struct Item {
     pub findings: Option<String>,
     /// Reviewers that gave no usable verdict on `head`.
     pub no_verdict: Vec<String>,
-    /// How `head` got past review.
+    /// Who reviewed `head`, or why nobody did. It passed, unless an offered one has `findings`.
     pub review: Option<Review>,
     /// Shipru asked GitHub to merge `head`.
     pub asked: bool,
@@ -185,7 +185,7 @@ pub struct Item {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Review {
-    /// This agent passed it.
+    /// This agent.
     By(String),
     Skipped(Unreviewed),
 }
@@ -309,10 +309,11 @@ impl Item {
                 Event::Failed {
                     fault: Fault::Draft(_),
                     detail,
-                    ..
+                    agent,
                 },
             ) if item.offered.is_some() => Ok(Self {
                 findings: Some(detail.clone()),
+                review: agent.clone().map(Review::By),
                 ..to(Stage::Landing)
             }),
             (Stage::Landing, Event::Answered { head }) if same_head(head) && item.offered.is_some() => {

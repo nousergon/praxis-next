@@ -29,7 +29,7 @@ You get a branch that passed your check, with the review printed above it, or th
 1. Sign in with GitHub's own `gh auth login`, or put a token in `GITHUB_TOKEN`.
 2. Label an issue `ready`, and start `shipru run`. It opens a reviewed pull request, and you merge it, or ask for changes there. If you may write to the repository, it writes what you ask of its newest commit, as long as the issue has a try left.
 
-With `review_label` set, that label on anyone else's pull request asks for one review, which comes as a comment.
+With `review_label` set, that label on anyone else's pull request asks for one review, which comes as a comment, or through a program of yours (`verdict_command`).
 
 To let it merge too, `shipru app` makes a GitHub App of your own with one click, and keeps its key on your machine. Put the two lines it prints into `shipru.toml`, choose the repositories, and set `level = "land"`. `shipru doctor` then prints one command for an administrator. It adds the rule that GitHub merges nothing of Shipru's without its review, and leaves everyone else's changes alone. A branch with a merge queue needs no such rule, because GitHub can't ask for the review there: Shipru puts only what passed into the queue. From then on Shipru asks GitHub to merge what passed. Each repository can have its own level. An issue that GitHub shows as blocked by another waits until that one is closed.
 

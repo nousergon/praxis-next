@@ -9,7 +9,9 @@ mod sign_in;
 use std::{
     collections::{BTreeMap, HashMap},
     fmt::Write as _,
+    fs::{self, File},
     path::PathBuf,
+    process::{Command, Stdio},
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -26,6 +28,12 @@ pub use self::{
     sign_in::{App, SignIn},
 };
 
+/// How long the operator's program may take to pass on a verdict. It may have to wait for GitHub's own checks.
+const TOLD: Duration = Duration::from_secs(600);
+/// How many characters of a verdict it gets. Linux takes no variable above 128 KiB.
+const TEXT: usize = 30_000;
+/// How much of what it said is kept.
+const SAID: usize = 2_000;
 /// GitHub's address for programs.
 pub const API: &str = "https://api.github.com";
 use self::{
@@ -33,7 +41,7 @@ use self::{
     sign_in::Purpose,
 };
 use crate::{
-    engine::{Blocked, Hub, Issue, Offer, Pull, PullState, Trouble},
+    engine::{Blocked, Hub, Issue, Offer, Pull, PullState, Told, Trouble},
     git::{self, Remote, Repo},
     workshop::{Source, tail},
 };
@@ -197,6 +205,7 @@ pub struct Github {
     people: Vec<String>,
     /// Where our copies of the code are.
     folder: PathBuf,
+    verdict_command: Vec<String>,
     access: Mutex<HashMap<(String, String), (bool, Instant)>>,
 }
 
@@ -221,6 +230,7 @@ impl Github {
             trusted,
             people: vec![],
             folder,
+            verdict_command: vec![],
             access: Mutex::default(),
         }
     }
@@ -229,6 +239,11 @@ impl Github {
     pub fn listen_to(&mut self, linear: Linear, people: Vec<String>) {
         self.linear = Some(linear);
         self.people = people;
+    }
+
+    /// A program of the operator's gets every verdict too.
+    pub fn tell_verdicts_to(&mut self, command: Vec<String>) {
+        self.verdict_command = command;
     }
 
     /// Linear, if the issue is there.
@@ -599,6 +614,50 @@ impl Hub for &Github {
             SignIn::Token(_) => entry["context"] == VERDICT && entry["state"] == "success",
         };
         Ok(answer[list].as_array().unwrap_or(&empty).iter().any(passed))
+    }
+
+    fn tell(&self, id: &ItemId, told: &Told) -> Result<bool, Trouble> {
+        let Some((program, args)) = self.verdict_command.split_first() else {
+            return Ok(false);
+        };
+        let pull = if told.offered {
+            id.number()
+        } else {
+            self.open(id)?.1.number
+        };
+        let failed = |error: &dyn std::fmt::Display| trouble(Ours::Refused, format!("verdict_command: {error}"));
+        // A pipe would block a program that says much.
+        let place = self.folder.join(format!("verdict-{}.log", id.key()));
+        let said = File::create(&place).map_err(|error| failed(&error))?;
+        let mut child = Command::new(program)
+            .args(args)
+            .env("REPO", id.repo())
+            .env("PULL", pull.to_string())
+            .env("HEAD", &told.head)
+            .env("VERDICT", if told.passed { "PASS" } else { "FAIL" })
+            .env("REVIEWER", &told.reviewer)
+            .env("WRITERS", told.writers.join(" "))
+            .env("TEXT", shorten(&told.text, TEXT).replace('\0', ""))
+            .stdin(Stdio::null())
+            .stdout(said.try_clone().map_err(|error| failed(&error))?)
+            .stderr(said)
+            .spawn()
+            .map_err(|error| failed(&error))?;
+        let began = Instant::now();
+        let status = loop {
+            match child.try_wait().map_err(|error| failed(&error))? {
+                Some(status) => break Some(status),
+                None if began.elapsed() < TOLD => std::thread::sleep(Duration::from_millis(50)),
+                None => break child.kill().and_then(|()| child.wait()).ok().and(None),
+            }
+        };
+        let said = fs::read_to_string(&place).unwrap_or_default();
+        let _ = fs::remove_file(&place);
+        match status {
+            Some(status) if status.success() => Ok(true),
+            Some(status) => Err(failed(&format!("{status}: {}", tail(&said, SAID)))),
+            None => Err(failed(&"it took too long")),
+        }
     }
 
     fn write_verdict(&self, id: &ItemId, head: &str, text: &str) -> Result<(), Trouble> {

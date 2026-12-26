@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::{Value, json};
 use shipru::{
-    engine::{Blocked, Hub, PullState, Trouble},
+    engine::{Blocked, Hub, PullState, Told, Trouble},
     github::{App, Github, Labels, Linear, Registration, SignIn, VERDICT},
 };
 use shipru_core::{Draft, Issue, ItemId, Ours};
@@ -566,6 +566,45 @@ fn a_verdict_that_someone_else_can_write_or_a_token_that_can_do_too_much() {
         tokens[1],
         json!({ "repositories": ["r"], "permissions": { "checks": "write" } })
     );
+}
+
+#[test]
+fn a_verdict_for_the_wrong_pull_request_or_one_that_was_refused_and_counts_as_told() {
+    let told = Told {
+        head: "c9".into(),
+        offered: false,
+        passed: false,
+        text: "a:3: wrong\0".into(),
+        reviewer: "openai".into(),
+        writers: vec!["anthropic".into(), "deepseek".into()],
+    };
+    let mut setup = Setup::with(
+        issue(user("owner"), json!([]), &[]),
+        json!([pull(9, "OPEN", None, false)]),
+    );
+    assert!(!(&setup.github).tell(&id(), &told).unwrap(), "there is no such program");
+    let folder = TempDir::new().unwrap();
+    let got = folder.path().join("got");
+    let say = format!(
+        r#"echo "$REPO $PULL $HEAD $VERDICT $REVIEWER $WRITERS $TEXT" >> {}"#,
+        got.display()
+    );
+    let run = |script: &str| ["/bin/sh", "-c", script].map(str::to_owned).to_vec();
+    setup.github.tell_verdicts_to(run(&say));
+    assert!((&setup.github).tell(&id(), &told).unwrap());
+    let offered = Told {
+        offered: true,
+        passed: true,
+        ..told.clone()
+    };
+    assert!((&setup.github).tell(&id(), &offered).unwrap());
+    let got = std::fs::read_to_string(got).unwrap();
+    let [own, others] = [("9", "FAIL"), ("7", "PASS")]
+        .map(|(pull, said)| format!("o/r {pull} c9 {said} openai anthropic deepseek a:3: wrong"));
+    assert_eq!(got.lines().collect::<Vec<_>>(), [own, others]);
+    setup.github.tell_verdicts_to(run("echo no such head >&2; exit 1"));
+    let refused = (&setup.github).tell(&id(), &told).unwrap_err();
+    assert!(refused.detail.contains("no such head"), "{}", refused.detail);
 }
 
 #[test]
