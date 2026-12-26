@@ -143,7 +143,7 @@ impl Hub for &World {
     fn pushed(&self, id: &ItemId) -> Result<Option<String>, Trouble> {
         Ok(self.call(|s| s.branch.get(id).cloned()))
     }
-    fn push(&self, id: &ItemId, head: &str) -> Result<bool, Trouble> {
+    fn push(&self, id: &ItemId, head: &str, _: bool) -> Result<bool, Trouble> {
         if self.state().overtaken {
             return Ok(false);
         }
@@ -229,6 +229,9 @@ impl Workshop for &World {
     }
     fn held(&self, _: &ItemId, _: &str) -> Result<Vec<String>, Failure> {
         Ok(self.call(|s| s.held.clone()))
+    }
+    fn changes_workflows(&self, _: &ItemId, _: &str) -> Result<bool, Failure> {
+        Ok(self.call(|s| s.held.iter().any(|file| file.starts_with(".github/workflows"))))
     }
     fn write(
         &self,
@@ -890,6 +893,28 @@ fn a_change_to_the_rules_that_merges_by_itself_or_waits_without_a_word() {
         assert_eq!(state.comments.len(), 1, "{:?}", state.comments);
         assert!(state.comments[0].contains(".github/ci.yml"));
     }
+}
+
+#[test]
+fn a_workflow_that_runs_before_anyone_reviewed_it() {
+    let mut setup = Setup::new();
+    // Not even a label that excuses other changes.
+    setup.settings.unreviewed_labels = vec!["easy".into()];
+    setup.world.state().issues.get_mut(&id()).unwrap().labels = vec!["easy".into()];
+    setup.world.state().held = vec![".github/workflows/ci.yml".into()];
+    let finding = Finding {
+        file: ".github/workflows/ci.yml".into(),
+        line: 1,
+        problem: "it prints a secret".into(),
+    };
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![finding],
+    })];
+    setup.drive();
+    setup.drive();
+    let state = setup.world.state();
+    assert_eq!(state.asked.iter().filter(|asked| asked.contains("reviews")).count(), 2);
+    assert_eq!(state.changes, ["push c2", "open pull", "verdict c2", "comment"]);
 }
 
 #[test]

@@ -469,12 +469,17 @@ impl Hub for &Github {
         Ok(self.look(id)?.branch.map(|branch| branch.target.oid))
     }
 
-    fn push(&self, id: &ItemId, head: &str) -> Result<bool, Trouble> {
+    fn push(&self, id: &ItemId, head: &str, workflows: bool) -> Result<bool, Trouble> {
         // GitHub was asked to merge the last commit. It must not take this one before it has passed too.
         self.call_off(id)?;
         let repo = Repo::open(&self.folder, id.repo())?;
+        let purpose = if workflows {
+            Purpose::PushWorkflows
+        } else {
+            Purpose::Push
+        };
         let remote = Remote {
-            token: Some(self.token(id.repo(), Purpose::Push)?),
+            token: Some(self.token(id.repo(), purpose)?),
             ..address(id.repo())
         };
         repo.push(&remote, &id.key(), head)

@@ -67,6 +67,7 @@ impl Setup {
             env: vec![],
             hold: vec![".github".into(), "*.lock".into()],
             hold_command: vec![],
+            workflows: false,
             tests: vec![],
             test_settings: vec![],
             install: None,
@@ -330,6 +331,19 @@ fn a_draft_that_can_not_be_pushed_or_must_not_be() {
         let history = git(&repo, &["log", "-p", "--format=%H", &head]);
         assert!(!history.contains(key) && !history.contains("a.yml"), "{act}");
     }
+}
+
+#[test]
+fn a_workflow_that_an_earlier_draft_left_in_the_history_goes_unseen() {
+    let mut setup = Setup::new("mkdir -p .github/workflows; echo x > .github/workflows/a.yml", "Done");
+    setup.shop.projects.get_mut("o/r").unwrap().workflows = true;
+    let first = setup.written().head;
+    assert!(setup.shop.changes_workflows(&setup.id, &first).unwrap());
+    // GitHub refuses the push of any commit that touches one, unless it was told.
+    setup.act("rm -r .github; echo new > new.txt");
+    let second = setup.written().head;
+    assert_eq!(setup.shop.held(&setup.id, &second).unwrap(), [""; 0]);
+    assert!(setup.shop.changes_workflows(&setup.id, &second).unwrap());
 }
 
 #[test]

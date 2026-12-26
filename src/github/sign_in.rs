@@ -21,13 +21,15 @@ const KEPT: Duration = Duration::from_secs(45 * 60);
 pub(super) enum Purpose {
     Read,
     Push,
+    /// Only for a repository whose settings allow it, so an app needs it only then.
+    PushWorkflows,
     Talk,
     Verdict,
     Merge,
 }
 
 impl Purpose {
-    /// What the app must be allowed for all of them together.
+    /// What every app must be allowed for its work.
     pub(super) fn all() -> Value {
         let mut all = json!({});
         for purpose in [Self::Read, Self::Push, Self::Talk, Self::Verdict, Self::Merge] {
@@ -46,6 +48,7 @@ impl Purpose {
                 json!({ "contents": "read", "issues": "read", "pull_requests": "read", "checks": "read", "statuses": "read", "actions": "read" })
             }
             Self::Push => json!({ "contents": "write" }),
+            Self::PushWorkflows => json!({ "contents": "write", "workflows": "write" }),
             Self::Talk => json!({ "issues": "write", "pull_requests": "write", "contents": "read" }),
             Self::Verdict => json!({ "checks": "write" }),
             Self::Merge => json!({ "contents": "write", "pull_requests": "write" }),

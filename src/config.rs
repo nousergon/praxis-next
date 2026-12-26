@@ -128,6 +128,9 @@ struct Repository {
     /// repository's name. It is no shell line, where a failure can go unseen.
     #[serde(default)]
     hold_command: Vec<String>,
+    /// Lets a draft change GitHub's workflow files. Nothing of it is pushed before a review, and a person merges it.
+    #[serde(default)]
+    workflows: bool,
     /// Where its tests are: folders, files and patterns. Only `shipru compare` needs it.
     #[serde(default)]
     tests: Vec<String>,
@@ -270,6 +273,9 @@ impl Config {
         for repo in &config.repo {
             if repo.name.split('/').filter(|part| !part.is_empty()).count() != 2 {
                 return Err(wrong(format!("the repository {:?} is not owner/name", repo.name)));
+            }
+            if repo.workflows && config.roles.review_by == ReviewBy::Off {
+                return Err(wrong("workflows = true needs a review, and review_by is \"off\""));
             }
             let same = |other: &&Repository| other.name.eq_ignore_ascii_case(&repo.name);
             if config.repo.iter().filter(same).count() > 1 {
@@ -458,6 +464,7 @@ impl Config {
                     .chain(repo.hold.clone())
                     .collect(),
                 hold_command: repo.hold_command.clone(),
+                workflows: repo.workflows,
                 tests: repo.tests.clone(),
                 test_settings: repo.test_settings.clone(),
                 install: install.transpose()?,

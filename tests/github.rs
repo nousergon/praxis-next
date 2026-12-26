@@ -371,7 +371,7 @@ fn a_new_draft_that_merges_because_the_last_one_was_allowed_to() {
         }),
     );
     // While GitHub would still merge whatever arrives, nothing is pushed.
-    let refused = (&setup.github).push(&id(), "c10").unwrap_err();
+    let refused = (&setup.github).push(&id(), "c10", false).unwrap_err();
     assert_eq!(refused.what, Ours::Unreachable);
     assert!(refused.detail.contains("graphql"), "{}", refused.detail);
 }
