@@ -130,7 +130,8 @@ pub trait Source: Sync {
 
 pub struct Shop<S> {
     pub dir: PathBuf,
-    /// Where what the projects download is kept, for everything that works here.
+    /// Where what the projects download is kept. Only what installs the default branch's packages, now or as it once was,
+    /// may share it, because everything that runs for the project trusts it.
     pub installed: PathBuf,
     pub source: S,
     pub programs: HashMap<String, Program>,
@@ -558,13 +559,16 @@ impl<S: Source> Shop<S> {
         gone(&self.dir.join("rooms"))
     }
 
-    /// Deletes a project's downloads once they take more than this many bytes. Each new version of a package adds to them,
-    /// and nothing takes the old ones out. Only for before the work begins, because everything that runs reads them.
+    /// Deletes a project's downloads once they take more than this many bytes, or once it isn't in the settings any more.
+    /// Each new version of a package adds to them, and nothing takes the old ones out. Only for before the work begins,
+    /// because everything that runs reads them.
     pub fn drop_downloads(&self, above: u64) -> io::Result<()> {
-        for name in self.projects.keys() {
-            let kept = self.installed.join(name);
-            if size(&kept)? > above {
-                gone(&kept)?;
+        for owner in folders(&self.installed)? {
+            for kept in folders(&owner)? {
+                let ours = |name: &String| self.installed.join(name) == kept;
+                if !self.projects.keys().any(ours) || size(&kept)? > above {
+                    gone(&kept)?;
+                }
             }
         }
         Ok(())
@@ -870,20 +874,32 @@ fn gone(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// How many bytes a folder takes on the disk. A link counts, and what it leads to doesn't.
-fn size(folder: &Path) -> io::Result<u64> {
+/// The folders in a folder, without links to others. None if it isn't there.
+fn folders(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        entries => entries?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        entries => entries?.collect::<io::Result<Vec<_>>>()?,
     };
-    entries
-        .map(|entry| {
-            let entry = entry?;
-            let about = entry.metadata()?;
-            let below = if about.is_dir() { size(&entry.path())? } else { 0 };
-            Ok(about.blocks() * 512 + below)
-        })
-        .sum()
+    let real = |entry: &fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir());
+    Ok(entries
+        .iter()
+        .filter(|entry| real(entry))
+        .map(fs::DirEntry::path)
+        .collect())
+}
+
+/// How many bytes everything in a folder takes on the disk. A link counts, and what it leads to doesn't.
+fn size(folder: &Path) -> io::Result<u64> {
+    let mut sum = 0;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let about = entry.metadata()?;
+        sum += about.blocks() * 512;
+        if about.is_dir() {
+            sum += size(&entry.path())?;
+        }
+    }
+    Ok(sum)
 }
 
 /// Two folders for one step, deleted when it ends.

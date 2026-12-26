@@ -214,6 +214,11 @@ fn what_nobody_needs_any_more_fills_the_disk() {
     assert_eq!(fs::read_dir(&setup.shop.dir).unwrap().count(), 0);
     assert!(kept.exists());
 
+    let former = setup.shop.installed.join("o/former");
+    fs::create_dir_all(&former).unwrap();
+    setup.shop.drop_downloads(1 << 20).unwrap();
+    assert!(kept.exists() && !former.exists());
+
     setup.shop.drop_downloads(9000).unwrap();
     assert!(!kept.exists());
 }

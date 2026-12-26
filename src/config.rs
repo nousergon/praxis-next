@@ -271,7 +271,7 @@ impl Config {
             return Err(wrong("review_label needs a review, and review_by is \"off\""));
         }
         for repo in &config.repo {
-            if repo.name.split('/').filter(|part| !part.is_empty()).count() != 2 {
+            if format!("{}#1", repo.name).parse::<ItemId>().is_err() {
                 return Err(wrong(format!("the repository {:?} is not owner/name", repo.name)));
             }
             if repo.workflows && config.roles.review_by == ReviewBy::Off {

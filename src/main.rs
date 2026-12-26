@@ -509,6 +509,8 @@ fn attempt(config: &Config, issue: &Path, code: &Path) -> Result<(), Box<dyn Err
     let local = &Local::new(code.canonicalize()?, folder.clone(), &text);
     let mut shop = config.shop(local, Arc::clone(&stop), variable)?;
     shop.dir.clone_from(&folder);
+    // Nobody has reviewed the code here, so nothing else may run what it installs.
+    shop.installed = folder.join("installed");
     let records = folder.join("ledger.db");
     let mut ledger = Ledger::open(&records)?;
     let id = config.first(free_number(code).map_err(|trouble| trouble.detail)?)?;
