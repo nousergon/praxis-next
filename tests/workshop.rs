@@ -341,6 +341,15 @@ fn a_draft_blamed_for_a_test_that_can_not_pass_here() {
     assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
     let told = failure.detail.lines().next().unwrap();
     assert!(told.ends_with("alone: server.sh ***"), "{told}");
+
+    // This one fails only the first time.
+    setup.publish("same.sh", r#"test -n "$TESTS""#);
+    setup.act("echo four >> kept.txt");
+    let unlucky = setup.written().head;
+    let failure = setup.shop.check(&setup.id, &unlucky).unwrap_err();
+    assert_eq!(failure.fault, Fault::Ours(Ours::BrokenBase));
+    let told = failure.detail.lines().next().unwrap();
+    assert!(told.ends_with("same code: same.sh ***"), "{told}");
 }
 
 #[test]

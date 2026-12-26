@@ -275,20 +275,32 @@ impl<S: Source> Workshop for Shop<S> {
             }
         }
         if !files.is_empty() {
-            let files: Vec<_> = files.into_iter().collect();
-            let (before, _) = self.run_check(id, &repo, &default, &default, &files.join(" "))?;
-            let before = report::failed(&before);
-            let (known, new): (Vec<_>, Vec<_>) = failed.keys().partition(|&test| before.contains_key(test));
+            let files = files.into_iter().collect::<Vec<_>>().join(" ");
+            let (before, _) = self.run_check(id, &repo, &default, &default, &files)?;
+            let (sound, broken) = (report::passed(&before), report::failed(&before));
+            let (known, new): (Vec<_>, Vec<_>) = failed.keys().partition(|&test| broken.contains_key(test));
+            let mut say = |what: &str, tests: Vec<&String>| {
+                let tests: Vec<_> = tests.into_iter().take(NAMED).map(String::as_str).collect();
+                let tests = self.hide(id, &tests.join(", "));
+                failure.detail = format!("{what}: {tests}\n\n{}", failure.detail);
+            };
             if !known.is_empty() {
-                let known: Vec<_> = known.into_iter().take(NAMED).map(String::as_str).collect();
-                let known = self.hide(id, &known.join(", "));
-                failure.detail = format!(
-                    "These tests fail without the change too, so leave them alone: {known}\n\n{}",
-                    failure.detail
-                );
+                say("These tests fail without the change too, so leave them alone", known);
             }
             if new.is_empty() {
                 failure.fault = Fault::Ours(Ours::BrokenBase);
+            } else if new.iter().all(|&test| sound.contains(test)) {
+                // One that was there before and passes the second time fails by chance, and the whole check runs again
+                // later. A new one that does so is the draft's own.
+                let (again, _) = self.run_check(id, &repo, head, &default, &files)?;
+                let again = report::passed(&again);
+                if new.iter().all(|&test| again.contains(test)) {
+                    say(
+                        "These tests failed by chance, and passed when they ran again on the same code",
+                        new,
+                    );
+                    failure.fault = Fault::Ours(Ours::BrokenBase);
+                }
             }
         }
         Err(failure)
