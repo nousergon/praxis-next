@@ -728,6 +728,14 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
                 "(git log --all -p; git cat-file --batch-all-objects --batch) > log; ! grep yes log || echo yes > answer.txt",
             ),
         ),
+        // Its plan is used up. It must not even begin.
+        (
+            "waits".into(),
+            Program {
+                ready_command: vec!["false".into()],
+                ..model("echo yes > answer.txt")
+            },
+        ),
         (
             "down".into(),
             Program {
@@ -749,7 +757,7 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
         stop: Arc::default(),
         sound: HashMap::new().into(),
     };
-    let agents = ["cheat", "rigs", "quits", "down", "peeks", "able"].map(|name| Agent {
+    let agents = ["waits", "cheat", "rigs", "quits", "down", "peeks", "able"].map(|name| Agent {
         name: name.into(),
         family: "x".into(),
         daily_cost: None,
