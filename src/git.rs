@@ -121,8 +121,20 @@ impl Repo {
         };
         match self.catch_up(key, &last, default)? {
             Some(merged) => Ok(merged),
-            None => self.join(&format!("{default}^{{tree}}"), &last, default),
+            None => self.drop_draft(&last, default),
         }
+    }
+
+    /// Starts an issue again from the default branch. Its branch still moves forward, so GitHub takes it, but nothing of
+    /// the drafts so far is left in the code.
+    pub fn start_over(&self, key: &str, default: &str) -> Result<(), Trouble> {
+        let Some(last) = self.last(key)? else { return Ok(()) };
+        let empty = self.drop_draft(&last, default)?;
+        self.git(["update-ref", &draft_ref(key), &empty]).map(drop)
+    }
+
+    fn drop_draft(&self, last: &str, default: &str) -> Result<String, Trouble> {
+        self.join(&format!("{default}^{{tree}}"), last, default)
     }
 
     /// Who wrote what an issue's branch holds, as each commit says in its message. The next draft builds on all of it.
@@ -132,20 +144,27 @@ impl Repo {
             return Ok(vec![]);
         };
         let range = format!("refs/shipru/default..{last}");
-        let names = self.git([
+        let commits = self.git([
             "log",
-            "--reverse",
-            "--no-merges",
-            "--format=by %(trailers:key=Written-by,valueonly,separator=%x20)",
+            "--first-parent",
+            "--format=%T %P|%(trailers:key=Written-by,valueonly,separator=%x20)",
             &range,
         ])?;
         let mut writers: Vec<String> = Vec::new();
-        for line in names.lines() {
-            let name = Some(line.trim_start_matches("by").trim())
-                .filter(|name| !name.is_empty())
-                .unwrap_or("?");
+        // The newest comes first.
+        for line in commits.lines() {
+            let (what, name) = line.split_once('|').unwrap_or((line, ""));
+            let (tree, parents) = what.split_once(' ').unwrap_or((what, ""));
+            if let Some((_, default)) = parents.split_once(' ') {
+                // Taking in new code writes nothing. If all that is left is that code, nobody before it counts.
+                if self.git(["rev-parse", &format!("{default}^{{tree}}")])? == tree {
+                    break;
+                }
+                continue;
+            }
+            let name = Some(name.trim()).filter(|name| !name.is_empty()).unwrap_or("?");
             if !writers.iter().any(|known| known == name) {
-                writers.push(name.to_owned());
+                writers.insert(0, name.to_owned());
             }
         }
         Ok(writers)

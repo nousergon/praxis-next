@@ -447,6 +447,14 @@ fn a_writer_is_forgotten_whose_lines_the_next_draft_keeps() {
     );
     git(&repo, &["update-ref", draft, old.trim()]);
     assert_eq!(writers(&setup), ["fake", "other", "?"]);
+
+    // Nothing of theirs is left after a new start, and the branch still only moves forward.
+    let before = git(&repo, &["rev-parse", draft]);
+    setup.shop.start_over(&setup.id).unwrap();
+    assert_eq!(writers(&setup), [""; 0]);
+    let next = write(&setup, "other").unwrap();
+    assert_eq!((next.files, writers(&setup)), (1, vec!["other".to_owned()]));
+    git(&repo, &["merge-base", "--is-ancestor", before.trim(), &next.head]);
 }
 
 #[test]

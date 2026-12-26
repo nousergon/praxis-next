@@ -374,6 +374,11 @@ impl<S: Source> Workshop for Shop<S> {
         self.repo(id)?.writers(&id.key())
     }
 
+    fn start_over(&self, id: &ItemId) -> Result<(), Trouble> {
+        let (repo, default) = self.update(id)?;
+        repo.start_over(&id.key(), &default)
+    }
+
     fn changes_workflows(&self, id: &ItemId, head: &str) -> Result<bool, Failure> {
         let (repo, default) = self.update(id)?;
         Ok(!repo.workflows(&default, head)?.is_empty())

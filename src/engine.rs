@@ -189,6 +189,8 @@ pub trait Workshop: Sync {
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure>;
     /// Every agent that wrote into the branch of this item. A new draft builds on the last one.
     fn writers(&self, id: &ItemId) -> Result<Vec<String>, Trouble>;
+    /// Leaves nothing of its drafts in the code, so none of their writers counts any more.
+    fn start_over(&self, id: &ItemId) -> Result<(), Trouble>;
     /// Whether it changes workflow files. GitHub runs those with the repository's secrets as soon as they are pushed, so
     /// nothing may leave this machine before a review has passed it.
     fn changes_workflows(&self, id: &ItemId, head: &str) -> Result<bool, Failure>;
@@ -761,7 +763,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return self.stop(id, item, StopReason::OutOfAttempts);
         }
         // A draft that nobody may review can't land, so it isn't written. It builds on what others wrote before it.
-        let before = self.barred(&self.workshop.writers(id)?);
+        let wrote = self.workshop.writers(id)?;
+        let before = self.barred(&wrote);
         let usable = |writer: &&Agent| {
             !writer.not_for.iter().any(|label| issue.labels.contains(label))
                 && (self.skips_review(issue).is_some()
@@ -772,7 +775,13 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         };
         let mut writers: Vec<_> = self.settings.writers.iter().filter(usable).collect();
         if writers.is_empty() {
-            return self.stop(id, item, StopReason::NoAgent);
+            if wrote.is_empty() {
+                return self.stop(id, item, StopReason::NoAgent);
+            }
+            // Every family has a part in the last draft, so nobody is left to review the next one. Then it doesn't build
+            // on that, and its writer still hears what was wrong.
+            self.workshop.start_over(id)?;
+            return Ok(Next::Again);
         }
         if let Some(choice) = &self.settings.choice
             && let Err(error) = choice.sort(&mut writers, &issue.labels)
