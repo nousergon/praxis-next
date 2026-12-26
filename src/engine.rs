@@ -142,7 +142,7 @@ pub trait Hub: Sync {
 
     /// Marks the pull request as waiting for a person, if the settings have a label for that.
     fn hand_over(&self, id: &ItemId) -> Result<(), Trouble>;
-    /// What keeps this commit from ever merging, if anything does.
+    /// What keeps this commit from ever merging, if anything does. A person who asks for changes is such a thing.
     fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble>;
 
     /// `mark` is hidden in the comment and finds it again.
