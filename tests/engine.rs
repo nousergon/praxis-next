@@ -65,6 +65,9 @@ struct State {
     leaks: bool,
     /// Someone else pushed to the branch.
     overtaken: bool,
+    /// How often GitHub still shows the pull request at the commit before the last one, and that commit.
+    late: u32,
+    before: Option<String>,
     /// How often a draft finds newer code to take in.
     moved: u32,
     /// What each session was allowed to cost, and how many must have begun before the first one ends.
@@ -165,13 +168,20 @@ impl Hub for &World {
         self.change(format!("push {head}"), |s| {
             s.branch.insert(id.clone(), head.into());
             if let Some(pull) = s.pulls.get_mut(id) {
-                pull.head = head.into();
+                s.before = Some(std::mem::replace(&mut pull.head, head.into()));
             }
         })?;
         Ok(true)
     }
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble> {
-        Ok(self.call(|s| s.pulls.get(id).cloned()))
+        Ok(self.call(|s| {
+            let mut pull = s.pulls.get(id).cloned();
+            if let (Some(pull), Some(before), 1..) = (&mut pull, &s.before, s.late) {
+                pull.head.clone_from(before);
+                s.late -= 1;
+            }
+            pull
+        }))
     }
     fn open_pull(&self, id: &ItemId, _: &str, _: &str) -> Result<(), Trouble> {
         self.change("open pull".into(), |s| {
@@ -1066,6 +1076,22 @@ fn what_someone_else_pushes_or_nobody_wants_merges_because_we_had_asked() {
         assert_eq!(setup.changes()[4], "call off", "{change}");
         assert!(setup.world.state().merging.is_empty());
     }
+}
+
+#[test]
+fn a_push_that_github_shows_late_looks_like_someone_elses() {
+    let setup = Setup::new();
+    let mut state = setup.world.state();
+    state.issues.get_mut(&id()).unwrap().labels = vec!["small".into()];
+    state.blocked = vec![Blocked::Draft(Draft::Conflict, "it moved".into())];
+    // Once while it is published, and once when it should land.
+    state.late = 2;
+    drop(state);
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landing);
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed);
+    assert!(setup.world.state().comments.is_empty());
 }
 
 #[test]
