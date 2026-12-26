@@ -480,6 +480,7 @@ impl Config {
         let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
         Ok(Shop {
             dir: self.folder.clone(),
+            installed: self.folder.join("installed"),
             source,
             programs,
             projects: self.repo.iter().map(project).collect::<Result<_, _>>()?,

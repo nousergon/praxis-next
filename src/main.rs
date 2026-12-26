@@ -32,8 +32,8 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use tracing::{error, info, info_span, warn};
 use uuid::Uuid;
 
-/// How long what a project downloads is kept.
-const DOWNLOADS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How many bytes of a project's downloads are kept.
+const DOWNLOADS: u64 = 2 << 30;
 
 /// Runs any coding agent on your GitHub issues.
 #[derive(Parser)]
@@ -376,6 +376,7 @@ fn check(config: &Config, named: &[String]) -> Result<(), Box<dyn Error>> {
     shop.dir = config.folder.join("check");
     fs::create_dir_all(&shop.dir)?;
     shop.dir = shop.dir.canonicalize()?;
+    shop.drop_rooms()?;
     let known: Vec<_> = config.repos().collect();
     if let Some(name) = named.iter().find(|name| !known.contains(&name.as_str())) {
         return Err(format!("{name} is not in the settings").into());
@@ -456,8 +457,8 @@ fn work(config: &Config, ledger: &Path) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(&config.folder)?;
     // Opening it shows that no other Shipru works here.
     let ledger = Ledger::open(ledger)?;
-    if let Err(error) = shop.drop_downloads(DOWNLOADS) {
-        warn!(%error, "old downloads can't be deleted");
+    if let Err(error) = shop.drop_rooms().and_then(|()| shop.drop_downloads(DOWNLOADS)) {
+        warn!(%error, "old files can't be deleted");
     }
     let engine = Engine::new(ledger, github, shop, config.settings()?, config.alerts(variable)?);
     info!("working");
@@ -489,6 +490,7 @@ fn compare(
     let folder = folder.canonicalize()?;
     let mut shop = config.shop(Past(folder.clone()), stopped_by_signals()?, variable)?;
     shop.dir = folder;
+    shop.drop_rooms()?;
     let agents = config.writers(agents)?;
     let github = &config.github(variable)?;
     compare::run(&github, |id| github.issue(id), &shop, &agents, &tasks, times, book)

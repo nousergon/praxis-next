@@ -77,6 +77,7 @@ impl Setup {
         let minute = Duration::from_secs(60);
         let shop = Shop {
             dir: dir.path().join("shipru"),
+            installed: dir.path().join("shipru/installed"),
             source: Folder(origin),
             programs: HashMap::from([("fake".into(), program)]),
             projects: HashMap::from([("o/r".into(), project)]),
@@ -194,14 +195,26 @@ fn a_draft_that_misses_files_or_is_not_counted() {
 }
 
 #[test]
-fn downloads_fill_the_disk_or_are_never_there() {
-    let setup = Setup::new("", "");
-    let kept = setup.shop.dir.join("installed/o/r");
-    setup.shop.drop_downloads(Duration::ZERO).unwrap();
-    fs::create_dir_all(&kept).unwrap();
-    setup.shop.drop_downloads(Duration::from_secs(3600)).unwrap();
+fn what_nobody_needs_any_more_fills_the_disk() {
+    let mut setup = Setup::new("", "");
+    let kept = setup.shop.installed.join("o/r");
+    setup.shop.drop_downloads(0).unwrap();
+    setup.shop.drop_rooms().unwrap();
+    fs::create_dir_all(kept.join("deep")).unwrap();
+    fs::write(kept.join("deep/package"), [1; 9000]).unwrap();
+    setup.shop.drop_downloads(1 << 20).unwrap();
     assert!(kept.exists());
-    setup.shop.drop_downloads(Duration::ZERO).unwrap();
+
+    // A step that was ended while it ran, and downloads from when each command had its own.
+    setup.shop.dir = setup.dir.path().join("compare");
+    for left in ["rooms/o/r/7-write/code", "installed/o/r"] {
+        fs::create_dir_all(setup.shop.dir.join(left)).unwrap();
+    }
+    setup.shop.drop_rooms().unwrap();
+    assert_eq!(fs::read_dir(&setup.shop.dir).unwrap().count(), 0);
+    assert!(kept.exists());
+
+    setup.shop.drop_downloads(9000).unwrap();
     assert!(!kept.exists());
 }
 
@@ -840,6 +853,7 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
     fs::create_dir(&folder).unwrap();
     let shop = Shop {
         dir: folder.clone(),
+        installed: setup.shop.installed.clone(),
         source: Past(folder.clone()),
         programs,
         projects: setup.shop.projects.clone(),
