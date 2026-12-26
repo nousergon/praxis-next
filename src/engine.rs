@@ -144,8 +144,10 @@ pub trait Hub: Sync {
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble>;
     fn open_pull(&self, id: &ItemId, title: &str, text: &str) -> Result<(), Trouble>;
 
-    /// Hands what a review found to the operator's own program, which may be told twice. `false` if there is none.
-    fn tell(&self, id: &ItemId, told: &Told) -> Result<bool, Trouble>;
+    /// Whether the operator has a program that wants each verdict.
+    fn tells(&self) -> bool;
+    /// Hands it what a review found. It may be told twice.
+    fn tell(&self, id: &ItemId, told: &Told) -> Result<(), Trouble>;
     fn has_verdict(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     fn write_verdict(&self, id: &ItemId, head: &str, text: &str) -> Result<(), Trouble>;
 
@@ -586,20 +588,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             None => ("PASS", self.reviewed(item, &[])),
         };
         let comment = format!("**{word} at head {head}**\n\n{text}");
-        let told = self.told(item, head, offer.families, text);
-        self.once(
-            id,
-            Action::Comment,
-            || self.hub.has_comment(id, &mark),
-            || {
-                if let Some(told) = &told
-                    && self.hub.tell(id, told)?
-                {
-                    return Ok(true);
-                }
+        if !self.tell(id, item, head, offer.families, text)? {
+            let told = || self.hub.has_comment(id, &mark);
+            self.once(id, Action::Comment, told, || {
                 self.hub.comment(id, &mark, &comment).map(|()| true)
-            },
-        )?;
+            })?;
+        }
         self.record(id, &Event::Answered { head: head.to_owned() })?;
         Ok(Next::Finished)
     }
@@ -716,17 +710,16 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 if (!land || !held.as_ref().is_ok_and(Vec::is_empty)) && !self.let_go(id, item)? {
                     return Ok(Next::Again);
                 }
-                // Our own check may be older than the operator's program, so it says nothing about that.
-                if !item.told {
+                let reviewed = matches!(item.review, Some(Review::By(_)));
+                if reviewed && !item.told && self.hub.tells() {
+                    // Whoever waits for that program's word must not see a merge before it.
+                    if !self.let_go(id, item)? {
+                        return Ok(Next::Again);
+                    }
                     let writers = self.writers(id, item)?;
                     let text = self.reviewed(item, &writers);
                     let family = |name: &String| self.family(name).map_or("unknown", String::as_str).to_owned();
-                    let told = self.told(item, head, writers.iter().map(family).collect(), text);
-                    if let Some(told) = told
-                        && self.hub.tell(id, &told)?
-                    {
-                        self.record(id, &Event::Told { head: head.to_owned() })?;
-                    }
+                    self.tell(id, item, head, writers.iter().map(family).collect(), text)?;
                 }
                 self.once(
                     id,
@@ -1010,21 +1003,37 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         agents.find(|agent| agent.name == name).map(|agent| &agent.family)
     }
 
-    /// `None` if nobody reviewed it.
-    fn told(&self, item: &Item, head: &str, mut writers: Vec<String>, text: String) -> Option<Told> {
+    /// Hands the verdict to the operator's own program, and says whether that has it. Only the ledger knows, because
+    /// what GitHub shows of us may be older than the program.
+    fn tell(
+        &self,
+        id: &ItemId,
+        item: &Item,
+        head: &str,
+        mut writers: Vec<String>,
+        text: String,
+    ) -> Result<bool, Interrupted> {
         let Some(Review::By(reviewer)) = &item.review else {
-            return None;
+            return Ok(false);
         };
+        if item.told || !self.hub.tells() {
+            return Ok(item.told);
+        }
         writers.sort();
         writers.dedup();
-        Some(Told {
-            head: head.to_owned(),
-            offered: item.offered.is_some(),
-            passed: item.findings.is_none() || item.offered.is_none(),
-            text,
-            reviewer: self.family(reviewer).map_or("unknown", String::as_str).to_owned(),
-            writers,
-        })
+        self.hub.tell(
+            id,
+            &Told {
+                head: head.to_owned(),
+                offered: item.offered.is_some(),
+                passed: item.findings.is_none() || item.offered.is_none(),
+                text,
+                reviewer: self.family(reviewer).map_or("unknown", String::as_str).to_owned(),
+                writers,
+            },
+        )?;
+        self.record(id, &Event::Told { head: head.to_owned() })?;
+        Ok(true)
     }
 
     /// The verdict in words. It says so if the review was not independent.

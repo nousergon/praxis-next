@@ -616,9 +616,13 @@ impl Hub for &Github {
         Ok(answer[list].as_array().unwrap_or(&empty).iter().any(passed))
     }
 
-    fn tell(&self, id: &ItemId, told: &Told) -> Result<bool, Trouble> {
+    fn tells(&self) -> bool {
+        !self.verdict_command.is_empty()
+    }
+
+    fn tell(&self, id: &ItemId, told: &Told) -> Result<(), Trouble> {
         let Some((program, args)) = self.verdict_command.split_first() else {
-            return Ok(false);
+            return Ok(());
         };
         let pull = if told.offered {
             id.number()
@@ -660,7 +664,7 @@ impl Hub for &Github {
         let said = fs::read_to_string(&place).unwrap_or_default();
         let _ = fs::remove_file(&place);
         match status {
-            Some(status) if status.success() => Ok(true),
+            Some(status) if status.success() => Ok(()),
             Some(status) => Err(failed(&format!("{status}: {}", tail(&said, SAID)))),
             None => Err(failed(&"it took too long")),
         }

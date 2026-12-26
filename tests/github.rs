@@ -582,7 +582,7 @@ fn a_verdict_for_the_wrong_pull_request_or_one_that_was_refused_and_counts_as_to
         issue(user("owner"), json!([]), &[]),
         json!([pull(9, "OPEN", None, false)]),
     );
-    assert!(!(&setup.github).tell(&id(), &told).unwrap(), "there is no such program");
+    assert!(!(&setup.github).tells(), "there is no such program");
     let folder = TempDir::new().unwrap();
     let got = folder.path().join("got");
     let say = format!(
@@ -591,16 +591,16 @@ fn a_verdict_for_the_wrong_pull_request_or_one_that_was_refused_and_counts_as_to
     );
     let run = |script: &str| ["/bin/sh", "-c", script].map(str::to_owned).to_vec();
     setup.github.tell_verdicts_to(run(&say));
-    assert!((&setup.github).tell(&id(), &told).unwrap());
+    (&setup.github).tell(&id(), &told).unwrap();
     let offered = Told {
         offered: true,
         passed: true,
         ..told.clone()
     };
-    assert!((&setup.github).tell(&id(), &offered).unwrap());
+    (&setup.github).tell(&id(), &offered).unwrap();
     // The issue may be in another place, and by now the pull request may have another commit.
     let elsewhere: ItemId = "o/tracker#7:o/r".parse().unwrap();
-    assert!((&setup.github).tell(&elsewhere, &told).unwrap());
+    (&setup.github).tell(&elsewhere, &told).unwrap();
     let old = Told {
         head: "c8".into(),
         ..told.clone()

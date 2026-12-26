@@ -115,8 +115,11 @@ impl Hub for &Local {
     fn has_comment(&self, _: &ItemId, _: &str) -> Result<bool, Trouble> {
         Ok(false)
     }
-    fn tell(&self, _: &ItemId, _: &Told) -> Result<bool, Trouble> {
-        Ok(false)
+    fn tells(&self) -> bool {
+        false
+    }
+    fn tell(&self, _: &ItemId, _: &Told) -> Result<(), Trouble> {
+        Ok(())
     }
     fn comment(&self, _: &ItemId, _: &str, text: &str) -> Result<(), Trouble> {
         println!("{text}");

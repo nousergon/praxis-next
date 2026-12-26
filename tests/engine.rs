@@ -186,13 +186,16 @@ impl Hub for &World {
             );
         })
     }
-    fn tell(&self, _: &ItemId, told: &Told) -> Result<bool, Trouble> {
+    fn tells(&self) -> bool {
+        self.state().tells
+    }
+    fn tell(&self, _: &ItemId, told: &Told) -> Result<(), Trouble> {
         self.call(|s| {
             if s.deaf {
                 return Err(REFUSED);
             }
             s.told.push(told.clone());
-            Ok(s.tells)
+            Ok(())
         })
     }
     fn has_verdict(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
@@ -591,6 +594,29 @@ fn a_verdict_that_the_operators_program_never_gets_or_that_names_the_wrong_revie
     let mut own = told("c1", false, true, &["red"]);
     own.3 = "blue".into();
     assert_eq!(got(&setup), [own]);
+
+    // GitHub was asked to merge before the operator had such a program.
+    let setup = Setup::new();
+    let step = || assert_ne!(setup.engine().step(&id()).unwrap(), Next::Finished);
+    setup.engine().admit().unwrap();
+    while !setup.world.state().merging.contains("c1") {
+        step();
+    }
+    setup.world.state().tells = true;
+    setup.world.state().deaf = true;
+    step();
+    assert_eq!(setup.changes().last().unwrap(), "call off");
+    setup.world.state().deaf = false;
+    setup.drive();
+    assert_eq!(setup.changes().last().unwrap(), "merge c1");
+    assert_eq!(setup.item().stage, Stage::Landed);
+
+    let mut setup = Setup::new();
+    setup.world.state().tells = true;
+    setup.settings.review_by = ReviewBy::Off;
+    setup.drive();
+    assert_eq!(setup.changes(), ["push c1", "open pull", "verdict c1", "merge c1"]);
+    assert!(setup.world.state().told.is_empty(), "nobody reviewed it");
 
     let setup = Setup::new();
     setup.world.state().tells = true;
