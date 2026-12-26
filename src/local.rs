@@ -93,7 +93,7 @@ impl Hub for &Local {
     fn has_verdict(&self, _: &ItemId, _: &str) -> Result<bool, Trouble> {
         Ok(false)
     }
-    fn write_verdict(&self, _: &ItemId, _: &str, text: &str) -> Result<(), Trouble> {
+    fn write_verdict(&self, _: &ItemId, _: &str, text: &str, _: &[String]) -> Result<(), Trouble> {
         println!("{text}");
         Ok(())
     }

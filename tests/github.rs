@@ -58,6 +58,7 @@ impl Setup {
             Labels {
                 ready: "ready".into(),
                 held: Some("for a person".into()),
+                copied: vec!["easy".into(), "hard".into()],
                 review: Some("review".into()),
                 written_by: [("Co-Authored-By: Claude", "anthropic"), ("codex/", "openai")]
                     .map(|(text, family)| (text.to_owned(), family.to_owned()))
@@ -255,6 +256,15 @@ fn a_change_that_waits_for_a_person_is_in_no_list() {
     (&setup.github).hand_over(&id()).unwrap();
     let labels = setup.requests("POST /repos/o/r/issues/9/labels");
     assert_eq!(labels, [json!({ "labels": ["for a person"] })]);
+}
+
+#[test]
+fn a_rule_on_github_misses_a_label_that_only_the_issue_has() {
+    let setup = Setup::with(Value::Null, json!([pull(9, "OPEN", None, false)]));
+    let labels = ["ready", "easy"].map(str::to_owned);
+    (&setup.github).write_verdict(&id(), "c9", "Good", &labels).unwrap();
+    let copied = setup.requests("POST /repos/o/r/issues/9/labels");
+    assert_eq!(copied, [json!({ "labels": ["easy"] })]);
 }
 
 #[test]
@@ -565,7 +575,7 @@ fn a_verdict_that_someone_else_can_write_or_a_token_that_can_do_too_much() {
     );
     assert!(!(&setup.github).has_verdict(&id(), "fake").unwrap());
     assert!((&setup.github).has_verdict(&id(), "real").unwrap());
-    (&setup.github).write_verdict(&id(), "real", "Good").unwrap();
+    (&setup.github).write_verdict(&id(), "real", "Good", &[]).unwrap();
     let written = &setup.requests("POST /repos/o/r/check-runs")[0];
     assert_eq!(
         (&written["name"], &written["head_sha"]),

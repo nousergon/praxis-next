@@ -39,7 +39,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: No secrets or deployment facts
-        uses: nousergon/nousergon-lib/.github/actions/gitleaks@098827c97d5261cd4cae8338224763164c4ea0b4
+        uses: nousergon/nousergon-lib/.github/actions/gitleaks@0884e7f46bcac2711cc19d46408292a82faeb8f2
+        with:
+          publication: true
 
   # The sandbox is a different one on a Mac.
   mac:

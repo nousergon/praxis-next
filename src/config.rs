@@ -64,6 +64,9 @@ pub struct Config {
     ready_label: String,
     /// Goes on a pull request that only a person may merge, so that it shows up in a list.
     held_label: Option<String>,
+    /// These go from an issue to its pull request.
+    #[serde(default)]
+    pull_labels: Vec<String>,
     /// On a pull request of anybody else, it asks for one review of it, as a comment.
     review_label: Option<String>,
     /// A program and its arguments that gets the verdict on each pull request, as when it has to come from an account of its
@@ -346,6 +349,7 @@ impl Config {
             Labels {
                 ready: self.ready_label.clone(),
                 held: self.held_label.clone(),
+                copied: self.pull_labels.clone(),
                 review: self.review_label.clone(),
                 written_by: self.written_by.clone(),
             },

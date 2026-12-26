@@ -149,7 +149,8 @@ pub trait Hub: Sync {
     /// Hands it what a review found. It may be told twice.
     fn tell(&self, id: &ItemId, told: &Told) -> Result<(), Trouble>;
     fn has_verdict(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
-    fn write_verdict(&self, id: &ItemId, head: &str, text: &str) -> Result<(), Trouble>;
+    /// Also puts those of the issue's labels on the pull request that the operator wants there.
+    fn write_verdict(&self, id: &ItemId, head: &str, text: &str, labels: &[String]) -> Result<(), Trouble>;
 
     fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     /// For this pull request at this commit, and never for one that took its place.
@@ -729,7 +730,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     || self.hub.has_verdict(id, head),
                     || {
                         let text = self.reviewed(item, &self.writers(id, item)?);
-                        self.hub.write_verdict(id, head, &text).map(|()| true)
+                        self.hub.write_verdict(id, head, &text, &issue.labels).map(|()| true)
                     },
                 )?;
                 let held = held.map_err(|failure| Interrupted::Failed(failure, None))?;
