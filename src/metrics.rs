@@ -1,7 +1,10 @@
 //! Every number Shipru reports, computed from the ledger and nothing else.
 //! What an agent did not say stays unknown, and is counted as unknown.
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::BTreeMap,
+    fmt::{self, Write},
+};
 
 use serde::Serialize;
 use shipru_core::{Event, Fault, MergedBy, Ours, Role, Stage, StopReason, Tokens, Work};
@@ -346,6 +349,116 @@ impl fmt::Display for Metrics {
     }
 }
 
+impl Metrics {
+    /// The same numbers in Prometheus's text format, so other monitors and Grafana can show them. Only grows, if it is
+    /// asked for everything since the start.
+    pub fn prometheus(&self) -> String {
+        let mut out = String::new();
+        let mut family = |name: &str, kind: &str, help: &str, rows: Vec<(String, String)>| {
+            let _ = writeln!(out, "# HELP shipru_{name} {help}\n# TYPE shipru_{name} {kind}");
+            for (labels, value) in rows {
+                let _ = writeln!(out, "shipru_{name}{labels} {value}");
+            }
+        };
+        let total = &self.total;
+        let ends = [
+            ("landed", total.landed),
+            ("already_done", total.already_done),
+            ("stopped", total.stopped),
+            ("withdrawn", total.withdrawn),
+        ];
+        let by = |name: &str, counts: &[(&str, u32)]| -> Vec<_> {
+            let row = |(value, count): &(&str, u32)| (format!("{{{name}=\"{value}\"}}"), count.to_string());
+            counts.iter().map(row).collect()
+        };
+        let one = |count: u32| vec![(String::new(), count.to_string())];
+        family(
+            "issues_ended_total",
+            "counter",
+            "Issues that ended, by how.",
+            by("end", &ends),
+        );
+        let help = "Issues that landed without anyone's help.";
+        family("issues_unaided_total", "counter", help, one(total.unaided));
+        family(
+            "issues_open",
+            "gauge",
+            "Issues taken and not ended.",
+            one(total.unfinished),
+        );
+        let help = "Pull requests of others that got a review.";
+        family("reviews_total", "counter", help, one(total.reviewed));
+        let Faults { ours, draft, issue } = total.faults;
+        let whose = [("shipru", ours), ("draft", draft), ("issue", issue)];
+        family(
+            "failures_total",
+            "counter",
+            "Failed steps, by whose fault.",
+            by("fault", &whose),
+        );
+
+        let each = |value: fn(&Used) -> String| -> Vec<_> {
+            self.models
+                .iter()
+                .map(|one| (one.labels(""), value(&one.used)))
+                .collect()
+        };
+        let help = "Sessions with a model.";
+        family(
+            "sessions_total",
+            "counter",
+            help,
+            each(|used| used.sessions.to_string()),
+        );
+        let help = "How long those took.";
+        family(
+            "session_seconds_total",
+            "counter",
+            help,
+            each(|used| used.seconds.to_string()),
+        );
+        let help = "What those cost in US dollars, as far as it is known.";
+        let cost = |used: &Used| format!("{}.{:06}", used.cost / 1_000_000, used.cost % 1_000_000);
+        family("cost_usd_total", "counter", help, each(cost));
+        let help = "Sessions whose cost is not known.";
+        family(
+            "sessions_unknown_cost_total",
+            "counter",
+            help,
+            each(|used| used.unknown_cost.to_string()),
+        );
+        let tokens = self.models.iter().flat_map(|one| {
+            let Tokens { input, output, cached } = one.used.tokens;
+            [("input", input), ("output", output), ("cached", cached)]
+                .map(|(kind, count)| (one.labels(&format!(",kind=\"{kind}\"")), count.to_string()))
+        });
+        let help = "Tokens, as far as they are known. The cached ones are part of the input.";
+        family("tokens_total", "counter", help, tokens.collect());
+        let writers = || self.models.iter().filter(|one| one.role == Role::Writer);
+        let help = "Issues that ended with this model's draft.";
+        let ended = writers().map(|one| (one.labels(""), one.ended.to_string())).collect();
+        family("drafts_ended_total", "counter", help, ended);
+        let landed = writers().map(|one| (one.labels(""), one.landed.to_string())).collect();
+        family("drafts_landed_total", "counter", "Those of them that landed.", landed);
+        out
+    }
+}
+
+impl Model {
+    fn labels(&self, more: &str) -> String {
+        let name = self
+            .model
+            .replace('\\', r"\\")
+            .replace('"', "\\\"")
+            .replace('\n', r"\n");
+        let role = match self.role {
+            Role::Writer => "writer",
+            Role::Reviewer => "reviewer",
+        };
+        format!("{{model=\"{name}\",role=\"{role}\"{more}}}")
+    }
+}
+
 /// A sum that misses some sessions says so.
 fn known(unknown: u32, sessions: u32, sum: String) -> String {
     match unknown {
@@ -471,6 +584,27 @@ mod tests {
             files: 1,
             added: 2,
             removed: 3,
+        }
+    }
+
+    #[test]
+    fn a_monitor_can_not_read_a_name_or_takes_an_unknown_cost_for_none() {
+        let admitted = Event::Admitted {
+            label: "1".into(),
+            labels: vec![],
+        };
+        let started = Event::Started { writer: "a".into() };
+        let paid = work(Role::Writer, "a \"b\"\\c", Some(1_500_000));
+        let all = entries("o/r#1", &[admitted, started, paid, work(Role::Writer, "x", None)]);
+        let text = Metrics::of(&all, 0, 9000).prometheus();
+        for line in [
+            "# TYPE shipru_issues_ended_total counter",
+            "shipru_issues_open 1",
+            r#"shipru_cost_usd_total{model="a \"b\"\\c",role="writer"} 1.500000"#,
+            r#"shipru_sessions_unknown_cost_total{model="x",role="writer"} 1"#,
+            r#"shipru_tokens_total{model="x",role="writer",kind="input"} 0"#,
+        ] {
+            assert!(text.lines().any(|one| one == line), "{line} is not in\n{text}");
         }
     }
 

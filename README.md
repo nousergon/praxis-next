@@ -6,7 +6,7 @@ Shipru runs any coding agent on your GitHub issues. One agent writes the change,
 
 **Status: new.** We run it on our own repositories. Start with `level = "propose"`, where it opens reviewed pull requests and you merge them.
 
-## What will make it different
+## What makes it different
 
 - **Any model.** Claude Code, Codex, a model behind a router, or one on your own machine.
 - **Safe to leave running.** An agent reaches its own copy of the code and its model, and nothing else. A reviewer can't edit what it approves. [What it protects, and what it doesn't](SECURITY.md).
@@ -47,7 +47,7 @@ To let it merge too, `shipru app` makes a GitHub App of your own with one click,
 | `shipru status` | Say whether it is running and what it is doing. It fails if it is stuck, so a monitor can use it |
 | `shipru log` | Show everything that happened to one issue |
 | `shipru pause` | Begin no new issue, but finish those that were begun. `shipru resume` ends it |
-| `shipru metrics` | Show what was done, how well and at what cost. `--json` is for other programs |
+| `shipru metrics` | Show what was done, how well and at what cost. `--json` is for other programs, and `--prometheus` for Prometheus and Grafana |
 | `shipru dashboard` | All of that on a page in your browser. Only who has the address it prints can open it |
 | `shipru compare` | Let your models solve tasks you solved before, and grade them with your own tests |
 | `shipru verify` | Prove that no item was lost, and count the items in each stage                  |
