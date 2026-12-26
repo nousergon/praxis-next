@@ -665,7 +665,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     },
                 )?;
                 let held = held.map_err(|failure| Interrupted::Failed(failure, None))?;
-                match self.hub.blocked(id, head)? {
+                let blocked = self.hub.blocked(id, head)?;
+                if blocked.is_some() {
+                    // What comes next is another commit, and GitHub would merge that one before anyone reviewed it.
+                    self.let_go(id, item)?;
+                }
+                match blocked {
                     Some(Blocked::Draft(what, detail)) => {
                         let fault = Fault::Draft(what);
                         return Err(Interrupted::Failed(Failure { fault, detail }, None));

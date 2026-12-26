@@ -825,7 +825,7 @@ fn a_person_who_pushed_first_is_overruled_or_waited_for_for_ever() {
 
 #[test]
 fn what_someone_else_pushes_or_nobody_wants_merges_because_we_had_asked() {
-    for change in ["closed", "pushed", "held", "level"] {
+    for change in ["closed", "pushed", "held", "level", "red", "behind"] {
         let mut setup = Setup::new();
         let engine = setup.engine();
         engine.admit().unwrap();
@@ -835,12 +835,15 @@ fn what_someone_else_pushes_or_nobody_wants_merges_because_we_had_asked() {
             "closed" => setup.world.state().issues.get_mut(&id()).unwrap().open = false,
             "pushed" => setup.world.state().pulls.get_mut(&id()).unwrap().head = "theirs".into(),
             "held" => setup.world.state().held = vec!["migrations/1".into()],
+            "red" => setup.world.state().blocked = vec![Blocked::Draft(Draft::CheckFailed, "red".into())],
+            "behind" => setup.world.state().blocked = vec![Blocked::Behind],
             _ => setup.settings.land.clear(),
         }
         // Nothing that fails on the way may keep the merge we asked for.
-        setup.world.state().mute = true;
+        let silent = setup.world.state().blocked.is_empty();
+        setup.world.state().mute = silent;
         drop(setup.engine().step(&id()));
-        assert_eq!(setup.changes()[4], "call off");
+        assert_eq!(setup.changes()[4], "call off", "{change}");
         assert!(setup.world.state().merging.is_empty());
     }
 }
