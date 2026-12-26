@@ -4,7 +4,7 @@
 
 Shipru runs any coding agent on your GitHub issues. One agent writes the change, another can review it, and your own checks decide what lands.
 
-**Status: being built.** It works on an issue from a file, in a folder on your machine. On GitHub it has landed its first issue.
+**Status: new.** We run it on our own repositories. Start with `level = "propose"`, where it opens reviewed pull requests and you merge them.
 
 ## What will make it different
 
