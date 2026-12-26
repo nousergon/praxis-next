@@ -341,6 +341,30 @@ fn a_draft_blamed_for_a_test_that_can_not_pass_here() {
     assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
     let told = failure.detail.lines().next().unwrap();
     assert!(told.ends_with("alone: server.sh ***"), "{told}");
+
+    setup.publish("server.sh", "true");
+    // This one passes only when it runs alone. The draft never passes its check, so it is not better than that.
+    setup.publish(
+        "same.sh",
+        r#"test -n "$TESTS" || test "$(wc -l < "$RUNS")" -gt "$ENOUGH""#,
+    );
+    setup.act("echo four >> kept.txt");
+    let project = setup.shop.projects.get_mut("o/r").unwrap();
+    project.install = Some(Install {
+        command: "echo >> ~/runs".into(),
+        lists: vec![],
+        hosts: vec![],
+    });
+    project.env.push(("RUNS".into(), "{installed}/runs".into()));
+    project.env.push(("ENOUGH".into(), "1000".into()));
+    let unlucky = setup.written().head;
+    let failure = setup.shop.check(&setup.id, &unlucky).unwrap_err();
+    assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
+
+    // And here it failed the first time by chance.
+    let runs = fs::read_to_string(setup.shop.installed.join("o/r/runs")).unwrap().len();
+    setup.shop.projects.get_mut("o/r").unwrap().env[2].1 = (runs + 1).to_string();
+    setup.shop.check(&setup.id, &unlucky).unwrap();
 }
 
 #[test]
