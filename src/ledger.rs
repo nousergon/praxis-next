@@ -28,6 +28,8 @@ pub struct Waiting {
     pub stage: Stage,
     /// An agent has worked on it since it was labelled.
     pub begun: bool,
+    /// It is a pull request that somebody else offered for review.
+    pub offered: bool,
     pub labels: Vec<String>,
     /// When it was labelled, in milliseconds since 1970, UTC.
     pub since: u64,
@@ -115,7 +117,7 @@ impl Reader {
         let mut latest = self.0.prepare_cached(
             "SELECT e.item, e.to_stage, taken.event ->> 'labels', taken.at,
                  EXISTS (SELECT 1 FROM entry WHERE item = e.item AND kind = 'started' AND seq > taken.seq),
-                 e.at
+                 e.at, taken.kind = 'offered'
              FROM entry AS e
              JOIN entry AS taken ON taken.item = e.item AND taken.seq = (
                  SELECT max(seq) FROM entry WHERE item = e.item AND kind IN ('admitted', 'relabelled', 'offered')
@@ -138,6 +140,7 @@ impl Reader {
                     labels,
                     since,
                     last: row.get::<_, i64>(5)?.unsigned_abs(),
+                    offered: row.get(6)?,
                 });
             }
         }

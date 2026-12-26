@@ -103,7 +103,7 @@ best_first = true
 kinds = ["easy", "hard"]
 
 # [limits]
-# Issues worked on at the same time.
+# Issues worked on at the same time. One more review that somebody asked for with `review_label` goes on beside them.
 # parallel = 2
 # Runs only one check or install at a time all the same, for a machine with room for one. A model's answer takes none.
 # one_check = true

@@ -1168,6 +1168,40 @@ fn a_shipru_that_is_busy_with_a_slow_draft_looks_stuck() {
 }
 
 #[test]
+fn a_review_that_others_asked_for_waits_until_a_draft_ends() {
+    let setup = Setup::new();
+    let mut state = setup.world.state();
+    let issue = state.issues.remove(&id()).unwrap();
+    for other in ["acme/app#2", "acme/app#3"] {
+        state.issues.insert(other.parse().unwrap(), issue.clone());
+    }
+    // Both writers go on until there are three.
+    state.together = 3;
+    drop(state);
+    let engine = setup.engine();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| engine.run(&stop).unwrap());
+        while setup.world.state().budgets.len() < 2 {
+            std::thread::yield_now();
+        }
+        setup.world.state().offer = Some(Offer {
+            issue: Issue { offered: true, ..issue },
+            head: "p1".into(),
+            families: vec!["red".into()],
+        });
+        engine.admit().unwrap();
+        let answered = (0..500).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            !setup.world.state().comments.is_empty()
+        });
+        stop.store(true, Ordering::Relaxed);
+        setup.world.state().together = 0;
+        assert!(answered);
+    });
+}
+
+#[test]
 fn a_change_to_the_rules_that_merges_by_itself_or_waits_without_a_word() {
     for lands in [true, false] {
         let mut setup = Setup::new();
