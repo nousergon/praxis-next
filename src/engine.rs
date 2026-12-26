@@ -253,7 +253,7 @@ pub struct Settings {
     pub pause_file: PathBuf,
     /// The repositories where Shipru asks GitHub to merge. In any other a person does.
     pub land: Vec<String>,
-    /// Items worked on at the same time.
+    /// Items worked on at the same time. One more review of someone else's pull request goes on beside them.
     pub parallel: usize,
 }
 
@@ -338,8 +338,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     pub fn run(&self, stop: &AtomicBool) -> Result<(), ledger::Error> {
         let queue = Queue::default();
         std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..self.settings.parallel.max(1))
-                .map(|_| log::spawn(scope, || self.work(&queue, stop)))
+            // The first only reviews what others offer: whoever waits for that shouldn't wait for a draft to end.
+            let workers: Vec<_> = (0..=self.settings.parallel.max(1))
+                .map(|place| {
+                    let queue = &queue;
+                    log::spawn(scope, move || self.work(queue, place == 0, stop))
+                })
                 .collect();
             let mut result = Ok(());
             let mut looked: Option<Instant> = None;
@@ -372,9 +376,10 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         })
     }
 
-    fn work(&self, queue: &Queue, stop: &AtomicBool) -> Result<(), ledger::Error> {
+    fn work(&self, queue: &Queue, only_offers: bool, stop: &AtomicBool) -> Result<(), ledger::Error> {
         while !stop.load(Ordering::Relaxed) {
-            let unfinished = self.ledger().unfinished()?;
+            let mut unfinished = self.ledger().unfinished()?;
+            unfinished.retain(|item| item.offered || !only_offers);
             let Some(id) = queue.take(self.in_order(unfinished)) else {
                 queue.wait(stop, Duration::from_secs(1));
                 continue;
