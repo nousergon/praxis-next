@@ -604,7 +604,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         } else {
             item
         };
-        if !issue.open || issue.label.is_none() {
+        // Taken off and put on again, the label asks for another round, and the next look takes it in.
+        if !issue.open || issue.label.as_ref() != Some(&item.label) {
             let why = if issue.open {
                 Cancelled::Unlabelled
             } else {

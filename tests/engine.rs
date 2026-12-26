@@ -756,6 +756,18 @@ fn work_goes_on_after_the_issue_was_closed() {
 }
 
 #[test]
+fn a_change_that_a_person_wants_written_again_only_waits_to_be_merged() {
+    let mut setup = Setup::new();
+    setup.settings.land = vec![];
+    setup.drive();
+    assert_eq!((setup.item().stage, setup.world.state().drafts), (Stage::Landing, 1));
+    setup.world.state().issues.get_mut(&id()).unwrap().label = Some("2".into());
+    setup.drive();
+    setup.drive();
+    assert_eq!((setup.item().stage, setup.world.state().drafts), (Stage::Landing, 2));
+}
+
+#[test]
 fn an_issue_that_was_opened_again_waits_for_ever() {
     let setup = Setup::new();
     let engine = setup.engine();
