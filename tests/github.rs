@@ -356,6 +356,34 @@ fn a_person_who_asks_for_changes_is_not_heard() {
 }
 
 #[test]
+fn a_comment_shows_private_code_to_everyone() {
+    let leaks = |code: Value, issue: Value| {
+        let setup = Setup::new(
+            SignIn::Token("t".into()),
+            Box::new(move |_, _| {
+                (
+                    200,
+                    json!({ "data": { "code": { "visibility": code }, "tracker": { "visibility": issue } } }),
+                )
+            }),
+        );
+        let id = "o/plans#7:o/r".parse().unwrap();
+        (&setup.github).leaks(&id).unwrap()
+    };
+    for (code, issue, expected) in [
+        ("PRIVATE", "PUBLIC", true),
+        ("PRIVATE", "INTERNAL", true),
+        ("INTERNAL", "PUBLIC", true),
+        ("PRIVATE", "PRIVATE", false),
+        ("PUBLIC", "PUBLIC", false),
+        ("PUBLIC", "PRIVATE", false),
+    ] {
+        assert_eq!(leaks(code.into(), issue.into()), expected, "{code} code, {issue} issue");
+    }
+    assert!(leaks(Value::Null, Value::Null), "nobody knows");
+}
+
+#[test]
 fn a_change_pays_for_a_check_that_fails_without_it() {
     let after = |base| blocked_on("MERGEABLE", "BLOCKED", true, &Value::Null, base, json!([]));
     for base in [["FAILURE"; 2], ["SUCCESS", "FAILURE"]] {

@@ -213,9 +213,11 @@ impl<S: Source> Workshop for Shop<S> {
             let change = repo.change(&default, head.clone().unwrap_or_else(|| base.clone()))?;
             let says_done = text.lines().rev().find(|line| !line.trim().is_empty());
             // The last draft may have lacked only the reason why a listed file stays as it is, or only the newest code.
+            // To anything else that was wrong with it, the same draft is no answer.
+            let lacked = || findings.is_none_or(|findings| findings.contains(LEFT_ALONE));
             let ready = head.is_none()
                 && change.files > 0
-                && (caught_up || unfinished(&repo, issue, &default, &base, "")?.is_some())
+                && (caught_up || lacked() && unfinished(&repo, issue, &default, &base, "")?.is_some())
                 && unfinished(&repo, issue, &default, &base, &text)?.is_none();
             match head {
                 _ if ready => Ok(change),
@@ -977,6 +979,8 @@ fn writing(issue: &Issue, findings: Option<&str>) -> String {
     prompt
 }
 
+const LEFT_ALONE: &str = "The issue lists these files, and the last draft left them as they are without a reason";
+
 /// What the issue names and a draft lacks, if anything. Not every change is reviewed, and a project's check can't know.
 fn unfinished(repo: &Repo, issue: &Issue, default: &str, head: &str, answer: &str) -> Result<Option<String>, Trouble> {
     let listed = spec::files(&issue.body);
@@ -990,8 +994,7 @@ fn unfinished(repo: &Repo, issue: &Issue, default: &str, head: &str, answer: &st
     let left = spec::left_alone(&listed, |file| changed.contains(&file), answer);
     if !left.is_empty() {
         return Ok(Some(format!(
-            "The issue lists these files, and the last draft left them as they are without a reason: {}. Change them, or \
-             say in your answer why not.",
+            "{LEFT_ALONE}: {}. Change them, or say in your answer why not.",
             left.join(", ")
         )));
     }

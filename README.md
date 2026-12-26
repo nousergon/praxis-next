@@ -27,7 +27,7 @@ You get a branch that passed your check, with the review printed above it, or th
 ## Run it on GitHub
 
 1. Sign in with GitHub's own `gh auth login`, or put a token in `GITHUB_TOKEN`.
-2. Label an issue `ready`, and start `shipru run`. It opens a reviewed pull request, and you merge it, or ask for changes there and it writes them.
+2. Label an issue `ready`, and start `shipru run`. It opens a reviewed pull request, and you merge it, or ask for changes there. If you may write to the repository, it writes what you ask of its newest commit, as long as the issue has a try left.
 
 With `review_label` set, that label on anyone else's pull request asks for one review, which comes as a comment.
 

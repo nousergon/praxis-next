@@ -145,6 +145,8 @@ pub trait Hub: Sync {
     /// What keeps this commit from ever merging, if anything does. A person who asks for changes is such a thing.
     fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble>;
 
+    /// Whether a comment on the issue would show private code to people who can't see it.
+    fn leaks(&self, id: &ItemId) -> Result<bool, Trouble>;
     /// `mark` is hidden in the comment and finds it again.
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble>;
     fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble>;
@@ -611,7 +613,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             } else {
                 Cancelled::Closed
             };
-            self.let_go(id, item)?;
+            if !self.let_go(id, item)? {
+                return Ok(Next::Again);
+            }
             self.record(id, &Event::Withdrawn { why })?;
             return Ok(Next::Finished);
         }
@@ -673,8 +677,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 let held = self.workshop.held(id, head);
                 // The settings may have changed since we asked. What may merge without a person is decided every time,
                 // before anything else that can fail.
-                if !land || !held.as_ref().is_ok_and(Vec::is_empty) {
-                    self.let_go(id, item)?;
+                if (!land || !held.as_ref().is_ok_and(Vec::is_empty)) && !self.let_go(id, item)? {
+                    return Ok(Next::Again);
                 }
                 self.once(
                     id,
@@ -687,9 +691,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 )?;
                 let held = held.map_err(|failure| Interrupted::Failed(failure, None))?;
                 let blocked = self.hub.blocked(id, head)?;
-                if blocked.is_some() {
-                    // What comes next is another commit, and GitHub would merge that one before anyone reviewed it.
-                    self.let_go(id, item)?;
+                // What comes next is another commit, and GitHub would merge that one before anyone reviewed it.
+                if blocked.is_some() && !self.let_go(id, item)? {
+                    return Ok(Next::Again);
                 }
                 match blocked {
                     Some(Blocked::Draft(what, detail)) => {
@@ -1026,19 +1030,31 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         })
     }
 
-    /// Takes back our request to merge. One that a person made stays.
-    fn let_go(&self, id: &ItemId, item: &Item) -> Result<(), Trouble> {
-        if item.asked || item.pending == Some(Action::Merge) {
-            self.hub.call_off(id)?;
+    /// Takes back our request to merge. One that a person made stays. `false` if GitHub has merged it already: then the
+    /// item landed, whatever else was about to happen to it.
+    fn let_go(&self, id: &ItemId, item: &Item) -> Result<bool, Trouble> {
+        if !item.asked && item.pending != Some(Action::Merge) {
+            return Ok(true);
         }
-        Ok(())
+        self.hub.call_off(id)?;
+        let pull = self.hub.pull(id)?;
+        Ok(!pull.is_some_and(|pull| matches!(pull.state, PullState::Merged { .. })))
     }
 
     /// Tells the issue's author why, then stops. In that order, so a crash can't leave them untold.
     fn stop(&self, id: &ItemId, item: &Item, why: StopReason) -> Result<Next, Interrupted> {
-        self.let_go(id, item)?;
+        if !self.let_go(id, item)? {
+            return Ok(Next::Again);
+        }
         let mark = format!("stopped-{}", item.label);
-        let text = explain(why, item.findings.as_deref());
+        let last = match &item.findings {
+            Some(_) if self.hub.leaks(id)? => format!(
+                "\n\nThe code is private and this issue isn't, so the last problem is only in `shipru log {id}`."
+            ),
+            Some(text) => format!("\n\nThe last problem:\n\n{text}"),
+            None => String::new(),
+        };
+        let text = explain(why, &last);
         self.once(
             id,
             Action::Comment,
@@ -1145,7 +1161,7 @@ fn introduce(id: &ItemId) -> String {
     )
 }
 
-fn explain(why: StopReason, findings: Option<&str>) -> String {
+fn explain(why: StopReason, last: &str) -> String {
     let (what, next) = match why {
         StopReason::OutOfAttempts => ("every draft failed", "Make the issue clearer or smaller"),
         StopReason::NoAgent => (
@@ -1163,9 +1179,6 @@ fn explain(why: StopReason, findings: Option<&str>) -> String {
         ),
         StopReason::Issue(why) => (why.words(), "Correct that"),
     };
-    let last = findings
-        .map(|text| format!("\n\nThe last problem:\n\n{text}"))
-        .unwrap_or_default();
     format!("Shipru stopped because {what}.{last}\n\n{next}, or remove the label and add it again to retry.")
 }
 
