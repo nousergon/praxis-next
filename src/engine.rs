@@ -615,14 +615,18 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             if !self.let_go(id, item)? {
                 return Ok(Next::Again);
             }
-            self.record(id, &Event::Withdrawn { why })?;
-            // Taken off and put on again, the label asks for another round. It begins right here and not with the next
-            // listing, because a person may merge in between. That closes the issue, and then no listing has it.
+            let withdrawn = Event::Withdrawn { why };
             let Some(label) = issue.label.filter(|_| issue.open) else {
+                self.record(id, &withdrawn)?;
                 return Ok(Next::Finished);
             };
+            // Taken off and put on again, the label asks for another round. The item never leaves our work for that: a
+            // person may merge at any moment, which closes the issue, and then no listing would bring it back.
             let labels = issue.labels;
-            self.record(id, &Event::Relabelled { label, labels })?;
+            let relabelled = Event::Relabelled { label, labels };
+            let [ended, begun] = self.ledger().record_both(id, [&withdrawn, &relabelled])?;
+            log(id, &withdrawn, &ended);
+            log(id, &relabelled, &begun);
             return Ok(Next::Again);
         }
 
@@ -1056,9 +1060,10 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         }
         let mark = format!("stopped-{}", item.label);
         let last = match &item.findings {
-            Some(_) if self.hub.leaks(id)? => format!(
-                "\n\nNot everyone who reads this may see the code, so the last problem is only in `shipru log {id}`."
-            ),
+            Some(_) if self.hub.leaks(id)? => {
+                "\n\nNot everyone who reads this may see the code, so the last problem is only in what `shipru log` shows."
+                    .to_owned()
+            }
             Some(text) => format!("\n\nThe last problem:\n\n{text}"),
             None => String::new(),
         };
@@ -1129,27 +1134,31 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     fn record(&self, id: &ItemId, event: &Event) -> Result<Item, ledger::Error> {
         let item = self.ledger().record(id, event)?;
-        // What agents and other services said stays in the ledger. Logs get copied to more places. Why the sandbox
-        // can't start is this machine's own word, and its owner needs it. So is the first line on a check that can't pass.
-        let kind = serde_json::to_value(event).unwrap_or_default();
-        let (fault, why) = match event {
-            Event::Failed { fault, detail, .. } => {
-                let why = match fault {
-                    Fault::Ours(Ours::Sandbox) => Some(detail.as_str()),
-                    Fault::Ours(Ours::BrokenBase) => detail.lines().next(),
-                    _ => None,
-                };
-                (Some(debug(fault)), why)
-            }
-            _ => (None, None),
-        };
-        info!(item = %id, stage = item.stage.name(), kind = kind["kind"].as_str(), fault, why, "recorded");
+        log(id, event, &item);
         Ok(item)
     }
 
     fn ledger(&self) -> MutexGuard<'_, Ledger> {
         lock(&self.ledger)
     }
+}
+
+fn log(id: &ItemId, event: &Event, item: &Item) {
+    // What agents and other services said stays in the ledger. Logs get copied to more places. Why the sandbox
+    // can't start is this machine's own word, and its owner needs it. So is the first line on a check that can't pass.
+    let kind = serde_json::to_value(event).unwrap_or_default();
+    let (fault, why) = match event {
+        Event::Failed { fault, detail, .. } => {
+            let why = match fault {
+                Fault::Ours(Ours::Sandbox) => Some(detail.as_str()),
+                Fault::Ours(Ours::BrokenBase) => detail.lines().next(),
+                _ => None,
+            };
+            (Some(debug(fault)), why)
+        }
+        _ => (None, None),
+    };
+    info!(item = %id, stage = item.stage.name(), kind = kind["kind"].as_str(), fault, why, "recorded");
 }
 
 fn offered(offer: Offer) -> Event {

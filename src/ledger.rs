@@ -314,6 +314,17 @@ impl Ledger {
         write.commit()?;
         Ok(item)
     }
+
+    /// Adds two events or none. No crash and no reader ever sees the first alone.
+    pub fn record_both(&mut self, id: &ItemId, [first, second]: [&Event; 2]) -> Result<[Item; 2], Error> {
+        let write = self
+            .reader
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let items = [add(&write, id, first)?, add(&write, id, second)?];
+        write.commit()?;
+        Ok(items)
+    }
 }
 
 fn lock_path(ledger: &Path) -> PathBuf {

@@ -47,6 +47,17 @@ fn a_restart_loses_where_an_item_was() {
 }
 
 #[test]
+fn half_of_two_events_is_kept() {
+    let (_dir, path) = file();
+    let mut ledger = Ledger::open(&path).unwrap();
+    // An item can't start from nothing twice.
+    ledger.record_both(&item(1), [&admitted(), &admitted()]).unwrap_err();
+    assert_eq!(ledger.item(&item(1)).unwrap(), None);
+    ledger.record_both(&item(1), [&admitted(), &started()]).unwrap();
+    assert_eq!(ledger.item(&item(1)).unwrap().unwrap().stage, Stage::Drafting);
+}
+
+#[test]
 fn a_dead_or_stuck_shipru_looks_healthy() {
     let (_dir, path) = file();
     assert_eq!(Reader::seen(&path).unwrap(), None);

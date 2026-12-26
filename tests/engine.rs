@@ -741,7 +741,7 @@ fn an_issue_shows_private_code_to_people_who_may_not_see_it() {
     setup.drive();
     let said = setup.world.state().comments[0].clone();
     assert!(
-        said.contains("every draft failed") && !said.contains("fn secret"),
+        said.contains("every draft failed") && !said.contains("fn secret") && !said.contains("acme/app"),
         "{said}"
     );
 
