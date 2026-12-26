@@ -66,6 +66,10 @@ try pi '^The change is on the branch' "model = 'stand-in'
 [router]
 url = 'http://127.0.0.1:$port/v1'
 key_env = 'ROUTER_KEY'"
+try pi '"fault":"Ours(Unpaid)"' "model = 'unpaid'
+[router]
+url = 'http://127.0.0.1:$port/v1'
+key_env = 'ROUTER_KEY'"
 
 # Somebody's first minutes: the settings that `shipru init` writes must do, here for a project with a package.
 mkdir "$work/new"

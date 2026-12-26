@@ -631,6 +631,17 @@ fn a_model_that_is_down_is_blamed_on_the_item() {
 }
 
 #[test]
+fn an_empty_account_costs_the_issue_a_try_or_needs_a_person_after_the_top_up() {
+    let setup = Setup::new();
+    setup.world.state().writes = vec![ours(Ours::Unpaid), ours(Ours::Unpaid)];
+    setup.drive();
+    assert_eq!((setup.item().stage, setup.item().failed_drafts), (Stage::Drafting, 0));
+    // The next look comes by itself, after at most an hour.
+    setup.drive();
+    assert_eq!((setup.item().stage, setup.item().failed_drafts), (Stage::Landed, 0));
+}
+
+#[test]
 fn an_item_is_drafted_for_ever() {
     let setup = Setup::new();
     let broken = || {

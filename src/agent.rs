@@ -188,6 +188,7 @@ async fn talk(sandbox: &Sandbox<'_>, ask: &Ask<'_>, heard: &Arc<Mutex<Heard>>) -
     let answer = answer.map_err(|error| {
         let what = match error.code {
             ErrorCode::AUTH_REQUIRED => Ours::Credential,
+            _ if unpaid(&error) => Ours::Unpaid,
             _ => Ours::AgentStopped,
         };
         // The log gets only the names and numbers it gives, because its sentences may repeat the task or a key.
@@ -268,6 +269,26 @@ impl Usage {
             cached: self.cached_read_tokens.unwrap_or(0),
         }
     }
+}
+
+/// Whether the model wants money before it goes on. The protocol has no code for that, so only the words of the provider
+/// or the name that the agent gave it say so.
+fn unpaid(error: &Error) -> bool {
+    const SIGNS: [&str; 8] = [
+        "insufficient balance",
+        "insufficient credit",
+        "insufficient_quota",
+        "credit balance",
+        "payment required",
+        "usage limit",
+        "usagelimitexceeded",
+        "spendlimitexceeded",
+    ];
+    let names = error.data.as_ref().map(named).unwrap_or_default();
+    let said = format!("{} {}", error.message, names.join(" ")).to_lowercase();
+    said.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word == "402")
+        || SIGNS.iter().any(|sign| said.contains(sign))
 }
 
 /// The names and numbers in what came with an error, such as `usageLimitExceeded` or an HTTP status.

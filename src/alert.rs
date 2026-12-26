@@ -73,6 +73,11 @@ impl Alerts {
                 "Run `shipru doctor`, and see its last sessions in the ledger",
             ),
             Ours::Credential => (1, "fault_credential", "Sign in again, or replace its key"),
+            Ours::Unpaid => (
+                1,
+                "fault_unpaid",
+                "Top up its account, or wait until its plan starts again. Shipru tries once an hour and goes on by itself",
+            ),
             Ours::Refused => (1, "fault_refused", "Check that Shipru has the permissions it needs"),
             Ours::BrokenBase => (
                 1,
