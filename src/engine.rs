@@ -93,6 +93,7 @@ pub struct Offer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pull {
+    pub number: u64,
     pub head: String,
     pub state: PullState,
 }
@@ -106,6 +107,18 @@ pub enum PullState {
         /// By us or by GitHub's queue, and not by a person's click.
         automatic: bool,
     },
+}
+
+/// What a review found, and between which families of models.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub pull: u64,
+    pub head: String,
+    pub passed: bool,
+    pub text: String,
+    pub reviewer: String,
+    /// Empty if a person wrote it.
+    pub writers: Vec<String>,
 }
 
 /// GitHub. Every change has a question that tells whether it was already made,
@@ -131,11 +144,16 @@ pub trait Hub: Sync {
     fn pull(&self, id: &ItemId) -> Result<Option<Pull>, Trouble>;
     fn open_pull(&self, id: &ItemId, title: &str, text: &str) -> Result<(), Trouble>;
 
+    /// Whether the operator has a program that wants each verdict.
+    fn tells(&self) -> bool;
+    /// Hands it what a review found. It may be told twice.
+    fn tell(&self, id: &ItemId, told: &Told) -> Result<(), Trouble>;
     fn has_verdict(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
     fn write_verdict(&self, id: &ItemId, head: &str, text: &str) -> Result<(), Trouble>;
 
     fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
-    fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
+    /// For this pull request at this commit, and never for one that took its place.
+    fn request_merge(&self, id: &ItemId, pull: &Pull) -> Result<(), Trouble>;
 
     /// Takes back our request to merge, if GitHub still has one. Without it, whatever is pushed next could merge.
     fn call_off(&self, id: &ItemId) -> Result<(), Trouble>;
@@ -566,14 +584,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return self.review(id, item, &offer.issue, head, false);
         }
         let mark = format!("review-{}-{head}", item.label);
-        let text = match &item.findings {
-            Some(findings) => format!("**FAIL at head {head}**\n\n{findings}"),
-            None => format!("**PASS at head {head}**\n\n{}", self.reviewed(item, &[])),
+        let (word, text) = match &item.findings {
+            Some(findings) => ("FAIL", findings.clone()),
+            None => ("PASS", self.reviewed(item, &[])),
         };
-        let told = || self.hub.has_comment(id, &mark);
-        self.once(id, Action::Comment, told, || {
-            self.hub.comment(id, &mark, &text).map(|()| true)
-        })?;
+        let comment = format!("**{word} at head {head}**\n\n{text}");
+        if !self.tell(id, item, id.number(), head, offer.families, text)? {
+            let told = || self.hub.has_comment(id, &mark);
+            self.once(id, Action::Comment, told, || {
+                self.hub.comment(id, &mark, &comment).map(|()| true)
+            })?;
+        }
         self.record(id, &Event::Answered { head: head.to_owned() })?;
         Ok(Next::Finished)
     }
@@ -587,6 +608,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         if let Some(Pull {
             head,
             state: PullState::Merged { commit, automatic },
+            ..
         }) = pull
         {
             // The queue also takes what a person put there, so our own request has to be on record.
@@ -678,17 +700,28 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             Stage::Landing => {
                 let land = self.lands(id);
                 let closed = pull.as_ref().is_some_and(|pull| pull.state == PullState::Closed);
-                if closed || pull.is_none_or(|pull| pull.head != head) {
+                let Some(pull) = pull.filter(|pull| !closed && pull.head == head) else {
                     if !closed && self.changes_workflows(id, head)? && self.publish(id, &issue, head, true)? {
                         return Ok(Next::Later);
                     }
                     return self.stop(id, item, StopReason::TakenOver);
-                }
+                };
                 let held = self.workshop.held(id, head);
                 // The settings may have changed since we asked. What may merge without a person is decided every time,
                 // before anything else that can fail.
                 if (!land || !held.as_ref().is_ok_and(Vec::is_empty)) && !self.let_go(id, item)? {
                     return Ok(Next::Again);
+                }
+                let reviewed = matches!(item.review, Some(Review::By(_)));
+                if reviewed && item.told != Some(pull.number) && self.hub.tells() {
+                    // Whoever waits for that program's word must not see a merge before it.
+                    if !self.let_go(id, item)? {
+                        return Ok(Next::Again);
+                    }
+                    let writers = self.writers(id, item)?;
+                    let text = self.reviewed(item, &writers);
+                    let family = |name: &String| self.family(name).map_or("unknown", String::as_str).to_owned();
+                    self.tell(id, item, pull.number, head, writers.iter().map(family).collect(), text)?;
                 }
                 self.once(
                     id,
@@ -745,7 +778,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         id,
                         Action::Merge,
                         || self.hub.merge_requested(id, head),
-                        || self.hub.request_merge(id, head).map(|()| true),
+                        || self.hub.request_merge(id, &pull).map(|()| true),
                     )?;
                 }
                 Ok(Next::Later)
@@ -970,6 +1003,42 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     fn family(&self, name: &str) -> Option<&String> {
         let mut agents = self.settings.writers.iter().chain(&self.settings.reviewers);
         agents.find(|agent| agent.name == name).map(|agent| &agent.family)
+    }
+
+    /// Hands the verdict to the operator's own program, and says whether that has it. Only the ledger knows, because
+    /// what GitHub shows of us may be older than the program.
+    fn tell(
+        &self,
+        id: &ItemId,
+        item: &Item,
+        pull: u64,
+        head: &str,
+        mut writers: Vec<String>,
+        text: String,
+    ) -> Result<bool, Interrupted> {
+        let Some(Review::By(reviewer)) = &item.review else {
+            return Ok(false);
+        };
+        let done = item.told == Some(pull);
+        if done || !self.hub.tells() {
+            return Ok(done);
+        }
+        writers.sort();
+        writers.dedup();
+        self.hub.tell(
+            id,
+            &Told {
+                pull,
+                head: head.to_owned(),
+                passed: item.findings.is_none() || item.offered.is_none(),
+                text,
+                reviewer: self.family(reviewer).map_or("unknown", String::as_str).to_owned(),
+                writers,
+            },
+        )?;
+        let head = head.to_owned();
+        self.record(id, &Event::Told { head, pull })?;
+        Ok(true)
     }
 
     /// The verdict in words. It says so if the review was not independent.

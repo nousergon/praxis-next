@@ -173,10 +173,12 @@ pub struct Item {
     pub findings: Option<String>,
     /// Reviewers that gave no usable verdict on `head`.
     pub no_verdict: Vec<String>,
-    /// How `head` got past review.
+    /// Who reviewed `head`, or why nobody did. It passed, unless an offered one has `findings`.
     pub review: Option<Review>,
     /// Shipru asked GitHub to merge `head`.
     pub asked: bool,
+    /// The pull request for which the operator's own program has the verdict on `head`.
+    pub told: Option<u64>,
     /// How often the newest code was merged in after a review.
     pub caught_up: u32,
     /// Something Shipru meant to do on GitHub and hasn't confirmed.
@@ -185,7 +187,7 @@ pub struct Item {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Review {
-    /// This agent passed it.
+    /// This agent.
     By(String),
     Skipped(Unreviewed),
 }
@@ -218,6 +220,7 @@ impl Item {
             no_verdict: vec![],
             review: None,
             asked: false,
+            told: None,
             caught_up: 0,
             pending: None,
         };
@@ -255,6 +258,7 @@ impl Item {
                 no_verdict: vec![],
                 review: None,
                 asked: false,
+                told: None,
                 ..to(Stage::Checking)
             }),
             (Stage::Checking | Stage::Landing, Event::CaughtUp { head }) => Ok(Self {
@@ -262,6 +266,7 @@ impl Item {
                 no_verdict: vec![],
                 review: None,
                 asked: false,
+                told: None,
                 caught_up: item.caught_up + 1,
                 ..to(Stage::Checking)
             }),
@@ -309,11 +314,16 @@ impl Item {
                 Event::Failed {
                     fault: Fault::Draft(_),
                     detail,
-                    ..
+                    agent,
                 },
             ) if item.offered.is_some() => Ok(Self {
                 findings: Some(detail.clone()),
+                review: agent.clone().map(Review::By),
                 ..to(Stage::Landing)
+            }),
+            (Stage::Landing, Event::Told { head, pull }) if same_head(head) => Ok(Self {
+                told: Some(*pull),
+                ..item.clone()
             }),
             (Stage::Landing, Event::Answered { head }) if same_head(head) && item.offered.is_some() => {
                 Ok(to(Stage::Reviewed))

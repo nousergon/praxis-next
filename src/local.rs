@@ -9,7 +9,7 @@ use std::{
 use shipru_core::ItemId;
 
 use crate::{
-    engine::{Blocked, Hub, Issue, Offer, Pull, PullState, Trouble},
+    engine::{Blocked, Hub, Issue, Offer, Pull, PullState, Told, Trouble},
     git::{Remote, Repo},
     workshop::Source,
 };
@@ -81,8 +81,11 @@ impl Hub for &Local {
         Ok(pushed)
     }
     fn pull(&self, _: &ItemId) -> Result<Option<Pull>, Trouble> {
-        let state = PullState::Open;
-        Ok(self.head().map(|head| Pull { head, state }))
+        Ok(self.head().map(|head| Pull {
+            number: 1,
+            head,
+            state: PullState::Open,
+        }))
     }
     fn open_pull(&self, _: &ItemId, _: &str, _: &str) -> Result<(), Trouble> {
         Ok(())
@@ -97,7 +100,7 @@ impl Hub for &Local {
     fn merge_requested(&self, _: &ItemId, _: &str) -> Result<bool, Trouble> {
         Ok(true)
     }
-    fn request_merge(&self, _: &ItemId, _: &str) -> Result<(), Trouble> {
+    fn request_merge(&self, _: &ItemId, _: &Pull) -> Result<(), Trouble> {
         Ok(())
     }
     fn call_off(&self, _: &ItemId) -> Result<(), Trouble> {
@@ -114,6 +117,12 @@ impl Hub for &Local {
     }
     fn has_comment(&self, _: &ItemId, _: &str) -> Result<bool, Trouble> {
         Ok(false)
+    }
+    fn tells(&self) -> bool {
+        false
+    }
+    fn tell(&self, _: &ItemId, _: &Told) -> Result<(), Trouble> {
+        Ok(())
     }
     fn comment(&self, _: &ItemId, _: &str, text: &str) -> Result<(), Trouble> {
         println!("{text}");

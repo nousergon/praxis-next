@@ -10,6 +10,11 @@ folder = "shipru-data"
 # A model never reviews what its own family wrote, and these words in a branch, a text or a commit tell which that is.
 # review_label = "ready-for-review"
 # written_by = { "Co-Authored-By: Claude" = "anthropic", "codex/" = "openai" }
+# A program of yours that gets the verdict on each pull request, for rules that want it from an account of its own. For one
+# that Shipru didn't open it takes the place of the comment. A draft of Shipru's own that fails only goes back to its writer. It runs outside the sandbox, with these variables:
+# REPO, PULL, HEAD, VERDICT (PASS or FAIL), REVIEWER (a family), WRITERS (families, none for a person) and TEXT. If it
+# fails, Shipru runs it again later and merges nothing until it worked. After a crash it may get one verdict twice.
+# verdict_command = ["/usr/local/bin/pass-on-the-verdict"]
 # Tells you if fewer issues than this were finished in 24 hours while others waited all that time. It needs `alerts_env`,
 # the name of a variable that holds a web address, such as a Slack webhook.
 # finished_a_day = 10

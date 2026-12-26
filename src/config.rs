@@ -66,6 +66,10 @@ pub struct Config {
     held_label: Option<String>,
     /// On a pull request of anybody else, it asks for one review of it, as a comment.
     review_label: Option<String>,
+    /// A program and its arguments that gets the verdict on each pull request, as when it has to come from an account of its
+    /// own. For a pull request of somebody else it takes the place of the comment. It is the operator's own.
+    #[serde(default)]
+    verdict_command: Vec<String>,
     /// Whose models wrote such a pull request: a text in its branch's name, its own text or a commit message, and the
     /// family. Without a match, a person wrote it.
     #[serde(default)]
@@ -346,6 +350,7 @@ impl Config {
             settings.trusted.clone(),
             self.folder.clone(),
         );
+        github.tell_verdicts_to(self.verdict_command.clone());
         if let Some(linear) = &self.linear {
             let key = variable(&linear.key_env).filter(|key| !key.is_empty());
             let key = key.ok_or_else(|| wrong(format!("Linear needs the variable {}", linear.key_env)))?;

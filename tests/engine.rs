@@ -15,7 +15,7 @@ use shipru::{
     alert::Alerts,
     engine::{
         Agent, Blocked, Change, Engine, Failure, Hub, Issue, Next, Offer, Pull, PullState, ReviewBy, Session, Settings,
-        Trouble, Workshop,
+        Told, Trouble, Workshop,
     },
     ledger::{Ledger, Reader},
 };
@@ -72,6 +72,10 @@ struct State {
     together: usize,
     /// GitHub doesn't answer.
     dark: bool,
+    /// The operator's program: what it got, whether there is one, and whether it fails.
+    told: Vec<Told>,
+    tells: bool,
+    deaf: bool,
     /// GitHub doesn't say whether a verdict is there.
     mute: bool,
     /// Crash at this call to the outside, before it or after it.
@@ -176,10 +180,23 @@ impl Hub for &World {
             s.pulls.insert(
                 id.clone(),
                 Pull {
+                    number: 1,
                     head,
                     state: PullState::Open,
                 },
             );
+        })
+    }
+    fn tells(&self) -> bool {
+        self.state().tells
+    }
+    fn tell(&self, _: &ItemId, told: &Told) -> Result<(), Trouble> {
+        self.call(|s| {
+            if s.deaf {
+                return Err(REFUSED);
+            }
+            s.told.push(told.clone());
+            Ok(())
         })
     }
     fn has_verdict(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
@@ -199,9 +216,9 @@ impl Hub for &World {
     fn merge_requested(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
         Ok(self.call(|s| s.merging.contains(head)))
     }
-    fn request_merge(&self, _: &ItemId, head: &str) -> Result<(), Trouble> {
+    fn request_merge(&self, _: &ItemId, Pull { head, .. }: &Pull) -> Result<(), Trouble> {
         self.change(format!("merge {head}"), |s| {
-            s.merging.insert(head.into());
+            s.merging.insert(head.clone());
         })
     }
     fn call_off(&self, id: &ItemId) -> Result<(), Trouble> {
@@ -547,6 +564,99 @@ fn a_pull_request_of_others_is_judged_by_its_own_kind_or_twice_or_changed() {
     let reader = Reader::open(&setup.dir.path().join("shipru.db")).unwrap();
     let total = shipru::metrics::Metrics::of(&reader.entries().unwrap(), 0, 0).total;
     assert_eq!((total.reviewed, total.taken, total.faults.draft), (2, 0, 0));
+}
+
+#[test]
+fn a_verdict_that_the_operators_program_never_gets_or_that_names_the_wrong_reviewer() {
+    let told = |pull: u64, head: &str, passed, writers: &[&str]| {
+        let writers: Vec<_> = writers.iter().map(ToString::to_string).collect();
+        (pull, head.to_owned(), passed, "green".to_owned(), writers)
+    };
+    let got = |setup: &Setup| {
+        let state = setup.world.state();
+        let all = state.told.iter().cloned();
+        all.map(|t| (t.pull, t.head, t.passed, t.reviewer, t.writers))
+            .collect::<Vec<_>>()
+    };
+    let setup = Setup::new();
+    setup.world.state().tells = true;
+    setup.world.state().deaf = true;
+    setup.drive();
+    assert_eq!(
+        setup.changes(),
+        ["push c1", "open pull"],
+        "nothing merges before it knows"
+    );
+    setup.world.state().deaf = false;
+    // Its own check is there already, from before the operator had such a program.
+    setup.world.state().verdicts.insert("c1".into(), String::new());
+    setup.drive();
+    assert_eq!(setup.changes(), ["push c1", "open pull", "merge c1"]);
+    let mut own = told(1, "c1", true, &["red"]);
+    own.3 = "blue".into();
+    assert_eq!(got(&setup), [own]);
+
+    // A person opens another pull request for the same commit.
+    let mut setup = Setup::new();
+    setup.world.state().tells = true;
+    setup.settings.land = vec![];
+    setup.drive();
+    setup.world.state().pulls.get_mut(&id()).unwrap().number = 2;
+    setup.settings.land = vec!["acme/app".into()];
+    setup.drive();
+    let pulls: Vec<_> = setup.world.state().told.iter().map(|told| told.pull).collect();
+    assert_eq!(pulls, [1, 2]);
+
+    // GitHub was asked to merge before the operator had such a program.
+    let setup = Setup::new();
+    let step = || assert_ne!(setup.engine().step(&id()).unwrap(), Next::Finished);
+    setup.engine().admit().unwrap();
+    while !setup.world.state().merging.contains("c1") {
+        step();
+    }
+    setup.world.state().tells = true;
+    setup.world.state().deaf = true;
+    step();
+    assert_eq!(setup.changes().last().unwrap(), "call off");
+    setup.world.state().deaf = false;
+    setup.drive();
+    assert_eq!(setup.changes().last().unwrap(), "merge c1");
+    assert_eq!(setup.item().stage, Stage::Landed);
+
+    let mut setup = Setup::new();
+    setup.world.state().tells = true;
+    setup.settings.review_by = ReviewBy::Off;
+    setup.drive();
+    assert_eq!(setup.changes(), ["push c1", "open pull", "verdict c1", "merge c1"]);
+    assert!(setup.world.state().told.is_empty(), "nobody reviewed it");
+
+    let setup = Setup::new();
+    setup.world.state().tells = true;
+    setup.world.state().issues.clear();
+    setup.world.state().offer = Some(Offer {
+        issue: Issue {
+            label: Some("1".into()),
+            offered: true,
+            ..Issue::default()
+        },
+        head: "p1".into(),
+        families: vec!["red".into(), "blue".into()],
+    });
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![Finding {
+            file: "a".into(),
+            line: 3,
+            problem: "wrong".into(),
+        }],
+    })];
+    setup.drive();
+    assert_eq!(got(&setup), [told(1, "p1", false, &["blue", "red"])]);
+    assert_eq!(setup.world.state().told[0].text, "a:3: wrong");
+    assert_eq!(
+        setup.changes(),
+        Vec::<String>::new(),
+        "it takes the place of the comment"
+    );
 }
 
 #[test]

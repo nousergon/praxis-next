@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::{Value, json};
 use shipru::{
-    engine::{Blocked, Hub, PullState, Trouble},
+    engine::{Blocked, Hub, Pull, PullState, Told, Trouble},
     github::{App, Github, Labels, Linear, Registration, SignIn, VERDICT},
 };
 use shipru_core::{Draft, Issue, ItemId, Ours};
@@ -138,6 +138,15 @@ fn issue(labelled_by: Value, edits: Value, renames: &[Value]) -> Value {
     })
 }
 
+/// The pull request that the engine looked at.
+fn reviewed(number: u64) -> Pull {
+    Pull {
+        number,
+        head: "c9".into(),
+        state: PullState::Open,
+    }
+}
+
 fn pull(number: u64, state: &str, ended: Option<&str>, fork: bool) -> Value {
     json!({
         "id": format!("P{number}"), "number": number, "state": state, "headRefOid": format!("c{number}"),
@@ -227,7 +236,10 @@ fn a_merge_of_something_other_than_the_checked_commit() {
             _ => (200, json!({})),
         }),
     );
-    (&setup.github).request_merge(&id(), "c9").unwrap();
+    // Another pull request for the same commit took the place of the one that was looked at.
+    assert!((&setup.github).request_merge(&id(), &reviewed(8)).is_err());
+    assert!(setup.requests("PUT /repos/o/r/pulls/9/merge").is_empty());
+    (&setup.github).request_merge(&id(), &reviewed(9)).unwrap();
     let asked = setup.requests("POST /graphql");
     assert_eq!(
         asked.last().unwrap()["variables"],
@@ -262,7 +274,7 @@ fn a_change_that_goes_around_the_merge_queue() {
             _ => (200, json!({})),
         }),
     );
-    assert!((&setup.github).request_merge(&id(), "c9").is_err());
+    assert!((&setup.github).request_merge(&id(), &reviewed(9)).is_err());
     let asked = setup.requests("POST /graphql");
     assert_eq!(
         asked.last().unwrap()["variables"],
@@ -566,6 +578,45 @@ fn a_verdict_that_someone_else_can_write_or_a_token_that_can_do_too_much() {
         tokens[1],
         json!({ "repositories": ["r"], "permissions": { "checks": "write" } })
     );
+}
+
+#[test]
+fn a_verdict_for_the_wrong_repository_or_one_that_was_refused_and_counts_as_told() {
+    let told = Told {
+        pull: 9,
+        head: "c9".into(),
+        passed: false,
+        text: "a:3: wrong\0".into(),
+        reviewer: "openai".into(),
+        writers: vec!["anthropic".into(), "deepseek".into()],
+    };
+    let mut setup = Setup::with(
+        issue(user("owner"), json!([]), &[]),
+        json!([pull(9, "OPEN", None, false)]),
+    );
+    assert!(!(&setup.github).tells(), "there is no such program");
+    let folder = TempDir::new().unwrap();
+    let got = folder.path().join("got");
+    let say = format!(
+        r#"echo "$REPO $PULL $HEAD $VERDICT $REVIEWER $WRITERS $TEXT" >> {}"#,
+        got.display()
+    );
+    let run = |script: &str| ["/bin/sh", "-c", script].map(str::to_owned).to_vec();
+    setup.github.tell_verdicts_to(run(&say));
+    (&setup.github).tell(&id(), &told).unwrap();
+    // The issue may be in another place.
+    let elsewhere: ItemId = "o/tracker#7:o/r".parse().unwrap();
+    let passed = Told {
+        passed: true,
+        ..told.clone()
+    };
+    (&setup.github).tell(&elsewhere, &passed).unwrap();
+    let got = std::fs::read_to_string(got).unwrap();
+    let [failed, passed] = ["FAIL", "PASS"].map(|said| format!("o/r 9 c9 {said} openai anthropic deepseek a:3: wrong"));
+    assert_eq!(got.lines().collect::<Vec<_>>(), [failed, passed]);
+    setup.github.tell_verdicts_to(run("echo no such head >&2; exit 1"));
+    let refused = (&setup.github).tell(&id(), &told).unwrap_err();
+    assert!(refused.detail.contains("no such head"), "{}", refused.detail);
 }
 
 #[test]
