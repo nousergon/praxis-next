@@ -182,6 +182,8 @@ pub trait Workshop: Sync {
     fn kept(&self, id: &ItemId, commit: &str, then: u64) -> Result<(u32, u32), Trouble>;
     /// The files in a change that only a person may merge.
     fn held(&self, id: &ItemId, head: &str) -> Result<Vec<String>, Failure>;
+    /// Every agent that wrote into the branch of this item. A new draft builds on the last one.
+    fn writers(&self, id: &ItemId) -> Result<Vec<String>, Trouble>;
     /// Whether it changes workflow files. GitHub runs those with the repository's secrets as soon as they are pushed, so
     /// nothing may leave this machine before a review has passed it.
     fn changes_workflows(&self, id: &ItemId, head: &str) -> Result<bool, Failure>;
@@ -544,7 +546,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let mark = format!("review-{}-{head}", item.label);
         let text = match &item.findings {
             Some(findings) => format!("**FAIL at head {head}**\n\n{findings}"),
-            None => format!("**PASS at head {head}**\n\n{}", self.reviewed(item)),
+            None => format!("**PASS at head {head}**\n\n{}", self.reviewed(item, &[])),
         };
         let told = || self.hub.has_comment(id, &mark);
         self.once(id, Action::Comment, told, || {
@@ -647,7 +649,10 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     id,
                     Action::WriteVerdict,
                     || self.hub.has_verdict(id, head),
-                    || self.hub.write_verdict(id, head, &self.reviewed(item)).map(|()| true),
+                    || {
+                        let text = self.reviewed(item, &self.writers(id, item)?);
+                        self.hub.write_verdict(id, head, &text).map(|()| true)
+                    },
                 )?;
                 let held = held.map_err(|failure| Interrupted::Failed(failure, None))?;
                 match self.hub.blocked(id, head)? {
@@ -703,17 +708,15 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         if item.failed_drafts >= self.settings.attempts {
             return self.stop(id, item, StopReason::OutOfAttempts);
         }
-        let Some(before) = self.families(&item.writers) else {
-            return self.stop(id, item, StopReason::NoAgent);
-        };
-        // A draft that nobody may review can't land, so it isn't written. It builds on the drafts before it.
+        // A draft that nobody may review can't land, so it isn't written. It builds on what others wrote before it.
+        let before = self.families(&self.workshop.writers(id)?);
         let usable = |writer: &&Agent| {
             !writer.not_for.iter().any(|label| issue.labels.contains(label))
                 && (self.skips_review(issue).is_some()
-                    || self
-                        .reviewers(&[&before[..], std::slice::from_ref(&writer.family)].concat())
-                        .next()
-                        .is_some())
+                    || before.as_ref().is_some_and(|before| {
+                        let all = [&before[..], std::slice::from_ref(&writer.family)].concat();
+                        self.reviewers(&all).next().is_some()
+                    }))
         };
         let mut writers: Vec<_> = self.settings.writers.iter().filter(usable).collect();
         if writers.is_empty() {
@@ -774,7 +777,10 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             )?;
             return Ok(Next::Again);
         }
-        let families = item.offered.clone().or_else(|| self.families(&item.writers));
+        let families = match &item.offered {
+            Some(families) => Some(families.clone()),
+            None => self.families(&self.writers(id, item)?),
+        };
         let Some(families) = families else {
             return self.stop(id, item, StopReason::NoAgent);
         };
@@ -888,6 +894,13 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             .filter(move |agent| any || !families.contains(&agent.family))
     }
 
+    /// Everyone who wrote what is under review. Who says that nothing has to change has no commit.
+    fn writers(&self, id: &ItemId, item: &Item) -> Result<Vec<String>, Trouble> {
+        let mut writers = self.workshop.writers(id)?;
+        writers.extend(item.writer.clone().filter(|last| !writers.contains(last)));
+        Ok(writers)
+    }
+
     /// The families of these agents. `None` if the settings no longer know one.
     fn families(&self, names: &[String]) -> Option<Vec<String>> {
         names.iter().map(|name| self.family(name).cloned()).collect()
@@ -899,7 +912,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     }
 
     /// The verdict in words. It says so if the review was not independent.
-    fn reviewed(&self, item: &Item) -> String {
+    fn reviewed(&self, item: &Item, writers: &[String]) -> String {
         match &item.review {
             Some(Review::By(reviewer)) if let Some(families) = &item.offered => {
                 let by = self
@@ -915,14 +928,14 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 format!("Reviewed and passed by {reviewer}, a model of {by}. {of}")
             }
             Some(Review::By(reviewer)) => {
-                let kin = match (self.families(&item.writers), self.family(reviewer)) {
+                let kin = match (self.families(writers), self.family(reviewer)) {
                     (Some(wrote), Some(other)) if !wrote.contains(other) => "another family of models",
                     (Some(_), Some(_)) => "the same family of models, in a new session",
                     // The settings changed since.
                     _ => "a family of models that is no longer known",
                 };
                 let did = if item.no_change { "Found" } else { "Written" };
-                let writers = item.writers.join(" and ");
+                let writers = writers.join(" and ");
                 format!("{did} by {writers}. Reviewed and passed by {reviewer}, from {kin}.")
             }
             Some(Review::Skipped(Unreviewed::Label)) => "Not reviewed. The issue's label says it needs none.".into(),
@@ -1004,7 +1017,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let text = format!(
             "The code already does what this issue asks, as of {head}, so nothing was changed. {}\n\n\
              If that is right, close the issue. If not, say what is missing, and remove the label and add it again.",
-            self.reviewed(item)
+            self.reviewed(item, &self.writers(id, item)?)
         );
         let told = || self.hub.has_comment(id, &mark);
         self.once(id, Action::Comment, told, || {

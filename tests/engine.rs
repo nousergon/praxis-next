@@ -52,6 +52,8 @@ struct State {
     /// The writer says that there is nothing to change.
     already_done: bool,
     held: Vec<String>,
+    /// Whose lines are in the branch.
+    wrote: Vec<String>,
     /// Agents whose plan is used up.
     resting: Vec<String>,
     blocked: Vec<Blocked>,
@@ -230,6 +232,9 @@ impl Workshop for &World {
     fn held(&self, _: &ItemId, _: &str) -> Result<Vec<String>, Failure> {
         Ok(self.call(|s| s.held.clone()))
     }
+    fn writers(&self, _: &ItemId) -> Result<Vec<String>, Trouble> {
+        Ok(self.call(|s| s.wrote.clone()))
+    }
     fn changes_workflows(&self, _: &ItemId, _: &str) -> Result<bool, Failure> {
         Ok(self.call(|s| s.held.iter().any(|file| file.starts_with(".github/workflows"))))
     }
@@ -254,6 +259,7 @@ impl Workshop for &World {
                 };
             }
             s.drafts += 1;
+            s.wrote.push(writer.into());
             Session {
                 work: Some(work(writer, Role::Writer)),
                 result: Ok(Change {
@@ -661,6 +667,20 @@ fn a_model_reviews_its_own_lines_in_somebody_elses_draft() {
     let state = setup.world.state();
     assert_eq!(state.asked[2], r#"one writes, told Some("a.rs:3: off by one")"#);
     assert_eq!(state.asked[3], "two reviews c2");
+}
+
+#[test]
+fn an_issue_that_needs_no_review_stops_because_a_former_writer_is_unknown() {
+    let setup = Setup::new();
+    setup.world.state().wrote = vec!["gone".into()];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped, "nobody can say who may review that");
+
+    let setup = Setup::new();
+    setup.world.state().wrote = vec!["gone".into()];
+    setup.world.state().issues.get_mut(&id()).unwrap().labels = vec!["small".into()];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed);
 }
 
 #[test]

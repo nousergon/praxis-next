@@ -198,7 +198,7 @@ impl<S: Source> Workshop for Shop<S> {
         secrets.extend(self.secrets(id, writer));
         let result = answer.and_then(|text| {
             let (title, tracker, number) = (&issue.title, id.tracker(), id.number());
-            let message = format!("{title}\n\nFor {tracker}#{number}\n\nWritten by {writer}.");
+            let message = format!("{title}\n\nFor {tracker}#{number}\n\nWritten-by: {writer}");
             let head = repo.commit(&id.key(), &base, &room.code, &installed, &message)?;
             // An earlier draft may be in the folder, so what counts is the difference from the default branch.
             let change = repo.change(&default, head.clone().unwrap_or_else(|| base.clone()))?;
@@ -326,6 +326,10 @@ impl<S: Source> Workshop for Shop<S> {
 
     fn kept(&self, id: &ItemId, commit: &str, then: u64) -> Result<(u32, u32), Trouble> {
         self.update(id)?.0.kept(commit, then)
+    }
+
+    fn writers(&self, id: &ItemId) -> Result<Vec<String>, Trouble> {
+        self.repo(id)?.writers(&id.key())
     }
 
     fn changes_workflows(&self, id: &ItemId, head: &str) -> Result<bool, Failure> {

@@ -116,20 +116,44 @@ impl Repo {
     /// code merged in. If the two conflict, the new code wins and the draft is
     /// written again on top, so the branch only ever moves forward.
     pub fn start(&self, key: &str, default: &str) -> Result<String, Trouble> {
-        let pushed = self.find(&format!("refs/shipru/pushed/{key}"))?;
-        let ours = self.find(&draft_ref(key))?;
-        let last = match (pushed, ours) {
-            (Some(pushed), Some(ours)) if self.contains(&ours, &pushed)? => Some(ours),
-            (Some(pushed), _) => Some(pushed),
-            (None, ours) => ours,
-        };
-        let Some(last) = last else {
+        let Some(last) = self.last(key)? else {
             return Ok(default.to_owned());
         };
         match self.catch_up(key, &last, default)? {
             Some(merged) => Ok(merged),
             None => self.join(&format!("{default}^{{tree}}"), &last, default),
         }
+    }
+
+    /// Who wrote what an issue's branch holds, as each commit says in its message. The next draft builds on all of it.
+    pub fn writers(&self, key: &str) -> Result<Vec<String>, Trouble> {
+        let Some(last) = self.last(key)? else {
+            return Ok(vec![]);
+        };
+        let range = format!("refs/shipru/default..{last}");
+        let names = self.git([
+            "log",
+            "--reverse",
+            "--format=%(trailers:key=Written-by,valueonly)",
+            &range,
+        ])?;
+        let mut writers: Vec<String> = Vec::new();
+        for name in names.lines().filter(|name| !name.is_empty()) {
+            if !writers.iter().any(|known| known == name) {
+                writers.push(name.to_owned());
+            }
+        }
+        Ok(writers)
+    }
+
+    fn last(&self, key: &str) -> Result<Option<String>, Trouble> {
+        let pushed = self.find(&format!("refs/shipru/pushed/{key}"))?;
+        let ours = self.find(&draft_ref(key))?;
+        Ok(match (pushed, ours) {
+            (Some(pushed), Some(ours)) if self.contains(&ours, &pushed)? => Some(ours),
+            (Some(pushed), _) => Some(pushed),
+            (None, ours) => ours,
+        })
     }
 
     /// An issue's commit with the newest code merged in, or `None` if the two conflict.
