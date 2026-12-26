@@ -44,7 +44,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          public=$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate --jq '.[].name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          public=$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate --jq '.[].name' | sed -nE '/^v[0-9]+\.[0-9]+\.[0-9]+$/p' | sort -V | tail -1)
           test -z "$public" || gh release edit "$public" --repo "$GITHUB_REPOSITORY" --latest
 
   # Turns red if a release never came.
