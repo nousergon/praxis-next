@@ -6,7 +6,7 @@ use std::{
     fs,
     path::PathBuf,
     process::Command,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -233,6 +233,7 @@ struct Roles {
 #[serde(deny_unknown_fields, default)]
 struct LimitSettings {
     parallel: usize,
+    one_check: bool,
     attempts: u32,
     write_minutes: u64,
     review_minutes: u64,
@@ -243,6 +244,7 @@ impl Default for LimitSettings {
     fn default() -> Self {
         Self {
             parallel: 2,
+            one_check: false,
             attempts: 3,
             write_minutes: 60,
             review_minutes: 30,
@@ -525,6 +527,7 @@ impl Config {
             },
             stop,
             sound: HashMap::new().into(),
+            one_check: self.limits.one_check.then(Mutex::default),
         })
     }
 

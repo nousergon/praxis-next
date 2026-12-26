@@ -99,3 +99,11 @@ review = ["codex", "deepseek"]
 # half of them goes first. `kinds` are labels that tell easy issues from hard ones, and each kind has its own best.
 best_first = true
 kinds = ["easy", "hard"]
+
+# [limits]
+# Issues worked on at the same time.
+# parallel = 2
+# Runs only one check or install at a time all the same, for a machine with room for one. A model's answer takes none.
+# one_check = true
+# A check that takes longer counts as failed.
+# check_minutes = 30
