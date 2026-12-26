@@ -151,7 +151,8 @@ impl Repo {
         Ok(writers)
     }
 
-    fn last(&self, key: &str) -> Result<Option<String>, Trouble> {
+    /// The last draft of an issue.
+    pub fn last(&self, key: &str) -> Result<Option<String>, Trouble> {
         let pushed = self.find(&format!("refs/shipru/pushed/{key}"))?;
         let ours = self.find(&draft_ref(key))?;
         Ok(match (pushed, ours) {
