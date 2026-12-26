@@ -990,6 +990,7 @@ fn writing(issue: &Issue, findings: Option<&str>) -> String {
     let mut prompt = format!(
         "Make the change this issue asks for, in the current folder. Change only what it needs, \
          in the style of the code around it. Don't commit, push or open anything: that is done for you. \
+         Run only the tests that your change can reach, never the whole suite: that runs once you are done. \
          Nobody can answer questions, so choose the most likely reading. If the code already does everything the \
          issue asks, change nothing and make {DONE} the last line of your answer.\n\n# {}\n\n{}\n",
         issue.title, issue.body
