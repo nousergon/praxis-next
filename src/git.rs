@@ -285,12 +285,15 @@ impl Repo {
         Ok(names.lines().map(str::to_owned).collect())
     }
 
-    /// The workflow files that any commit of a change touches. GitHub looks at each commit, not only at the sum.
+    /// The workflow files that any commit of a change touches, also one that a later merge undid: GitHub looks at each
+    /// commit. A merge itself brings nothing new. What it takes from the default branch is on GitHub already, and that
+    /// needs no permission.
     pub fn workflows(&self, base: &str, head: &str) -> Result<Vec<String>, Trouble> {
         let range = format!("{base}..{head}");
         let names = self.git([
             "log",
             "--no-merges",
+            "--full-history",
             "--no-renames",
             "--format=",
             "--name-only",

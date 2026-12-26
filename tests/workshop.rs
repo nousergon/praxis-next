@@ -347,6 +347,29 @@ fn a_workflow_that_an_earlier_draft_left_in_the_history_goes_unseen() {
 }
 
 #[test]
+fn a_workflow_that_the_newest_code_replaced_is_pushed_unreviewed() {
+    let mut setup = Setup::new("mkdir -p .github/workflows; echo x > .github/workflows/a.yml", "Done");
+    setup.shop.projects.get_mut("o/r").unwrap().workflows = true;
+    setup.written();
+    fs::create_dir_all(setup.dir.path().join("origin/.github/workflows")).unwrap();
+    setup.publish(".github/workflows/a.yml", "y");
+    // The two conflict, so the next draft starts from the newest code, with the first one still in its history.
+    setup.act("echo new > new.txt");
+    let next = setup.written().head;
+    assert_eq!(setup.show(&format!("{next}:.github/workflows/a.yml")), "y");
+    assert!(setup.shop.changes_workflows(&setup.id, &next).unwrap());
+
+    // What only the default branch changed is none of the draft's.
+    let other = Setup::new("echo new > new.txt", "Done");
+    let first = other.written().head;
+    fs::create_dir_all(other.dir.path().join("origin/.github/workflows")).unwrap();
+    other.publish(".github/workflows/a.yml", "y");
+    let newer = other.shop.catch_up(&other.id, &first).unwrap();
+    assert_ne!(newer, first);
+    assert!(!other.shop.changes_workflows(&other.id, &newer).unwrap());
+}
+
+#[test]
 fn a_pull_request_from_a_fork_that_the_reviewer_never_sees() {
     let setup = Setup::new(
         r#"grep -q three kept.txt && grep -q "+three" "$HOME/prompt" && SAY='{\"verdict\":\"pass\"}'"#,
