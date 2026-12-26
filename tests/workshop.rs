@@ -180,7 +180,7 @@ fn a_draft_that_misses_files_or_is_not_counted() {
         &setup.dir.path().join("shipru/repos/o/r.git"),
         &["log", "-1", "--format=%B", &change.head],
     );
-    assert_eq!(message.trim(), "Say more\n\nFor o/r#7");
+    assert_eq!(message.trim(), "Say more\n\nFor o/r#7\n\nWritten by fake.");
 
     let work = session.work.unwrap();
     assert_eq!(work.agent.program, "fake 1.0");

@@ -197,7 +197,8 @@ impl<S: Source> Workshop for Shop<S> {
         let (work, answer) = self.ask(id, Role::Writer, writer, &room, prompt, budget);
         secrets.extend(self.secrets(id, writer));
         let result = answer.and_then(|text| {
-            let message = format!("{}\n\nFor {}#{}", issue.title, id.tracker(), id.number());
+            let (title, tracker, number) = (&issue.title, id.tracker(), id.number());
+            let message = format!("{title}\n\nFor {tracker}#{number}\n\nWritten by {writer}.");
             let head = repo.commit(&id.key(), &base, &room.code, &installed, &message)?;
             // An earlier draft may be in the folder, so what counts is the difference from the default branch.
             let change = repo.change(&default, head.clone().unwrap_or_else(|| base.clone()))?;

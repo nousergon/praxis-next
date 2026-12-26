@@ -153,6 +153,8 @@ pub struct Item {
     pub conflicted: bool,
     /// The agent that wrote the draft, or is writing it.
     pub writer: Option<String>,
+    /// Every agent whose lines may be in the change. A new draft builds on the last one, also after a new label.
+    pub writers: Vec<String>,
     /// The commit under check, review or landing. A failed draft has none.
     pub head: Option<String>,
     /// The writer says that `head` already does what the issue asks, so there is nothing to merge.
@@ -200,6 +202,7 @@ impl Item {
             failed_drafts: 0,
             conflicted: false,
             writer: None,
+            writers: vec![],
             head: None,
             no_change: false,
             findings: None,
@@ -230,6 +233,11 @@ impl Item {
             };
         };
         let to = |stage| Self { stage, ..item.clone() };
+        let writers = || {
+            let mut writers = item.writers.clone();
+            writers.extend(item.writer.clone().filter(|name| !item.writers.contains(name)));
+            writers
+        };
         let same_head = |head: &String| item.head.as_ref() == Some(head);
 
         match (item.stage, event) {
@@ -240,6 +248,7 @@ impl Item {
             (Stage::Drafting, Event::Committed { head, files, .. }) => Ok(Self {
                 head: Some(head.clone()),
                 no_change: *files == 0,
+                writers: writers(),
                 no_verdict: vec![],
                 review: None,
                 asked: false,
@@ -321,6 +330,11 @@ impl Item {
                     failed_drafts: item.failed_drafts + u32::from(*what != Draft::Conflict || item.conflicted),
                     conflicted: item.conflicted || *what == Draft::Conflict,
                     writer: None,
+                    // Nothing of these two is kept.
+                    writers: match what {
+                        Draft::Empty | Draft::Forbidden => item.writers.clone(),
+                        _ => writers(),
+                    },
                     head: None,
                     findings: Some(detail.clone()),
                     ..to(Stage::Ready)
@@ -336,6 +350,7 @@ impl Item {
             {
                 Ok(Self {
                     pending: item.pending,
+                    writers: item.writers.clone(),
                     ..new(Stage::Ready, label)
                 })
             }

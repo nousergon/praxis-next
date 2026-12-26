@@ -622,7 +622,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     return self.stop(id, item, StopReason::TakenOver);
                 }
                 let workflows = self.changes_workflows(id, head)?;
-                if !workflows && !self.publish(id, item, &issue, head, false)? {
+                if !workflows && !self.publish(id, &issue, head, false)? {
                     return self.stop(id, item, StopReason::TakenOver);
                 }
                 self.review(id, item, &issue, head, workflows)
@@ -632,7 +632,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 let land = self.lands(id);
                 let closed = pull.as_ref().is_some_and(|pull| pull.state == PullState::Closed);
                 if closed || pull.is_none_or(|pull| pull.head != head) {
-                    if !closed && self.changes_workflows(id, head)? && self.publish(id, item, &issue, head, true)? {
+                    if !closed && self.changes_workflows(id, head)? && self.publish(id, &issue, head, true)? {
                         return Ok(Next::Later);
                     }
                     return self.stop(id, item, StopReason::TakenOver);
@@ -703,11 +703,17 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         if item.failed_drafts >= self.settings.attempts {
             return self.stop(id, item, StopReason::OutOfAttempts);
         }
-        // A draft that nobody may review can't land, so it isn't written.
+        let Some(before) = self.families(&item.writers) else {
+            return self.stop(id, item, StopReason::NoAgent);
+        };
+        // A draft that nobody may review can't land, so it isn't written. It builds on the drafts before it.
         let usable = |writer: &&Agent| {
             !writer.not_for.iter().any(|label| issue.labels.contains(label))
                 && (self.skips_review(issue).is_some()
-                    || self.reviewers(std::slice::from_ref(&writer.family)).next().is_some())
+                    || self
+                        .reviewers(&[&before[..], std::slice::from_ref(&writer.family)].concat())
+                        .next()
+                        .is_some())
         };
         let mut writers: Vec<_> = self.settings.writers.iter().filter(usable).collect();
         if writers.is_empty() {
@@ -768,12 +774,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             )?;
             return Ok(Next::Again);
         }
-        let mut writers = self.settings.writers.iter();
-        let writer = writers.find(|agent| Some(&agent.name) == item.writer.as_ref());
-        let families = item
-            .offered
-            .clone()
-            .or_else(|| writer.map(|writer| vec![writer.family.clone()]));
+        let families = item.offered.clone().or_else(|| self.families(&item.writers));
         let Some(families) = families else {
             return self.stop(id, item, StopReason::NoAgent);
         };
@@ -830,14 +831,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     }
 
     /// Pushes a change and opens its pull request. `false` if someone else's commits are there.
-    fn publish(
-        &self,
-        id: &ItemId,
-        item: &Item,
-        issue: &Issue,
-        head: &str,
-        workflows: bool,
-    ) -> Result<bool, Interrupted> {
+    fn publish(&self, id: &ItemId, issue: &Issue, head: &str, workflows: bool) -> Result<bool, Interrupted> {
         let pushed = self.once(
             id,
             Action::Push,
@@ -850,7 +844,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 Action::OpenPullRequest,
                 || Ok(self.hub.pull(id)?.is_some()),
                 || {
-                    let text = introduce(id, item);
+                    let text = introduce(id);
                     self.hub.open_pull(id, &issue.title, &text).map(|()| true)
                 },
             )?;
@@ -894,19 +888,26 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             .filter(move |agent| any || !families.contains(&agent.family))
     }
 
+    /// The families of these agents. `None` if the settings no longer know one.
+    fn families(&self, names: &[String]) -> Option<Vec<String>> {
+        names.iter().map(|name| self.family(name).cloned()).collect()
+    }
+
+    fn family(&self, name: &str) -> Option<&String> {
+        let mut agents = self.settings.writers.iter().chain(&self.settings.reviewers);
+        agents.find(|agent| agent.name == name).map(|agent| &agent.family)
+    }
+
     /// The verdict in words. It says so if the review was not independent.
     fn reviewed(&self, item: &Item) -> String {
-        let writer = item.writer.as_deref().unwrap_or("an agent");
-        let family = |name: &str| {
-            let mut agents = self.settings.writers.iter().chain(&self.settings.reviewers);
-            agents.find(|agent| agent.name == name).map(|agent| &agent.family)
-        };
         match &item.review {
             Some(Review::By(reviewer)) if let Some(families) = &item.offered => {
-                let by = family(reviewer).map_or_else(|| "an unknown family", String::as_str);
+                let by = self
+                    .family(reviewer)
+                    .map_or_else(|| "an unknown family", String::as_str);
                 let of = match families.as_slice() {
                     [] => "It names no model that wrote it.".into(),
-                    families if family(reviewer).is_some_and(|own| families.contains(own)) => {
+                    families if self.family(reviewer).is_some_and(|own| families.contains(own)) => {
                         "Models of the same family wrote it.".into()
                     }
                     families => format!("Models of {} wrote it.", families.join(" and ")),
@@ -914,14 +915,15 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 format!("Reviewed and passed by {reviewer}, a model of {by}. {of}")
             }
             Some(Review::By(reviewer)) => {
-                let kin = match (family(writer), family(reviewer)) {
-                    (Some(one), Some(other)) if one != other => "another family of models",
+                let kin = match (self.families(&item.writers), self.family(reviewer)) {
+                    (Some(wrote), Some(other)) if !wrote.contains(other) => "another family of models",
                     (Some(_), Some(_)) => "the same family of models, in a new session",
                     // The settings changed since.
                     _ => "a family of models that is no longer known",
                 };
                 let did = if item.no_change { "Found" } else { "Written" };
-                format!("{did} by {writer}. Reviewed and passed by {reviewer}, from {kin}.")
+                let writers = item.writers.join(" and ");
+                format!("{did} by {writers}. Reviewed and passed by {reviewer}, from {kin}.")
             }
             Some(Review::Skipped(Unreviewed::Label)) => "Not reviewed. The issue's label says it needs none.".into(),
             Some(Review::Skipped(Unreviewed::Off)) => "Not reviewed. The settings turn review off.".into(),
@@ -1075,10 +1077,9 @@ fn offered(offer: Offer) -> Event {
 }
 
 /// What a pull request says about itself.
-fn introduce(id: &ItemId, item: &Item) -> String {
-    let writer = item.writer.as_deref().unwrap_or("an agent");
+fn introduce(id: &ItemId) -> String {
     format!(
-        "Closes {}#{}\n\nWritten by {writer}, through Shipru. The review is on the commit.",
+        "Closes {}#{}\n\nWritten through Shipru. Each commit says who wrote it, and the review is on the last one.",
         id.tracker(),
         id.number()
     )

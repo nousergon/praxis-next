@@ -602,7 +602,7 @@ fn a_retry_opens_a_second_pull_request_or_forgets_the_findings() {
             "one writes, told None",
             "two reviews c1",
             r#"two writes, told Some("a.rs:3: off by one")"#,
-            "one reviews c2"
+            "three reviews c2"
         ]
     );
 }
@@ -642,6 +642,25 @@ fn an_empty_account_costs_the_issue_a_try_or_needs_a_person_after_the_top_up() {
     // The next look comes by itself, after at most an hour.
     setup.drive();
     assert_eq!((setup.item().stage, setup.item().failed_drafts), (Stage::Landed, 0));
+}
+
+#[test]
+fn a_model_reviews_its_own_lines_in_somebody_elses_draft() {
+    let mut setup = Setup::new();
+    // Only these two may review, so a second draft by the other one would leave nobody who wrote none of it.
+    setup.settings.reviewers.truncate(2);
+    let finding = Finding {
+        file: "a.rs".into(),
+        line: 3,
+        problem: "off by one".into(),
+    };
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![finding],
+    })];
+    setup.drive();
+    let state = setup.world.state();
+    assert_eq!(state.asked[2], r#"one writes, told Some("a.rs:3: off by one")"#);
+    assert_eq!(state.asked[3], "two reviews c2");
 }
 
 #[test]
