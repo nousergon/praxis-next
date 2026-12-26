@@ -1,0 +1,26 @@
+[workspace]
+members = ["cargo:."]
+
+# Tag a commit on main as v0.1.0, with that version in Cargo.toml, and release.yml publishes it for everyone. `dist generate`
+# writes release.yml from this, so change it only here.
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = ["shell"]
+# On Linux one file that needs nothing of the system it runs on.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
+install-path = "~/.local/bin"
+install-updater = false
+github-attestations = true
+post-announce-jobs = ["./clean-machine"]
+# Pull requests only check that release.yml still fits this.
+pr-run-mode = "plan"
+
+[dist.github-action-commits]
+"actions/checkout" = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333"
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6"
+
+[dist.dependencies.apt]
+musl-tools = { version = "*", targets = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"] }

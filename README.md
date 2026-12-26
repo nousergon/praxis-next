@@ -4,7 +4,7 @@
 
 Shipru runs any coding agent on your GitHub issues. One agent writes the change, another can review it, and your own checks decide what lands.
 
-**Status: being built.** It works on an issue from a file, in a folder on your machine. On GitHub it has landed its first issue, and there is no release yet.
+**Status: being built.** It works on an issue from a file, in a folder on your machine. On GitHub it has landed its first issue.
 
 ## What will make it different
 
@@ -14,9 +14,9 @@ Shipru runs any coding agent on your GitHub issues. One agent writes the change,
 
 ## Try it on your own code
 
-This changes nothing but one new branch, and nothing on GitHub. You need Linux or macOS, [rustup](https://rustup.rs), a C compiler, and one agent. For Codex, run `npm install -g @agentclientprotocol/codex-acp`. Shipru finds it on its own. For Claude Code, run `npm install -g @agentclientprotocol/claude-agent-acp`, then `claude setup-token`, and put what that prints in the variable `CLAUDE_CODE_OAUTH_TOKEN`.
+This changes nothing but one new branch, and nothing on GitHub. You need Linux or macOS, and one agent. For Codex, run `npm install -g @agentclientprotocol/codex-acp`. Shipru finds it on its own. For Claude Code, run `npm install -g @agentclientprotocol/claude-agent-acp`, then `claude setup-token`, and put what that prints in the variable `CLAUDE_CODE_OAUTH_TOKEN`.
 
-1. `cargo install --git https://github.com/nousergon/shipru shipru`
+1. `curl -LsSf https://github.com/nousergon/shipru/releases/latest/download/shipru-installer.sh | sh` puts one file in `~/.local/bin`. With Rust, `cargo install --git https://github.com/nousergon/shipru shipru` does it too.
 2. `shipru init` in your repository. It finds your agents, your tests and what they need, and writes `shipru.toml`. [`shipru.example.toml`](shipru.example.toml) explains every setting. For a model that you pay by the token, `shipru init --router openrouter` or `deepinfra` lists them with their prices, and `--model` takes one. Each review comes from another family of models than the one that wrote the change, if you have two.
 3. `shipru doctor` and `shipru check` prove that all of it works here, and say how to fix what doesn't.
 4. Write an issue in `issue.md`. The first line is the title, and a section named `Acceptance` says when it is done.

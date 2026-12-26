@@ -5,7 +5,7 @@ set -eu
 nousergon-release-channel ensure-version-anchor
 version=$(python -m setuptools_scm)
 # Cargo writes 0.0.1.post2 as 0.0.1-post2.
-sed -i "s/^version = \"0.0.0\"/version = \"$(echo "$version" | sed 's/\.post/-post/')\"/" Cargo.toml
+sed -i "0,/^version = .*/s//version = \"$(echo "$version" | sed 's/\.post/-post/')\"/" Cargo.toml
 cargo update --quiet --workspace
 maturin build --release --zig --compatibility manylinux_2_28 --target x86_64-unknown-linux-gnu --out candidate
 uv pip compile --quiet --group release --universal --python-version 3.12 --generate-hashes --no-header \
