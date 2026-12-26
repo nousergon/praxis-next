@@ -5,8 +5,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, atomic::AtomicBool},
-    time::Duration,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    time::{Duration, Instant},
 };
 
 use shipru::{
@@ -91,6 +91,7 @@ impl Setup {
             },
             stop: Arc::new(AtomicBool::new(false)),
             sound: HashMap::new().into(),
+            one_check: None,
         };
         let setup = Self {
             dir,
@@ -894,6 +895,7 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
         limits: setup.shop.limits,
         stop: Arc::default(),
         sound: HashMap::new().into(),
+        one_check: None,
     };
     let agents = ["waits", "cheat", "rigs", "quits", "down", "peeks", "able"].map(|name| Agent {
         name: name.into(),
@@ -986,4 +988,20 @@ fn an_agent_that_asks_for_more_is_ended_instead_of_told_no() {
             .show(&format!("{head}:kept.txt"))
             .contains(r#""optionId":"never""#)
     );
+}
+
+#[test]
+fn two_checks_at_once_on_a_machine_that_has_room_for_one() {
+    let mut setup = Setup::new("", "");
+    setup.shop.projects.get_mut("o/r").unwrap().check = "sleep 1".into();
+    setup.shop.one_check = Some(Mutex::default());
+    let head = git(&setup.dir.path().join("origin"), &["rev-parse", "HEAD"]);
+    let began = Instant::now();
+    std::thread::scope(|scope| {
+        for number in [7, 8] {
+            let (shop, head, id) = (&setup.shop, &head, format!("o/r#{number}").parse().unwrap());
+            scope.spawn(move || shop.check_with(&id, head.trim(), "").unwrap().unwrap());
+        }
+    });
+    assert!(began.elapsed() >= Duration::from_secs(2));
 }

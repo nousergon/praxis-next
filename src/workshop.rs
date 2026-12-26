@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -145,6 +145,8 @@ pub struct Shop<S> {
     pub stop: Arc<AtomicBool>,
     /// One lock for each repository, and the newest commit whose own check passed.
     pub sound: Mutex<HashMap<String, Arc<Mutex<Option<String>>>>>,
+    /// Held while a check or an install command runs, if only one may at a time.
+    pub one_check: Option<Mutex<()>>,
 }
 
 impl<S: Source> Workshop for Shop<S> {
@@ -658,10 +660,12 @@ impl<S: Source> Shop<S> {
             },
             env: &[&self.env(id)[..], &told].concat(),
         };
+        let turn = self.turn();
         let output = match self.helper.as_ref().filter(|_| !project.local_servers) {
             Some(helper) => alone::run(helper, &sandbox, &project.check, self.limits.check)?,
             None => sandbox.run(shell(&project.check), self.limits.check)?,
         };
+        drop(turn);
         // What runs there can write any amount, or put a link there.
         let sound = fs::symlink_metadata(&report).is_ok_and(|file| file.is_file() && file.len() <= REPORT);
         let text = sound.then(|| fs::read_to_string(&report).ok());
@@ -701,7 +705,15 @@ impl<S: Source> Shop<S> {
 
     /// Runs a command in a sandbox. The inner error is what it printed last before it failed.
     fn confine(&self, id: &ItemId, command: Command, sandbox: &Sandbox) -> Result<Result<(), String>, Trouble> {
-        Ok(self.judge(id, &sandbox.run(command, self.limits.check)?))
+        let turn = self.turn();
+        let output = sandbox.run(command, self.limits.check)?;
+        drop(turn);
+        Ok(self.judge(id, &output))
+    }
+
+    fn turn(&self) -> Option<MutexGuard<'_, ()>> {
+        let turn = self.one_check.as_ref()?;
+        Some(turn.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn judge(&self, id: &ItemId, output: &Output) -> Result<(), String> {
