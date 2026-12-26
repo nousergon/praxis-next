@@ -584,8 +584,10 @@ fn a_verdict_that_the_operators_program_never_gets_or_that_names_the_wrong_revie
         "nothing merges before it knows"
     );
     setup.world.state().deaf = false;
+    // Its own check is there already, from before the operator had such a program.
+    setup.world.state().verdicts.insert("c1".into(), String::new());
     setup.drive();
-    assert_eq!(setup.changes(), ["push c1", "open pull", "verdict c1", "merge c1"]);
+    assert_eq!(setup.changes(), ["push c1", "open pull", "merge c1"]);
     let mut own = told("c1", false, true, &["red"]);
     own.3 = "blue".into();
     assert_eq!(got(&setup), [own]);

@@ -716,18 +716,24 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 if (!land || !held.as_ref().is_ok_and(Vec::is_empty)) && !self.let_go(id, item)? {
                     return Ok(Next::Again);
                 }
+                // Our own check may be older than the operator's program, so it says nothing about that.
+                if !item.told {
+                    let writers = self.writers(id, item)?;
+                    let text = self.reviewed(item, &writers);
+                    let family = |name: &String| self.family(name).map_or("unknown", String::as_str).to_owned();
+                    let told = self.told(item, head, writers.iter().map(family).collect(), text);
+                    if let Some(told) = told
+                        && self.hub.tell(id, &told)?
+                    {
+                        self.record(id, &Event::Told { head: head.to_owned() })?;
+                    }
+                }
                 self.once(
                     id,
                     Action::WriteVerdict,
                     || self.hub.has_verdict(id, head),
                     || {
-                        let writers = self.writers(id, item)?;
-                        let text = self.reviewed(item, &writers);
-                        let family = |name: &String| self.family(name).map_or("unknown", String::as_str).to_owned();
-                        let families = writers.iter().map(family).collect();
-                        if let Some(told) = self.told(item, head, families, text.clone()) {
-                            self.hub.tell(id, &told)?;
-                        }
+                        let text = self.reviewed(item, &self.writers(id, item)?);
                         self.hub.write_verdict(id, head, &text).map(|()| true)
                     },
                 )?;

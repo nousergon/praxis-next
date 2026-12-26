@@ -623,11 +623,17 @@ impl Hub for &Github {
         let pull = if told.offered {
             id.number()
         } else {
-            self.open(id)?.1.number
+            let pull = self.open(id)?.1;
+            if pull.head_ref_oid != told.head {
+                return Err(trouble(Ours::Refused, format!("{id} has another commit by now")));
+            }
+            pull.number
         };
         let failed = |error: &dyn std::fmt::Display| trouble(Ours::Refused, format!("verdict_command: {error}"));
         // A pipe would block a program that says much.
-        let place = self.folder.join(format!("verdict-{}.log", id.key()));
+        let place = self
+            .folder
+            .join(format!("verdict-{}-{pull}.log", id.repo().replace('/', "-")));
         let said = File::create(&place).map_err(|error| failed(&error))?;
         let mut child = Command::new(program)
             .args(args)

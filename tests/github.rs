@@ -598,10 +598,18 @@ fn a_verdict_for_the_wrong_pull_request_or_one_that_was_refused_and_counts_as_to
         ..told.clone()
     };
     assert!((&setup.github).tell(&id(), &offered).unwrap());
+    // The issue may be in another place, and by now the pull request may have another commit.
+    let elsewhere: ItemId = "o/tracker#7:o/r".parse().unwrap();
+    assert!((&setup.github).tell(&elsewhere, &told).unwrap());
+    let old = Told {
+        head: "c8".into(),
+        ..told.clone()
+    };
+    assert!((&setup.github).tell(&id(), &old).is_err());
     let got = std::fs::read_to_string(got).unwrap();
-    let [own, others] = [("9", "FAIL"), ("7", "PASS")]
+    let [own, others, again] = [("9", "FAIL"), ("7", "PASS"), ("9", "FAIL")]
         .map(|(pull, said)| format!("o/r {pull} c9 {said} openai anthropic deepseek a:3: wrong"));
-    assert_eq!(got.lines().collect::<Vec<_>>(), [own, others]);
+    assert_eq!(got.lines().collect::<Vec<_>>(), [own, others, again]);
     setup.github.tell_verdicts_to(run("echo no such head >&2; exit 1"));
     let refused = (&setup.github).tell(&id(), &told).unwrap_err();
     assert!(refused.detail.contains("no such head"), "{}", refused.detail);

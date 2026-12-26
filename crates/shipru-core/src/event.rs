@@ -42,6 +42,8 @@ pub enum Event {
     AlreadyDone { head: String },
     /// The pull request that somebody offered has its answer.
     Answered { head: String },
+    /// The operator's own program has the verdict on this commit.
+    Told { head: String },
     /// Two weeks after it landed: how many of the lines it added were still there, unchanged.
     Aged { kept: u32, added: u32 },
     /// A step failed.
