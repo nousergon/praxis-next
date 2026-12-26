@@ -216,9 +216,9 @@ impl Hub for &World {
     fn merge_requested(&self, _: &ItemId, head: &str) -> Result<bool, Trouble> {
         Ok(self.call(|s| s.merging.contains(head)))
     }
-    fn request_merge(&self, _: &ItemId, head: &str) -> Result<(), Trouble> {
+    fn request_merge(&self, _: &ItemId, Pull { head, .. }: &Pull) -> Result<(), Trouble> {
         self.change(format!("merge {head}"), |s| {
-            s.merging.insert(head.into());
+            s.merging.insert(head.clone());
         })
     }
     fn call_off(&self, id: &ItemId) -> Result<(), Trouble> {

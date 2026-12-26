@@ -688,8 +688,13 @@ impl Hub for &Github {
 
     /// GitHub merges once everything it requires has passed. If nothing is
     /// left to wait for it refuses to wait, so then it is asked to merge now.
-    fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble> {
+    fn request_merge(&self, id: &ItemId, wanted: &Pull) -> Result<(), Trouble> {
         let (at, pull) = self.open(id)?;
+        if pull.number != wanted.number {
+            let detail = format!("pull request {} took the place of {}", pull.number, wanted.number);
+            return Err(trouble(Ours::Refused, detail));
+        }
+        let head = &wanted.head;
         let token = self.token(id.repo(), Purpose::Merge)?;
         let mut wanted = json!({ "pull": pull.id, "head": head });
         // A merge queue has a method of its own, and there is no way past it.

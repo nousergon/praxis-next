@@ -152,7 +152,8 @@ pub trait Hub: Sync {
     fn write_verdict(&self, id: &ItemId, head: &str, text: &str) -> Result<(), Trouble>;
 
     fn merge_requested(&self, id: &ItemId, head: &str) -> Result<bool, Trouble>;
-    fn request_merge(&self, id: &ItemId, head: &str) -> Result<(), Trouble>;
+    /// For this pull request at this commit, and never for one that took its place.
+    fn request_merge(&self, id: &ItemId, pull: &Pull) -> Result<(), Trouble>;
 
     /// Takes back our request to merge, if GitHub still has one. Without it, whatever is pushed next could merge.
     fn call_off(&self, id: &ItemId) -> Result<(), Trouble>;
@@ -777,7 +778,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                         id,
                         Action::Merge,
                         || self.hub.merge_requested(id, head),
-                        || self.hub.request_merge(id, head).map(|()| true),
+                        || self.hub.request_merge(id, &pull).map(|()| true),
                     )?;
                 }
                 Ok(Next::Later)
