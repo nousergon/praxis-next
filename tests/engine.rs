@@ -180,6 +180,7 @@ impl Hub for &World {
             s.pulls.insert(
                 id.clone(),
                 Pull {
+                    number: 1,
                     head,
                     state: PullState::Open,
                 },
@@ -567,14 +568,14 @@ fn a_pull_request_of_others_is_judged_by_its_own_kind_or_twice_or_changed() {
 
 #[test]
 fn a_verdict_that_the_operators_program_never_gets_or_that_names_the_wrong_reviewer() {
-    let told = |head: &str, offered, passed, writers: &[&str]| {
+    let told = |pull: u64, head: &str, passed, writers: &[&str]| {
         let writers: Vec<_> = writers.iter().map(ToString::to_string).collect();
-        (head.to_owned(), offered, passed, "green".to_owned(), writers)
+        (pull, head.to_owned(), passed, "green".to_owned(), writers)
     };
     let got = |setup: &Setup| {
         let state = setup.world.state();
         let all = state.told.iter().cloned();
-        all.map(|t| (t.head, t.offered, t.passed, t.reviewer, t.writers))
+        all.map(|t| (t.pull, t.head, t.passed, t.reviewer, t.writers))
             .collect::<Vec<_>>()
     };
     let setup = Setup::new();
@@ -591,9 +592,20 @@ fn a_verdict_that_the_operators_program_never_gets_or_that_names_the_wrong_revie
     setup.world.state().verdicts.insert("c1".into(), String::new());
     setup.drive();
     assert_eq!(setup.changes(), ["push c1", "open pull", "merge c1"]);
-    let mut own = told("c1", false, true, &["red"]);
+    let mut own = told(1, "c1", true, &["red"]);
     own.3 = "blue".into();
     assert_eq!(got(&setup), [own]);
+
+    // A person opens another pull request for the same commit.
+    let mut setup = Setup::new();
+    setup.world.state().tells = true;
+    setup.settings.land = vec![];
+    setup.drive();
+    setup.world.state().pulls.get_mut(&id()).unwrap().number = 2;
+    setup.settings.land = vec!["acme/app".into()];
+    setup.drive();
+    let pulls: Vec<_> = setup.world.state().told.iter().map(|told| told.pull).collect();
+    assert_eq!(pulls, [1, 2]);
 
     // GitHub was asked to merge before the operator had such a program.
     let setup = Setup::new();
@@ -638,7 +650,7 @@ fn a_verdict_that_the_operators_program_never_gets_or_that_names_the_wrong_revie
         }],
     })];
     setup.drive();
-    assert_eq!(got(&setup), [told("p1", true, false, &["blue", "red"])]);
+    assert_eq!(got(&setup), [told(1, "p1", false, &["blue", "red"])]);
     assert_eq!(setup.world.state().told[0].text, "a:3: wrong");
     assert_eq!(
         setup.changes(),

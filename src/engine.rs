@@ -93,6 +93,7 @@ pub struct Offer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pull {
+    pub number: u64,
     pub head: String,
     pub state: PullState,
 }
@@ -111,9 +112,8 @@ pub enum PullState {
 /// What a review found, and between which families of models.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Told {
+    pub pull: u64,
     pub head: String,
-    /// Somebody else's pull request, which the item is named after.
-    pub offered: bool,
     pub passed: bool,
     pub text: String,
     pub reviewer: String,
@@ -588,7 +588,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             None => ("PASS", self.reviewed(item, &[])),
         };
         let comment = format!("**{word} at head {head}**\n\n{text}");
-        if !self.tell(id, item, head, offer.families, text)? {
+        if !self.tell(id, item, id.number(), head, offer.families, text)? {
             let told = || self.hub.has_comment(id, &mark);
             self.once(id, Action::Comment, told, || {
                 self.hub.comment(id, &mark, &comment).map(|()| true)
@@ -607,6 +607,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         if let Some(Pull {
             head,
             state: PullState::Merged { commit, automatic },
+            ..
         }) = pull
         {
             // The queue also takes what a person put there, so our own request has to be on record.
@@ -698,12 +699,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             Stage::Landing => {
                 let land = self.lands(id);
                 let closed = pull.as_ref().is_some_and(|pull| pull.state == PullState::Closed);
-                if closed || pull.is_none_or(|pull| pull.head != head) {
+                let Some(pull) = pull.filter(|pull| !closed && pull.head == head) else {
                     if !closed && self.changes_workflows(id, head)? && self.publish(id, &issue, head, true)? {
                         return Ok(Next::Later);
                     }
                     return self.stop(id, item, StopReason::TakenOver);
-                }
+                };
                 let held = self.workshop.held(id, head);
                 // The settings may have changed since we asked. What may merge without a person is decided every time,
                 // before anything else that can fail.
@@ -711,7 +712,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     return Ok(Next::Again);
                 }
                 let reviewed = matches!(item.review, Some(Review::By(_)));
-                if reviewed && !item.told && self.hub.tells() {
+                if reviewed && item.told != Some(pull.number) && self.hub.tells() {
                     // Whoever waits for that program's word must not see a merge before it.
                     if !self.let_go(id, item)? {
                         return Ok(Next::Again);
@@ -719,7 +720,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                     let writers = self.writers(id, item)?;
                     let text = self.reviewed(item, &writers);
                     let family = |name: &String| self.family(name).map_or("unknown", String::as_str).to_owned();
-                    self.tell(id, item, head, writers.iter().map(family).collect(), text)?;
+                    self.tell(id, item, pull.number, head, writers.iter().map(family).collect(), text)?;
                 }
                 self.once(
                     id,
@@ -1009,6 +1010,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         &self,
         id: &ItemId,
         item: &Item,
+        pull: u64,
         head: &str,
         mut writers: Vec<String>,
         text: String,
@@ -1016,23 +1018,25 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let Some(Review::By(reviewer)) = &item.review else {
             return Ok(false);
         };
-        if item.told || !self.hub.tells() {
-            return Ok(item.told);
+        let done = item.told == Some(pull);
+        if done || !self.hub.tells() {
+            return Ok(done);
         }
         writers.sort();
         writers.dedup();
         self.hub.tell(
             id,
             &Told {
+                pull,
                 head: head.to_owned(),
-                offered: item.offered.is_some(),
                 passed: item.findings.is_none() || item.offered.is_none(),
                 text,
                 reviewer: self.family(reviewer).map_or("unknown", String::as_str).to_owned(),
                 writers,
             },
         )?;
-        self.record(id, &Event::Told { head: head.to_owned() })?;
+        let head = head.to_owned();
+        self.record(id, &Event::Told { head, pull })?;
         Ok(true)
     }
 

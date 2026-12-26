@@ -569,10 +569,10 @@ fn a_verdict_that_someone_else_can_write_or_a_token_that_can_do_too_much() {
 }
 
 #[test]
-fn a_verdict_for_the_wrong_pull_request_or_one_that_was_refused_and_counts_as_told() {
+fn a_verdict_for_the_wrong_repository_or_one_that_was_refused_and_counts_as_told() {
     let told = Told {
+        pull: 9,
         head: "c9".into(),
-        offered: false,
         passed: false,
         text: "a:3: wrong\0".into(),
         reviewer: "openai".into(),
@@ -592,24 +592,16 @@ fn a_verdict_for_the_wrong_pull_request_or_one_that_was_refused_and_counts_as_to
     let run = |script: &str| ["/bin/sh", "-c", script].map(str::to_owned).to_vec();
     setup.github.tell_verdicts_to(run(&say));
     (&setup.github).tell(&id(), &told).unwrap();
-    let offered = Told {
-        offered: true,
+    // The issue may be in another place.
+    let elsewhere: ItemId = "o/tracker#7:o/r".parse().unwrap();
+    let passed = Told {
         passed: true,
         ..told.clone()
     };
-    (&setup.github).tell(&id(), &offered).unwrap();
-    // The issue may be in another place, and by now the pull request may have another commit.
-    let elsewhere: ItemId = "o/tracker#7:o/r".parse().unwrap();
-    (&setup.github).tell(&elsewhere, &told).unwrap();
-    let old = Told {
-        head: "c8".into(),
-        ..told.clone()
-    };
-    assert!((&setup.github).tell(&id(), &old).is_err());
+    (&setup.github).tell(&elsewhere, &passed).unwrap();
     let got = std::fs::read_to_string(got).unwrap();
-    let [own, others, again] = [("9", "FAIL"), ("7", "PASS"), ("9", "FAIL")]
-        .map(|(pull, said)| format!("o/r {pull} c9 {said} openai anthropic deepseek a:3: wrong"));
-    assert_eq!(got.lines().collect::<Vec<_>>(), [own, others, again]);
+    let [failed, passed] = ["FAIL", "PASS"].map(|said| format!("o/r 9 c9 {said} openai anthropic deepseek a:3: wrong"));
+    assert_eq!(got.lines().collect::<Vec<_>>(), [failed, passed]);
     setup.github.tell_verdicts_to(run("echo no such head >&2; exit 1"));
     let refused = (&setup.github).tell(&id(), &told).unwrap_err();
     assert!(refused.detail.contains("no such head"), "{}", refused.detail);

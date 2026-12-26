@@ -81,8 +81,11 @@ impl Hub for &Local {
         Ok(pushed)
     }
     fn pull(&self, _: &ItemId) -> Result<Option<Pull>, Trouble> {
-        let state = PullState::Open;
-        Ok(self.head().map(|head| Pull { head, state }))
+        Ok(self.head().map(|head| Pull {
+            number: 1,
+            head,
+            state: PullState::Open,
+        }))
     }
     fn open_pull(&self, _: &ItemId, _: &str, _: &str) -> Result<(), Trouble> {
         Ok(())

@@ -585,6 +585,7 @@ impl Hub for &Github {
             _ => PullState::Closed,
         };
         Ok(Some(Pull {
+            number: pull.number,
             head: pull.head_ref_oid.clone(),
             state,
         }))
@@ -624,25 +625,16 @@ impl Hub for &Github {
         let Some((program, args)) = self.verdict_command.split_first() else {
             return Ok(());
         };
-        let pull = if told.offered {
-            id.number()
-        } else {
-            let pull = self.open(id)?.1;
-            if pull.head_ref_oid != told.head {
-                return Err(trouble(Ours::Refused, format!("{id} has another commit by now")));
-            }
-            pull.number
-        };
         let failed = |error: &dyn std::fmt::Display| trouble(Ours::Refused, format!("verdict_command: {error}"));
         // A pipe would block a program that says much.
         let place = self
             .folder
-            .join(format!("verdict-{}-{pull}.log", id.repo().replace('/', "-")));
+            .join(format!("verdict-{}-{}.log", id.repo().replace('/', "-"), told.pull));
         let said = File::create(&place).map_err(|error| failed(&error))?;
         let mut child = Command::new(program)
             .args(args)
             .env("REPO", id.repo())
-            .env("PULL", pull.to_string())
+            .env("PULL", told.pull.to_string())
             .env("HEAD", &told.head)
             .env("VERDICT", if told.passed { "PASS" } else { "FAIL" })
             .env("REVIEWER", &told.reviewer)

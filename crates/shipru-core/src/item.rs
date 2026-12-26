@@ -177,8 +177,8 @@ pub struct Item {
     pub review: Option<Review>,
     /// Shipru asked GitHub to merge `head`.
     pub asked: bool,
-    /// The operator's own program has the verdict on `head`.
-    pub told: bool,
+    /// The pull request for which the operator's own program has the verdict on `head`.
+    pub told: Option<u64>,
     /// How often the newest code was merged in after a review.
     pub caught_up: u32,
     /// Something Shipru meant to do on GitHub and hasn't confirmed.
@@ -220,7 +220,7 @@ impl Item {
             no_verdict: vec![],
             review: None,
             asked: false,
-            told: false,
+            told: None,
             caught_up: 0,
             pending: None,
         };
@@ -258,7 +258,7 @@ impl Item {
                 no_verdict: vec![],
                 review: None,
                 asked: false,
-                told: false,
+                told: None,
                 ..to(Stage::Checking)
             }),
             (Stage::Checking | Stage::Landing, Event::CaughtUp { head }) => Ok(Self {
@@ -266,7 +266,7 @@ impl Item {
                 no_verdict: vec![],
                 review: None,
                 asked: false,
-                told: false,
+                told: None,
                 caught_up: item.caught_up + 1,
                 ..to(Stage::Checking)
             }),
@@ -321,8 +321,8 @@ impl Item {
                 review: agent.clone().map(Review::By),
                 ..to(Stage::Landing)
             }),
-            (Stage::Landing, Event::Told { head }) if same_head(head) => Ok(Self {
-                told: true,
+            (Stage::Landing, Event::Told { head, pull }) if same_head(head) => Ok(Self {
+                told: Some(*pull),
                 ..item.clone()
             }),
             (Stage::Landing, Event::Answered { head }) if same_head(head) && item.offered.is_some() => {
