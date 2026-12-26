@@ -1070,12 +1070,16 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
     fn record(&self, id: &ItemId, event: &Event) -> Result<Item, ledger::Error> {
         let item = self.ledger().record(id, event)?;
         // What agents and other services said stays in the ledger. Logs get copied to more places. Why the sandbox
-        // can't start is this machine's own word, and its owner needs it.
+        // can't start is this machine's own word, and its owner needs it. So is the first line on a check that can't pass.
         let kind = serde_json::to_value(event).unwrap_or_default();
         let (fault, why) = match event {
             Event::Failed { fault, detail, .. } => {
-                let sandbox = *fault == Fault::Ours(Ours::Sandbox);
-                (Some(debug(fault)), sandbox.then_some(detail.as_str()))
+                let why = match fault {
+                    Fault::Ours(Ours::Sandbox) => Some(detail.as_str()),
+                    Fault::Ours(Ours::BrokenBase) => detail.lines().next(),
+                    _ => None,
+                };
+                (Some(debug(fault)), why)
             }
             _ => (None, None),
         };

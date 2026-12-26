@@ -281,6 +281,48 @@ fn a_claim_that_nothing_has_to_change_is_lost_or_covers_up_a_draft() {
 }
 
 #[test]
+fn a_writer_that_finds_nothing_wrong_hides_the_problem_and_its_own_reason() {
+    let setup = Setup::new("", "No network.");
+    let again = setup
+        .shop
+        .write(&setup.id, &issue(), "fake", Some("test a failed"), None);
+    let (_, told) = fault(again);
+    assert!(told.contains("test a failed") && told.contains("No network."), "{told}");
+}
+
+#[test]
+fn a_draft_blamed_for_a_test_that_can_not_pass_here() {
+    let mut setup = Setup::new("echo three >> kept.txt", "Done");
+    setup.publish("server.sh", "exit 1");
+    // This one reads the code before the change. It may never get the draft's own instead.
+    setup.publish(
+        "same.sh",
+        r#"git show "$BASE:kept.txt" | cmp - before && grep -q one kept.txt"#,
+    );
+    setup.publish("before", "one\ntwo\n");
+    let project = setup.shop.projects.get_mut("o/r").unwrap();
+    project.env = vec![("TOKEN".into(), "only-for-this-test".into())];
+    // It runs only the tests that the change can reach, unless some are named.
+    project.check = r#"git diff --quiet "$BASE" -- kept.txt || reached="server.sh same.sh"
+        for test in ${TESTS:-$reached}; do sh ./$test && how= || how='<failure/>'; bad="$bad$how"
+        cases="$cases<testcase classname='$test' name='$TOKEN'>$how</testcase>"; done
+        printf '<testsuite>%s</testsuite>' "$cases" > "$REPORT"; test -z "$bad""#
+        .into();
+    let sound = setup.written().head;
+    let failure = setup.shop.check(&setup.id, &sound).unwrap_err();
+    assert_eq!(failure.fault, Fault::Ours(Ours::BrokenBase));
+    let told = failure.detail.lines().next().unwrap();
+    assert!(told.ends_with("alone: server.sh ***"), "{told}");
+
+    setup.act("echo two > kept.txt");
+    let wrong = setup.written().head;
+    let failure = setup.shop.check(&setup.id, &wrong).unwrap_err();
+    assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
+    let told = failure.detail.lines().next().unwrap();
+    assert!(told.ends_with("alone: server.sh ***"), "{told}");
+}
+
+#[test]
 fn an_agent_that_plants_a_git_hook_or_filter_for_us_to_run() {
     let mut setup = Setup::new("", "Done");
     let trap = path(&setup.dir, "sprung");

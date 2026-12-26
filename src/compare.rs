@@ -346,7 +346,7 @@ impl Exam {
     /// The tests that pass here, or nothing if the check fails.
     fn passed(&self, shop: &Shop<Past>, commit: &str) -> Result<Option<BTreeSet<String>>, Failure> {
         let report = shop.check_with(&self.id, commit, &self.tests)?;
-        Ok(report.ok().map(|report| passed(&report)))
+        Ok(report.ok().map(|report| report::passed(&report)))
     }
 
     /// A check that ends well proves little, because code under test can end it early. So every test that passes with
@@ -355,7 +355,7 @@ impl Exam {
         let head = self.repo.overlay(head, &self.commit, &self.places)?;
         let report = shop.check_with(&self.id, &head, &self.tests)?;
         Ok(report.and_then(|report| {
-            let passed = passed(&report);
+            let passed = report::passed(&report);
             let missing: Vec<_> = self.passed.difference(&passed).map(String::as_str).collect();
             if missing.is_empty() {
                 return Ok(());
@@ -382,11 +382,6 @@ impl Exam {
         let graded = session.result.and_then(|change| self.grade(shop, &change.head)?);
         (session.work, graded)
     }
-}
-
-fn passed(report: &str) -> BTreeSet<String> {
-    let tests = report::read(report).unwrap_or_default().into_iter();
-    tests.filter_map(|(name, passed)| passed.then_some(name)).collect()
 }
 
 /// The user's wish that the cheapest model with a good record goes first.
