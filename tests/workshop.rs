@@ -454,6 +454,20 @@ fn a_missing_sign_in_or_a_crash_charged_to_the_draft() {
 }
 
 #[test]
+fn an_empty_account_looks_like_a_broken_agent() {
+    // What Pi says for a router's answer 402, Pi for Anthropic's 400, and Codex for a plan that is used up.
+    for error in [
+        r#"{"code":-32603,"message":"Internal error: 402: Please top up"}"#,
+        r#"{"code":-32603,"message":"Internal error: 400: Your credit balance is too low to access the Anthropic API"}"#,
+        r#"{"code":-32603,"message":"Internal error","data":{"codexErrorInfo":"usageLimitExceeded"}}"#,
+    ] {
+        let mut setup = Setup::new("echo new > new.txt", "Done");
+        setup.agent().env.push(("UNPAID".into(), error.into()));
+        assert_eq!(fault(setup.write()).0, Fault::Ours(Ours::Unpaid), "{error}");
+    }
+}
+
+#[test]
 fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
     let mut setup = Setup::new("echo first > draft.txt", "Done");
     let first = setup.written().head;

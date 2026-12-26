@@ -12,6 +12,8 @@ class Model(http.server.BaseHTTPRequestHandler):
             return self.codex(json.loads(asked)["input"])
         if self.headers["Authorization"] != "Bearer made-up":
             return self.send_error(401)
+        if json.loads(asked)["model"] == "unpaid":
+            return self.send_error(402)
         if '"role":"tool"' not in asked and '\\"verdict\\"' not in asked:
             call = {"name": "write", "arguments": json.dumps({"path": "hello.txt", "content": "hello\n"})}
             delta, why = {"tool_calls": [{"index": 0, "id": "1", "type": "function", "function": call}]}, "tool_calls"

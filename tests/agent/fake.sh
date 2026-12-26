@@ -14,6 +14,7 @@ while read -r line; do
     [ -z "$REFUSE" ] || { reply '"error":{"code":-32000,"message":"Sign in first"}'; continue; }
     reply '"result":{"sessionId":"s"}' ;;
   *'"method":"session/prompt"'*)
+    [ -z "$UNPAID" ] || { reply "\"error\":$UNPAID"; continue; }
     printf '%s' "$line" > "$HOME/prompt"
     eval "$ACT" >&2
     update '{"sessionUpdate":"usage_update","used":10,"size":100,"cost":{"amount":0.25,"currency":"USD"}}'
