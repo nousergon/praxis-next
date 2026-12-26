@@ -271,7 +271,7 @@ impl Config {
             return Err(wrong("review_label needs a review, and review_by is \"off\""));
         }
         for repo in &config.repo {
-            if repo.name.split('/').filter(|part| !part.is_empty()).count() != 2 {
+            if format!("{}#1", repo.name).parse::<ItemId>().is_err() {
                 return Err(wrong(format!("the repository {:?} is not owner/name", repo.name)));
             }
             if repo.workflows && config.roles.review_by == ReviewBy::Off {
@@ -480,6 +480,7 @@ impl Config {
         let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
         Ok(Shop {
             dir: self.folder.clone(),
+            installed: self.folder.join("installed"),
             source,
             programs,
             projects: self.repo.iter().map(project).collect::<Result<_, _>>()?,

@@ -34,6 +34,7 @@ fn a_setting_that_is_misspelled_or_can_not_work() {
         ("[roles]", "[roles]\nreview_bye = \"any\"", "unknown field `review_bye`"),
         ("write = [\"deepseek\"", "write = [\"deepsek\"", "no [agents.deepsek]"),
         ("\"Owner/Name\"", "\"Name\"", "not owner/name"),
+        ("\"Owner/Name\"", "\"/tmp/..\"", "not owner/name"),
         (
             "[repo.install]",
             "[[repo]]\nname = \"owner/name\"\nlevel = \"land\"\ncheck = \"true\"\n[repo.install]",

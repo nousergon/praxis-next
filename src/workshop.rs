@@ -130,6 +130,9 @@ pub trait Source: Sync {
 
 pub struct Shop<S> {
     pub dir: PathBuf,
+    /// Where what the projects download is kept. Only what installs the default branch's packages, now or as it once was,
+    /// may share it, because everything that runs for the project trusts it.
+    pub installed: PathBuf,
     pub source: S,
     pub programs: HashMap<String, Program>,
     pub projects: HashMap<String, Project>,
@@ -546,23 +549,34 @@ impl<S: Source> Shop<S> {
         Ok(repo.turn(&room.code, default, commit)?)
     }
 
-    /// Deletes every project's downloads if they began longer ago than this. Each new version of a package adds to them, and
-    /// nothing takes the old ones out. Only for before the work begins, because everything that runs reads them.
-    pub fn drop_downloads(&self, after: Duration) -> io::Result<()> {
-        let kept = self.dir.join("installed");
-        let began = match fs::metadata(&kept) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            about => about?.created()?,
-        };
-        if began.elapsed().is_ok_and(|age| age > after) {
-            fs::remove_dir_all(kept)?;
+    /// Deletes what a step left behind when it was ended before it could tidy up. Only for before the work begins.
+    pub fn drop_rooms(&self) -> io::Result<()> {
+        // `check` and `compare` had downloads of their own before version 0.1.
+        let own = self.dir.join("installed");
+        if own != self.installed {
+            gone(&own)?;
+        }
+        gone(&self.dir.join("rooms"))
+    }
+
+    /// Deletes a project's downloads once they take more than this many bytes, or once it isn't in the settings any more.
+    /// Each new version of a package adds to them, and nothing takes the old ones out. Only for before the work begins,
+    /// because everything that runs reads them.
+    pub fn drop_downloads(&self, above: u64) -> io::Result<()> {
+        for owner in folders(&self.installed)? {
+            for kept in folders(&owner)? {
+                let ours = |name: &String| self.installed.join(name) == kept;
+                if !self.projects.keys().any(ours) || size(&kept)? > above {
+                    gone(&kept)?;
+                }
+            }
         }
         Ok(())
     }
 
     /// Where a project's downloads are kept. Only its install command may write there.
     fn downloads(&self, id: &ItemId) -> PathBuf {
-        self.dir.join("installed").join(id.repo())
+        self.installed.join(id.repo())
     }
 
     /// The variables of everything that runs for a project. Some package managers keep what they download outside the
@@ -852,6 +866,42 @@ fn private(path: &Path, text: &str) -> io::Result<()> {
     options.open(path)?.write_all(text.as_bytes())
 }
 
+/// Deletes a folder, if it is there.
+fn gone(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// The folders in a folder, without links to others. None if it isn't there.
+fn folders(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        entries => entries?.collect::<io::Result<Vec<_>>>()?,
+    };
+    let real = |entry: &fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir());
+    Ok(entries
+        .iter()
+        .filter(|entry| real(entry))
+        .map(fs::DirEntry::path)
+        .collect())
+}
+
+/// How many bytes everything in a folder takes on the disk. A link counts, and what it leads to doesn't.
+fn size(folder: &Path) -> io::Result<u64> {
+    let mut sum = 0;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let about = entry.metadata()?;
+        sum += about.blocks() * 512;
+        if about.is_dir() {
+            sum += size(&entry.path())?;
+        }
+    }
+    Ok(sum)
+}
+
 /// Two folders for one step, deleted when it ends.
 struct Room {
     root: PathBuf,
@@ -866,10 +916,7 @@ impl Room {
             .join(id.repo())
             .join(format!("{}-{step}", id.key().replace('/', "-")));
         // One may be left from before a crash.
-        match fs::remove_dir_all(&root) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(no_room(error)),
-            _ => {}
-        }
+        gone(&root).map_err(no_room)?;
         let room = Self {
             code: root.join("code"),
             home: root.join("home"),
