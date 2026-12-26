@@ -178,6 +178,9 @@ impl Metrics {
                     rounds.push(Round::new(entry, labels));
                 }
             }
+            if let Event::Merged { head, .. } = &entry.event {
+                land_the_round_before(&mut rounds, head);
+            }
             if let Some(round) = rounds.last_mut() {
                 let next = entries.get(n + 1).filter(|next| next.id == entry.id);
                 round.note(entry, next.map_or(now, |next| next.at));
@@ -191,6 +194,24 @@ impl Metrics {
             rounds,
         }
     }
+}
+
+/// A person may merge the last draft after the label was put on again and before the new round wrote one. Then the round
+/// of that draft landed after all, and what little the new one did belongs to it.
+fn land_the_round_before(rounds: &mut Vec<Round>, head: &str) {
+    let [.., before, now] = &mut rounds[..] else { return };
+    let its_draft = before.last.as_ref().is_some_and(|(_, last)| last == head);
+    if before.item != now.item || now.drafts > 0 || !its_draft {
+        return;
+    }
+    before.ended = None;
+    before.sessions.append(&mut now.sessions);
+    now.failures.iter().for_each(|failed| before.faults.add(failed.fault));
+    before.failures.append(&mut now.failures);
+    for (stage, seconds) in &now.seconds {
+        *before.seconds.entry(stage).or_default() += seconds;
+    }
+    rounds.pop();
 }
 
 impl Round {
@@ -540,7 +561,7 @@ fn models(rounds: &[Round]) -> Vec<Model> {
 
 #[cfg(test)]
 mod tests {
-    use shipru_core::{Agent, Draft, Item, ItemId, Seconds};
+    use shipru_core::{Agent, Cancelled, Draft, Item, ItemId, Seconds};
 
     use super::*;
 
@@ -609,6 +630,39 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_that_landed_after_the_label_was_put_on_again_counts_for_nobody() {
+        let (label, labels) = ("1".to_owned(), vec![]);
+        let all = entries(
+            "o/r#1",
+            &[
+                Event::Admitted {
+                    label,
+                    labels: labels.clone(),
+                },
+                Event::Started { writer: "a".into() },
+                work(Role::Writer, "good", Some(5)),
+                committed("a"),
+                Event::Withdrawn {
+                    why: Cancelled::Unlabelled,
+                },
+                Event::Relabelled {
+                    label: "2".into(),
+                    labels,
+                },
+                Event::Merged {
+                    head: "a".into(),
+                    commit: "m".into(),
+                    by: MergedBy::Person,
+                },
+            ],
+        );
+        let metrics = Metrics::of(&all, 0, 9000);
+        assert_eq!((metrics.total.landed, metrics.total.withdrawn), (1, 0));
+        assert!(!metrics.rounds[0].edited);
+        assert_eq!((metrics.models[0].ended, metrics.models[0].landed), (1, 1));
+    }
+
+    #[test]
     fn a_model_looks_better_or_cheaper_than_it_was() {
         let (admitted, started) = (
             Event::Admitted {
@@ -666,7 +720,7 @@ mod tests {
                 merged("other", MergedBy::Person),
             ],
         ));
-        all.extend(entries("o/r#3", &[admitted]));
+        all.extend(entries("o/r#3", &[admitted.clone()]));
 
         let Metrics {
             total, models, rounds, ..
