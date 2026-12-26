@@ -180,7 +180,7 @@ fn a_draft_that_misses_files_or_is_not_counted() {
         &setup.dir.path().join("shipru/repos/o/r.git"),
         &["log", "-1", "--format=%B", &change.head],
     );
-    assert_eq!(message.trim(), "Say more\n\nFor o/r#7");
+    assert_eq!(message.trim(), "Say more\n\nFor o/r#7\n\nWritten-by: fake");
 
     let work = session.work.unwrap();
     assert_eq!(work.agent.program, "fake 1.0");
@@ -344,6 +344,46 @@ fn a_workflow_that_an_earlier_draft_left_in_the_history_goes_unseen() {
     let second = setup.written().head;
     assert_eq!(setup.shop.held(&setup.id, &second).unwrap(), [""; 0]);
     assert!(setup.shop.changes_workflows(&setup.id, &second).unwrap());
+}
+
+#[test]
+fn a_writer_is_forgotten_whose_lines_the_next_draft_keeps() {
+    let mut setup = Setup::new("echo one > one.txt", "Done");
+    let other = setup.shop.programs["fake"].clone();
+    setup.shop.programs.insert("other".into(), other);
+    let write = |setup: &Setup, who: &str| setup.shop.write(&setup.id, &issue(), who, None, None).result;
+    let writers = |setup: &Setup| setup.shop.writers(&setup.id).unwrap();
+    assert_eq!(writers(&setup), [""; 0]);
+    // The commit is there, even if Shipru stopped before it wrote that down.
+    write(&setup, "fake").unwrap();
+    assert_eq!(writers(&setup), ["fake"]);
+    // What changed nothing, or was thrown away, is nobody's.
+    assert!(write(&setup, "other").is_err());
+    setup.shop.programs.get_mut("other").unwrap().env[0].1 =
+        "mkdir -p .github/workflows; echo x > .github/workflows/a.yml".into();
+    assert!(write(&setup, "other").is_err());
+    assert_eq!(writers(&setup), ["fake"]);
+    setup.publish("kept.txt", "newer\n");
+    setup.shop.programs.get_mut("other").unwrap().env[0].1 = "echo two > two.txt".into();
+    write(&setup, "other").unwrap();
+    assert_eq!(writers(&setup), ["fake", "other"]);
+
+    // A commit of an older release doesn't say who wrote it. Nobody may take that for nobody.
+    let repo = setup.dir.path().join("shipru/repos/o/r.git");
+    let draft = "refs/shipru/draft/7";
+    let old = git(
+        &repo,
+        &[
+            "commit-tree",
+            &format!("{draft}^{{tree}}"),
+            "-p",
+            draft,
+            "-m",
+            "Say more",
+        ],
+    );
+    git(&repo, &["update-ref", draft, old.trim()]);
+    assert_eq!(writers(&setup), ["fake", "other", "?"]);
 }
 
 #[test]
@@ -728,6 +768,14 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
                 "(git log --all -p; git cat-file --batch-all-objects --batch) > log; ! grep yes log || echo yes > answer.txt",
             ),
         ),
+        // Its plan is used up. It must not even begin.
+        (
+            "waits".into(),
+            Program {
+                ready_command: vec!["false".into()],
+                ..model("echo yes > answer.txt")
+            },
+        ),
         (
             "down".into(),
             Program {
@@ -749,7 +797,7 @@ fn a_model_that_is_graded_by_its_own_tests_or_finds_the_answer() {
         stop: Arc::default(),
         sound: HashMap::new().into(),
     };
-    let agents = ["cheat", "rigs", "quits", "down", "peeks", "able"].map(|name| Agent {
+    let agents = ["waits", "cheat", "rigs", "quits", "down", "peeks", "able"].map(|name| Agent {
         name: name.into(),
         family: "x".into(),
         daily_cost: None,

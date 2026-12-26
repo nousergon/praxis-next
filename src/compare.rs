@@ -240,6 +240,11 @@ pub fn run<O: Source>(
             if shop.stopping() || out.contains(name) {
                 continue;
             }
+            if !shop.ready(name) {
+                warn!(agent = name, "its `ready_command` says no");
+                out.insert(name);
+                continue;
+            }
             let Some(budget) = book.left(agent) else {
                 warn!(agent = name, "it is at its daily limit");
                 out.insert(name);

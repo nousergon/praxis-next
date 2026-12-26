@@ -52,6 +52,8 @@ struct State {
     /// The writer says that there is nothing to change.
     already_done: bool,
     held: Vec<String>,
+    /// Whose lines are in the branch.
+    wrote: Vec<String>,
     /// Agents whose plan is used up.
     resting: Vec<String>,
     blocked: Vec<Blocked>,
@@ -230,6 +232,9 @@ impl Workshop for &World {
     fn held(&self, _: &ItemId, _: &str) -> Result<Vec<String>, Failure> {
         Ok(self.call(|s| s.held.clone()))
     }
+    fn writers(&self, _: &ItemId) -> Result<Vec<String>, Trouble> {
+        Ok(self.call(|s| s.wrote.clone()))
+    }
     fn changes_workflows(&self, _: &ItemId, _: &str) -> Result<bool, Failure> {
         Ok(self.call(|s| s.held.iter().any(|file| file.starts_with(".github/workflows"))))
     }
@@ -254,6 +259,7 @@ impl Workshop for &World {
                 };
             }
             s.drafts += 1;
+            s.wrote.push(writer.into());
             Session {
                 work: Some(work(writer, Role::Writer)),
                 result: Ok(Change {
@@ -602,7 +608,7 @@ fn a_retry_opens_a_second_pull_request_or_forgets_the_findings() {
             "one writes, told None",
             "two reviews c1",
             r#"two writes, told Some("a.rs:3: off by one")"#,
-            "one reviews c2"
+            "three reviews c2"
         ]
     );
 }
@@ -642,6 +648,45 @@ fn an_empty_account_costs_the_issue_a_try_or_needs_a_person_after_the_top_up() {
     // The next look comes by itself, after at most an hour.
     setup.drive();
     assert_eq!((setup.item().stage, setup.item().failed_drafts), (Stage::Landed, 0));
+}
+
+#[test]
+fn a_model_reviews_its_own_lines_in_somebody_elses_draft() {
+    let mut setup = Setup::new();
+    // Only these two may review, so a second draft by the other one would leave nobody who wrote none of it.
+    setup.settings.reviewers.truncate(2);
+    let finding = Finding {
+        file: "a.rs".into(),
+        line: 3,
+        problem: "off by one".into(),
+    };
+    setup.world.state().reviews = vec![Ok(Verdict::Fail {
+        findings: vec![finding],
+    })];
+    setup.drive();
+    let state = setup.world.state();
+    assert_eq!(state.asked[2], r#"one writes, told Some("a.rs:3: off by one")"#);
+    assert_eq!(state.asked[3], "two reviews c2");
+}
+
+#[test]
+fn an_issue_stops_for_an_unknown_former_writer_although_anyone_may_review_it() {
+    let setup = Setup::new();
+    setup.world.state().wrote = vec!["gone".into()];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped, "nobody can say who may review that");
+
+    let mut setup = Setup::new();
+    setup.settings.review_by = ReviewBy::Any;
+    setup.world.state().wrote = vec!["gone".into()];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed);
+
+    let setup = Setup::new();
+    setup.world.state().wrote = vec!["gone".into()];
+    setup.world.state().issues.get_mut(&id()).unwrap().labels = vec!["small".into()];
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed);
 }
 
 #[test]
