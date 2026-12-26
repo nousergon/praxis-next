@@ -281,6 +281,42 @@ fn a_claim_that_nothing_has_to_change_is_lost_or_covers_up_a_draft() {
 }
 
 #[test]
+fn a_writer_that_finds_nothing_wrong_hides_the_problem_and_its_own_reason() {
+    let setup = Setup::new("", "No network.");
+    let again = setup
+        .shop
+        .write(&setup.id, &issue(), "fake", Some("test a failed"), None);
+    let (_, told) = fault(again);
+    assert!(told.contains("test a failed") && told.contains("No network."), "{told}");
+}
+
+#[test]
+fn a_draft_blamed_for_a_test_that_can_not_pass_here() {
+    let mut setup = Setup::new("echo three >> kept.txt", "Done");
+    // Only a change to kept.txt runs the test that needs a server, as a runner does that picks the tests a change can reach.
+    setup.shop.projects.get_mut("o/r").unwrap().check = r#"
+        fail() { cases="$cases<testcase name='$1'><failure/></testcase>"; }
+        git diff --quiet "$BASE" -- kept.txt || fail needs_a_server
+        ! grep -q wrong kept.txt || fail finds_it
+        printf '<testsuite>%s</testsuite>' "$cases" > "$REPORT"; test -z "$cases""#
+        .into();
+    let sound = setup.written().head;
+    let failure = setup.shop.check(&setup.id, &sound).unwrap_err();
+    assert_eq!(failure.fault, Fault::Ours(Ours::BrokenBase));
+    assert!(failure.detail.contains("needs_a_server"), "{}", failure.detail);
+
+    setup.act("echo wrong >> kept.txt");
+    let wrong = setup.written().head;
+    let failure = setup.shop.check(&setup.id, &wrong).unwrap_err();
+    assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
+    let alone = failure.detail.lines().next().unwrap();
+    assert!(
+        alone.contains("needs_a_server") && !alone.contains("finds_it"),
+        "{alone}"
+    );
+}
+
+#[test]
 fn an_agent_that_plants_a_git_hook_or_filter_for_us_to_run() {
     let mut setup = Setup::new("", "Done");
     let trap = path(&setup.dir, "sprung");
