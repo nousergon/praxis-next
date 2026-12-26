@@ -720,7 +720,7 @@ mod tests {
                 merged("other", MergedBy::Person),
             ],
         ));
-        all.extend(entries("o/r#3", &[admitted.clone()]));
+        all.extend(entries("o/r#3", &[admitted]));
 
         let Metrics {
             total, models, rounds, ..
