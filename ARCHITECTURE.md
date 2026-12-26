@@ -25,7 +25,7 @@ One row per module. A new module adds its row.
 | `src/offers.rs` | The routers known by name, and what their models cost |
 | `src/report.rs` | Which tests passed, read from the report that a project's check wrote |
 | `src/sandbox.rs`                  | What a run may read, write and reach. Everything else is refused |
-| `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `register.rs` makes the app, `sign_in.rs` gets tokens, `rules.rs` decides whether it is safe to ask for a merge |
+| `src/github/` | Issues in, pull requests, comments and verdicts out. `http.rs` asks and sorts errors, `linear.rs` takes the issues of Linear, `register.rs` makes the app, `sign_in.rs` gets tokens, `rules.rs` decides whether it is safe to ask for a merge |
 | `src/alone.rs` | A small machine of its own for each check on Linux, so tests can start servers and reach nothing else that runs here |
 | `src/local.rs` | A folder in place of GitHub, for `shipru try` |
 | `src/git.rs`                      | Our copy of the code, and taking a change out of a folder without trusting it |
@@ -37,7 +37,7 @@ One row per module. A new module adds its row.
 
 ## How an item moves
 
-`ready` → `drafting` → `checking` → `reviewing` → `landing` → `landed`. A failed draft goes back to `ready`. If the code already does what the issue asks and a reviewer agrees, it is `already_done`, and nothing is merged. An item that needs a person is `stopped`, and one whose issue was closed or unlabelled is `withdrawn`. Labelling it again always makes it `ready`. Somebody else's pull request with the review label starts at `reviewing`, gets its answer as a comment, and ends as `reviewed`. Two weeks after a change landed, Shipru counts how many of its lines are still there.
+`ready` → `drafting` → `checking` → `reviewing` → `landing` → `landed`. A failed draft goes back to `ready`. If the code already does what the issue asks and a reviewer agrees, it is `already_done`, and nothing is merged. An item that needs a person is `stopped`, and one whose issue was closed or unlabelled is `withdrawn`. Labelling it again always makes it `ready`, and so does opening a closed one again. Somebody else's pull request with the review label starts at `reviewing`, gets its answer as a comment, and ends as `reviewed`. Two weeks after a change landed, Shipru counts how many of its lines are still there.
 
 Five rules hold in every version:
 

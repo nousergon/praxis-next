@@ -4,7 +4,7 @@
 //! with a fake GitHub and fake agents.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{
         Condvar, Mutex, MutexGuard, PoisonError,
@@ -15,8 +15,8 @@ use std::{
 
 use serde::Deserialize;
 use shipru_core::{
-    Action, Cancelled, Draft, Event, Fault, Item, ItemId, MergedBy, Ours, Review, Stage, StopReason, Unreviewed,
-    Verdict, Work,
+    Action, Cancelled, Draft, Event, Fault, Item, ItemId, LINEAR, MergedBy, Ours, Review, Stage, StopReason,
+    Unreviewed, Verdict, Work,
 };
 use tracing::{field::debug, info, warn};
 
@@ -111,12 +111,15 @@ pub enum PullState {
 /// GitHub. Every change has a question that tells whether it was already made,
 /// so a crash in the middle never makes it twice.
 pub trait Hub: Sync {
-    /// Every open issue with the ready label.
-    fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble>;
+    /// Where issues and offers come from: each repository, and each team in Linear.
+    fn places(&self) -> Vec<String>;
+    /// Every open issue with the ready label in one of them.
+    fn ready(&self, place: &str) -> Result<Vec<(ItemId, Issue)>, Trouble>;
     fn issue(&self, id: &ItemId) -> Result<Issue, Trouble>;
 
-    /// Every open pull request with the review label. Shipru answers these, and changes and merges nothing in them.
-    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble>;
+    /// Every open pull request with the review label in one of them. Shipru answers these, and changes and merges nothing
+    /// in them.
+    fn offers(&self, place: &str) -> Result<Vec<(ItemId, Offer)>, Trouble>;
     /// One of those, if it still is.
     fn offer(&self, id: &ItemId) -> Result<Option<Offer>, Trouble>;
 
@@ -378,16 +381,32 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         items.into_iter().map(|item| item.id).collect()
     }
 
-    /// Takes in every issue that was labelled since the last look, and shows that it could look.
+    /// Takes in every issue that was labelled since the last look, and shows that it could look everywhere. A place that
+    /// can't be reached keeps no other waiting.
     pub fn admit(&self) -> Result<(), ledger::Error> {
-        let (ready, offers) = match self.hub.ready().and_then(|ready| Ok((ready, self.hub.offers()?))) {
-            Ok(both) => both,
-            Err(trouble) => {
-                warn!(fault = ?trouble.what, "can't list issues");
-                self.alerts.fault(trouble.what, "GitHub");
-                return Ok(());
+        let mut unseen = BTreeMap::new();
+        for place in self.hub.places() {
+            let listed = self.hub.ready(&place);
+            match listed.and_then(|ready| Ok((ready, self.hub.offers(&place)?))) {
+                Ok((ready, offers)) => self.take_in(ready, offers)?,
+                Err(trouble) => {
+                    warn!(place, fault = ?trouble.what, detail = trouble.detail, "can't list issues");
+                    let who = if place.starts_with(LINEAR) { "Linear" } else { "GitHub" };
+                    unseen.insert(who, trouble.what);
+                }
             }
-        };
+        }
+        for (who, what) in &unseen {
+            self.alerts.fault(*what, who);
+        }
+        // A Shipru that can't see its issues is as good as dead.
+        if unseen.is_empty() {
+            self.ledger().alive()?;
+        }
+        Ok(())
+    }
+
+    fn take_in(&self, ready: Vec<(ItemId, Issue)>, offers: Vec<(ItemId, Offer)>) -> Result<(), ledger::Error> {
         for (id, issue) in ready {
             if issue.blocked {
                 continue;
@@ -396,6 +415,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             let (label, labels) = (label, issue.labels);
             let event = match self.item(&id)? {
                 None => Event::Admitted { label, labels },
+                // One that was closed, or named another repository for a while, is wanted again as soon as it is listed.
+                Some(item) if item.stage == Stage::Withdrawn => Event::Relabelled { label, labels },
                 Some(item) if !item.stage.unfinished() && item.label != label => Event::Relabelled { label, labels },
                 Some(_) => continue,
             };
@@ -411,8 +432,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 self.record(&id, &offered(offer))?;
             }
         }
-        // Only now, because a Shipru that can't see its issues is as good as dead.
-        self.ledger().alive()
+        Ok(())
     }
 
     /// Looks again at what landed two weeks ago. A weak test lets much land, and little of that stays.
@@ -1119,9 +1139,8 @@ fn offered(offer: Offer) -> Event {
 /// What a pull request says about itself.
 fn introduce(id: &ItemId) -> String {
     format!(
-        "Closes {}#{}\n\nWritten through Shipru. Each commit says who wrote it, and the review is on the last one.",
-        id.tracker(),
-        id.number()
+        "Closes {}\n\nWritten through Shipru. Each commit says who wrote it, and the review is on the last one.",
+        id.issue()
     )
 }
 

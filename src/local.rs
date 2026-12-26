@@ -57,13 +57,16 @@ impl Source for &Local {
 }
 
 impl Hub for &Local {
-    fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
+    fn places(&self) -> Vec<String> {
+        vec![]
+    }
+    fn ready(&self, _: &str) -> Result<Vec<(ItemId, Issue)>, Trouble> {
         Ok(vec![])
     }
     fn issue(&self, _: &ItemId) -> Result<Issue, Trouble> {
         Ok(self.issue.clone())
     }
-    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+    fn offers(&self, _: &str) -> Result<Vec<(ItemId, Offer)>, Trouble> {
         Ok(vec![])
     }
     fn offer(&self, _: &ItemId) -> Result<Option<Offer>, Trouble> {

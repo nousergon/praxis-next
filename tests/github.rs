@@ -11,7 +11,7 @@ use std::{
 use serde_json::{Value, json};
 use shipru::{
     engine::{Blocked, Hub, PullState, Trouble},
-    github::{App, Github, Labels, Registration, SignIn, VERDICT},
+    github::{App, Github, Labels, Linear, Registration, SignIn, VERDICT},
 };
 use shipru_core::{Draft, Issue, ItemId, Ours};
 use tempfile::TempDir;
@@ -540,12 +540,117 @@ fn an_issue_that_changes_the_wrong_repository() {
                 (200, json!({ "data": { "repository": { "issues": issues } } }))
             }),
         );
-        let ready = (&setup.github).ready().unwrap();
+        let ready = (&setup.github).ready("o/r").unwrap();
         ready.into_iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>()
     };
     assert_eq!(from("Fix it"), ["o/r#7"]);
     assert_eq!(from("Repo: O/Other\n\nFix it"), ["o/r#7:o/other"]);
     assert!(from("Repo: o/unknown").is_empty());
+}
+
+/// ENG-7 of Linear, whose code is in `o/r`, and Linear itself. It was made on day 2, with its label.
+/// Its history comes in two parts, and only the second tells what `history` says.
+fn in_linear(history: Value, state: &'static str, blocker: &'static str) -> (Setup, Setup) {
+    let page = |nodes: Value| json!({ "nodes": nodes, "pageInfo": { "hasNextPage": false, "endCursor": null } });
+    let rest = json!({ "history": page(history) });
+    let issues = page(json!([{
+        "id": "I7", "number": 7, "title": "t", "description": "## Acceptance\nit works",
+        "createdAt": "2026-01-02T00:00:00.000Z", "state": { "type": state },
+        "creator": { "email": "Owner@example.com" }, "labels": { "nodes": [{ "name": "Ready" }] },
+        "inverseRelations": { "nodes": [
+            { "type": "related", "issue": { "state": { "type": "started" } } },
+            { "type": "blocks", "issue": { "state": { "type": blocker } } },
+        ] },
+        "history": { "nodes": [], "pageInfo": { "hasNextPage": true, "endCursor": "h" } },
+    }]));
+    let linear = Setup::new(
+        SignIn::Token(String::new()),
+        Box::new(move |_, _| {
+            let data = json!({ "issues": issues, "issue": rest, "comments": { "nodes": [] }, "teams": { "nodes": [{ "key": "ENG" }] } });
+            (200, json!({ "data": data }))
+        }),
+    );
+    let ended = |number, day: u32| pull(number, "CLOSED", Some(&format!("2026-01-0{day}T00:00:00Z")), false);
+    let mut github = Setup::with(Value::Null, json!([ended(1, 1), ended(2, 9)]));
+    let address = format!("http://{}", linear.server.server_addr());
+    let teams = [("ENG", "o/r"), ("OPS", "o/r")].map(|(team, repo)| (team.to_owned(), repo.to_owned()));
+    let source = Linear::new(&address, "lin_api_k".into(), &teams.into());
+    github.github.listen_to(source, vec!["owner@example.com".into()]);
+    (github, linear)
+}
+
+#[test]
+fn an_issue_in_linear_by_a_stranger_or_that_waits_or_is_told_twice() {
+    let id: ItemId = "linear.app/eng#7:o/r".parse().unwrap();
+    let by = |who: Value, change: Value| {
+        // Linear puts a later edit into the entry of an earlier one.
+        let mut entry = json!({
+            "id": "H1", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-06T00:00:00.000Z", "actor": who,
+            "fromTitle": null, "updatedDescription": null, "descriptionUpdatedBy": null, "addedLabels": null,
+        });
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        json!([entry])
+    };
+    let owner = || json!({ "email": "owner@example.com" });
+    let other = || json!({ "email": "stranger@example.com" });
+    let label = || json!({ "addedLabels": [{ "name": "ready" }] });
+    let text = |who: Value| json!({ "updatedDescription": true, "descriptionUpdatedBy": who });
+    for (history, problem) in [
+        (json!([]), None),
+        (by(owner(), label()), None),
+        (by(other(), label()), Some(Issue::LabelledByStranger)),
+        (by(Value::Null, label()), Some(Issue::LabelledByStranger)),
+        (by(owner(), text(json!([owner()]))), None),
+        (
+            by(owner(), text(json!([owner(), other()]))),
+            Some(Issue::ChangedAfterLabel),
+        ),
+        (by(Value::Null, text(Value::Null)), Some(Issue::ChangedAfterLabel)),
+        (
+            by(other(), json!({ "fromTitle": "old" })),
+            Some(Issue::ChangedAfterLabel),
+        ),
+    ] {
+        let (github, _linear) = in_linear(history.clone(), "started", "completed");
+        let issue = (&github.github).issue(&id).unwrap();
+        assert_eq!(
+            (issue.problem, issue.open, issue.blocked),
+            (problem, true, false),
+            "{history}"
+        );
+    }
+
+    let (setup, _linear) = in_linear(json!([]), "canceled", "started");
+    let issue = (&setup.github).issue(&id).unwrap();
+    assert_eq!((issue.open, issue.blocked), (false, true));
+
+    let (setup, linear) = in_linear(json!([]), "started", "completed");
+    let github = &setup.github;
+    assert_eq!(github.places(), ["o/r", "o/other", "linear.app/eng", "linear.app/ops"]);
+    assert_eq!(github.ready("linear.app/eng").unwrap()[0].0, id);
+    let elsewhere = "linear.app/eng#7:o/other".parse().unwrap();
+    assert!(
+        !github.issue(&elsewhere).unwrap().open,
+        "it changes a repository that it no longer names"
+    );
+    // Which round a pull request belongs to is told by the label in Linear.
+    assert_eq!(github.pull(&id).unwrap().unwrap().head, "c2");
+    assert_eq!(github.linear_problems().unwrap().unwrap().len(), 1, "OPS isn't there");
+
+    assert!(!github.has_comment(&id, "stopped").unwrap());
+    github.comment(&id, "stopped", "Why").unwrap();
+    github.comment(&id, "other", "Why").unwrap();
+    let asked = linear.requests("POST /graphql");
+    let names: Vec<_> = asked.iter().map(|asked| &asked["variables"]).collect();
+    let [.., looked, first, second] = names.as_slice() else {
+        panic!()
+    };
+    assert_eq!(first["comment"]["issueId"], "ENG-7");
+    assert_eq!(looked["filter"]["id"]["eq"], first["comment"]["id"]);
+    assert_ne!(first["comment"]["id"], second["comment"]["id"]);
 }
 
 #[test]

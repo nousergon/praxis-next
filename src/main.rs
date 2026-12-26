@@ -360,6 +360,9 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
                 };
                 say(repo, &problems.unwrap_or_else(|trouble| vec![trouble.detail]));
             }
+            if let Some(problems) = github.linear_problems() {
+                say("Linear", &problems.unwrap_or_else(|trouble| vec![trouble.detail]));
+            }
         }
     }
     if config.lands().next().is_some() {
@@ -431,7 +434,11 @@ fn app(config: &Config) -> Result<(), Box<dyn Error>> {
 
 fn scan(config: &Config) -> Result<(), Box<dyn Error>> {
     let github = &config.github(variable)?;
-    for (id, _) in github.ready().map_err(|trouble| trouble.detail)? {
+    let mut ready = vec![];
+    for place in github.places() {
+        ready.extend(github.ready(&place).map_err(|trouble| trouble.detail)?);
+    }
+    for (id, _) in ready {
         let issue = github.issue(&id).map_err(|trouble| trouble.detail)?;
         let ready = if issue.blocked {
             "waits for another issue"

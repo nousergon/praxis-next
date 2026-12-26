@@ -49,6 +49,11 @@ fn a_setting_that_is_misspelled_or_can_not_work() {
         ("price = {", "# price = {", "its cost can't be counted"),
         ("ROUTER_KEY", "MISSING", "needs the variable MISSING"),
         ("review = [\"codex\", \"deepseek\"]", "", "roles.review names no agent"),
+        (
+            "[router]",
+            "[linear]\nkey_env = \"K\"\npeople = []\nteams = { ENG = \"o/r\" }\n[router]",
+            "linear.teams.ENG: o/r has no [[repo]]",
+        ),
     ] {
         let text = WHOLE.replace(from, to);
         assert!(refusal(&text).contains(says), "{}", refusal(&text));

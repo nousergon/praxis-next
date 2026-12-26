@@ -123,9 +123,12 @@ impl World {
 }
 
 impl Hub for &World {
-    fn ready(&self) -> Result<Vec<(ItemId, Issue)>, Trouble> {
-        if self.state().dark {
-            return Err(REFUSED);
+    fn places(&self) -> Vec<String> {
+        vec!["linear.app/eng".into(), "acme/app".into()]
+    }
+    fn ready(&self, place: &str) -> Result<Vec<(ItemId, Issue)>, Trouble> {
+        if place != "acme/app" {
+            return if self.state().dark { Err(REFUSED) } else { Ok(vec![]) };
         }
         Ok(self.call(|s| {
             s.issues
@@ -138,7 +141,7 @@ impl Hub for &World {
     fn issue(&self, id: &ItemId) -> Result<Issue, Trouble> {
         Ok(self.call(|s| s.issues[id].clone()))
     }
-    fn offers(&self) -> Result<Vec<(ItemId, Offer)>, Trouble> {
+    fn offers(&self, _: &str) -> Result<Vec<(ItemId, Offer)>, Trouble> {
         Ok(self.call(|s| s.offer.clone().into_iter().map(|offer| (id(), offer)).collect()))
     }
     fn offer(&self, _: &ItemId) -> Result<Option<Offer>, Trouble> {
@@ -753,6 +756,20 @@ fn work_goes_on_after_the_issue_was_closed() {
 }
 
 #[test]
+fn an_issue_that_was_opened_again_waits_for_ever() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let open = |open| setup.world.state().issues.get_mut(&id()).unwrap().open = open;
+    engine.admit().unwrap();
+    open(false);
+    assert_eq!(engine.step(&id()).unwrap(), Next::Finished);
+    open(true);
+    drop(engine);
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed);
+}
+
+#[test]
 fn shipru_merges_when_a_person_should() {
     let mut setup = Setup::new();
     setup.settings.land = vec!["acme/other".into()];
@@ -916,6 +933,8 @@ fn a_shipru_that_cannot_see_its_issues_looks_healthy() {
     setup.world.state().dark = true;
     engine.admit().unwrap();
     assert!(seen() > 1000);
+    engine.step(&id()).unwrap();
+    assert_eq!(setup.world.state().drafts, 1, "what it does see waits for the rest");
     setup.world.state().dark = false;
     engine.admit().unwrap();
     assert!(seen() < 5);
