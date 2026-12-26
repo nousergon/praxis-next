@@ -293,27 +293,33 @@ fn a_writer_that_finds_nothing_wrong_hides_the_problem_and_its_own_reason() {
 #[test]
 fn a_draft_blamed_for_a_test_that_can_not_pass_here() {
     let mut setup = Setup::new("echo three >> kept.txt", "Done");
-    // Only a change to kept.txt runs the test that needs a server, as a runner does that picks the tests a change can reach.
-    setup.shop.projects.get_mut("o/r").unwrap().check = r#"
-        fail() { cases="$cases<testcase name='$1'><failure/></testcase>"; }
-        git diff --quiet "$BASE" -- kept.txt || fail needs_a_server
-        ! grep -q wrong kept.txt || fail finds_it
-        printf '<testsuite>%s</testsuite>' "$cases" > "$REPORT"; test -z "$cases""#
+    setup.publish("server.sh", "exit 1");
+    // This one reads the code before the change. It may never get the draft's own instead.
+    setup.publish(
+        "same.sh",
+        r#"git show "$BASE:kept.txt" | cmp - before && grep -q one kept.txt"#,
+    );
+    setup.publish("before", "one\ntwo\n");
+    let project = setup.shop.projects.get_mut("o/r").unwrap();
+    project.env = vec![("TOKEN".into(), "only-for-this-test".into())];
+    // It runs only the tests that the change can reach, unless some are named.
+    project.check = r#"git diff --quiet "$BASE" -- kept.txt || reached="server.sh same.sh"
+        for test in ${TESTS:-$reached}; do sh ./$test && how= || how='<failure/>'; bad="$bad$how"
+        cases="$cases<testcase classname='$test' name='$TOKEN'>$how</testcase>"; done
+        printf '<testsuite>%s</testsuite>' "$cases" > "$REPORT"; test -z "$bad""#
         .into();
     let sound = setup.written().head;
     let failure = setup.shop.check(&setup.id, &sound).unwrap_err();
     assert_eq!(failure.fault, Fault::Ours(Ours::BrokenBase));
-    assert!(failure.detail.contains("needs_a_server"), "{}", failure.detail);
+    let told = failure.detail.lines().next().unwrap();
+    assert!(told.ends_with("alone: server.sh ***"), "{told}");
 
-    setup.act("echo wrong >> kept.txt");
+    setup.act("echo two > kept.txt");
     let wrong = setup.written().head;
     let failure = setup.shop.check(&setup.id, &wrong).unwrap_err();
     assert_eq!(failure.fault, Fault::Draft(Draft::CheckFailed));
-    let alone = failure.detail.lines().next().unwrap();
-    assert!(
-        alone.contains("needs_a_server") && !alone.contains("finds_it"),
-        "{alone}"
-    );
+    let told = failure.detail.lines().next().unwrap();
+    assert!(told.ends_with("alone: server.sh ***"), "{told}");
 }
 
 #[test]

@@ -27,9 +27,10 @@ hold = ["migrations"]
 # workflows = true
 # Where its tests are. `shipru compare` grades each model with the tests of a change that was made before.
 # A model passes only if every test ran that passes with the real change, so the check has to write a JUnit report to
-# `$REPORT`. If the whole check takes long, let it run only `$TESTS`, which names that change's test files and is empty
-# everywhere else, as in "pytest -q --junitxml=$REPORT $TESTS".
-# With such a report Shipru also knows a test that fails without the change too, and doesn't blame the draft for it.
+# `$REPORT`. If the whole check takes long, let it run only `$TESTS`, which names that change's test files, as in
+# "pytest -q --junitxml=$REPORT $TESTS". If the report names the file of each test, as pytest's does with
+# `-o junit_family=xunit1`, Shipru also runs failed tests again without the change, and blames no draft for what fails then
+# too. Everywhere else `$TESTS` is empty.
 tests = ["tests"]
 # What says how the tests run, if it isn't among them. No model is graded with its own.
 # test_settings = ["pyproject.toml", "conftest.py"]

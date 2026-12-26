@@ -2,7 +2,7 @@
 //! and an agent or the project's own check inside.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt::Write as _,
     fs,
     io::{self, Write as _},
@@ -254,27 +254,37 @@ impl<S: Source> Workshop for Shop<S> {
             return Ok(());
         }
         let (repo, default) = self.update(id)?;
-        let (report, passed) = self.run_check(id, &repo, head, &default, &default, "")?;
+        let (report, passed) = self.run_check(id, &repo, head, &default, "")?;
         let Err(output) = passed else { return Ok(()) };
-        let mut fault = Fault::Draft(Draft::CheckFailed);
-        let mut detail = failed_check(&output);
+        let mut failure = failed_check(&output);
         // A check may run only the tests that a change can reach. Then a test that can't pass on this machine first fails
-        // with a draft. So the same check runs on the same change the other way round, which gives the code without it.
+        // with a draft. So the files of the failed tests run once more, without the change.
         let failed = report::failed(&report);
-        if !failed.is_empty() {
-            let without = repo.overlay(head, &default, &[])?;
-            let (before, _) = self.run_check(id, &repo, &without, &default, head, "")?;
-            let before = report::failed(&before);
-            let known: Vec<_> = failed.intersection(&before).map(String::as_str).take(NAMED).collect();
-            if !known.is_empty() {
-                let known = known.join(", ");
-                detail = format!("These tests fail without the change too, so leave them alone: {known}\n\n{detail}");
-            }
-            if failed.is_subset(&before) {
-                fault = Fault::Ours(Ours::BrokenBase);
+        let mut files = BTreeSet::new();
+        for file in failed.values() {
+            // A name with a space would be read as two.
+            if !file.contains(char::is_whitespace) && repo.lines(&default, file)?.is_some() {
+                files.insert(file.as_str());
             }
         }
-        Err(Failure { fault, detail })
+        if !files.is_empty() {
+            let files: Vec<_> = files.into_iter().collect();
+            let (before, _) = self.run_check(id, &repo, &default, &default, &files.join(" "))?;
+            let before = report::failed(&before);
+            let (known, new): (Vec<_>, Vec<_>) = failed.keys().partition(|&test| before.contains_key(test));
+            if !known.is_empty() {
+                let known: Vec<_> = known.into_iter().take(NAMED).map(String::as_str).collect();
+                let known = self.hide(id, &known.join(", "));
+                failure.detail = format!(
+                    "These tests fail without the change too, so leave them alone: {known}\n\n{}",
+                    failure.detail
+                );
+            }
+            if new.is_empty() {
+                failure.fault = Fault::Ours(Ours::BrokenBase);
+            }
+        }
+        Err(failure)
     }
 
     fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str, budget: Option<u64>) -> Session<Verdict> {
@@ -402,11 +412,8 @@ impl<S: Source> Shop<S> {
     /// The answer is what the check wrote to `$REPORT`. The inner error says how the check failed.
     pub fn check_with(&self, id: &ItemId, head: &str, tests: &str) -> Result<Result<String, Failure>, Failure> {
         let (repo, default) = self.update(id)?;
-        let (report, passed) = self.run_check(id, &repo, head, &default, &default, tests)?;
-        Ok(passed.map(|()| report).map_err(|output| Failure {
-            fault: Fault::Draft(Draft::CheckFailed),
-            detail: failed_check(&output),
-        }))
+        let (report, passed) = self.run_check(id, &repo, head, &default, tests)?;
+        Ok(passed.map(|()| report).map_err(|output| failed_check(&output)))
     }
 
     /// Takes it as shown that nothing is wrong with this code, so its check isn't run before each draft.
@@ -453,7 +460,7 @@ impl<S: Source> Shop<S> {
         let sound = self.sound(id);
         let mut sound = sound.lock().unwrap_or_else(PoisonError::into_inner);
         if sound.as_deref() != Some(default) {
-            self.run_check(id, repo, default, default, default, "")?
+            self.run_check(id, repo, default, default, "")?
                 .1
                 .map_err(|output| Failure {
                     fault: Fault::Ours(Ours::BrokenBase),
@@ -484,6 +491,13 @@ impl<S: Source> Shop<S> {
         secrets.retain(|secret| secret.len() >= SECRET);
         secrets.extend(self.values(id));
         secrets
+    }
+
+    fn hide(&self, id: &ItemId, text: &str) -> String {
+        let values = self.values(id);
+        values
+            .iter()
+            .fold(text.to_owned(), |text, value| text.replace(value, "***"))
     }
 
     /// The project's own variables that may be keys. Everything that runs for the project can read them.
@@ -574,7 +588,7 @@ impl<S: Source> Shop<S> {
         self.tools.iter().chain(named).cloned().chain(kept).collect()
     }
 
-    /// Runs the project's check on a commit, as a change of `base`. The answer is its report, empty if it wrote none, and
+    /// Runs the project's check on a commit. The answer is its report, empty if it wrote none, and
     /// what it printed last if it failed.
     fn run_check(
         &self,
@@ -582,7 +596,6 @@ impl<S: Source> Shop<S> {
         repo: &Repo,
         commit: &str,
         default: &str,
-        base: &str,
         tests: &str,
     ) -> Result<(String, Result<(), String>), Failure> {
         let room = Room::new(&self.dir, id, "check")?;
@@ -591,7 +604,7 @@ impl<S: Source> Shop<S> {
         // Outside the code, so that no draft can bring one along.
         let report = room.home.join("report.xml");
         let told = [
-            ("BASE".to_owned(), base.to_owned()),
+            ("BASE".to_owned(), default.to_owned()),
             ("TESTS".to_owned(), tests.to_owned()),
             ("REPORT".to_owned(), report.display().to_string()),
         ];
@@ -658,7 +671,7 @@ impl<S: Source> Shop<S> {
             return Ok(());
         }
         // The next draft gets this, and it may be shown on GitHub.
-        let shown = (self.values(id).iter()).fold(output.text.clone(), |text, value| text.replace(value, "***"));
+        let shown = self.hide(id, &output.text);
         let mut last = tail(&shown, TAIL).to_owned();
         if output.timed_out {
             let _ = write!(last, "\nIt took more than {} s.", self.limits.check.as_secs());
@@ -976,8 +989,11 @@ fn reviewing(issue: &Issue, diff: &str) -> String {
 }
 
 /// The last part of a text, from the start of a character.
-fn failed_check(output: &str) -> String {
-    format!("The project's check failed:\n\n{output}")
+fn failed_check(output: &str) -> Failure {
+    Failure {
+        fault: Fault::Draft(Draft::CheckFailed),
+        detail: format!("The project's check failed:\n\n{output}"),
+    }
 }
 
 pub(crate) fn tail(text: &str, most: usize) -> &str {
