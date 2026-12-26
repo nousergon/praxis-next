@@ -180,7 +180,9 @@ impl<S: Source> Workshop for Shop<S> {
         let start = || -> Result<_, Failure> {
             let (repo, default) = self.update(id)?;
             self.prove_base(id, &repo, &default)?;
+            let last = repo.last(&id.key())?;
             let base = repo.start(&id.key(), &default)?;
+            let caught_up = findings.is_none() && last.is_some_and(|last| last != base);
             let room = Room::new(&self.dir, id, "write")?;
             self.fill(id, &repo, &base, &default, &room)?;
             // What the install command made is no part of the draft, unless the writer changes it.
@@ -188,9 +190,9 @@ impl<S: Source> Workshop for Shop<S> {
                 Some(_) => repo.extra(&room.code, &base)?,
                 None => Extra::new(),
             };
-            Ok((repo, default, base, room, installed))
+            Ok((repo, default, base, caught_up, room, installed))
         };
-        let (repo, default, base, room, installed) = match start() {
+        let (repo, default, base, caught_up, room, installed) = match start() {
             Ok(ready) => ready,
             Err(failure) => return Session::failed(failure),
         };
@@ -207,13 +209,13 @@ impl<S: Source> Workshop for Shop<S> {
             // An earlier draft may be in the folder, so what counts is the difference from the default branch.
             let change = repo.change(&default, head.clone().unwrap_or_else(|| base.clone()))?;
             let says_done = text.lines().rev().find(|line| !line.trim().is_empty());
-            // The last draft may have lacked only the reason why a listed file stays as it is.
-            let explained = head.is_none()
+            // The last draft may have lacked only the reason why a listed file stays as it is, or only the newest code.
+            let ready = head.is_none()
                 && change.files > 0
-                && unfinished(&repo, issue, &default, &base, "")?.is_some()
+                && (caught_up || unfinished(&repo, issue, &default, &base, "")?.is_some())
                 && unfinished(&repo, issue, &default, &base, &text)?.is_none();
             match head {
-                _ if explained => Ok(change),
+                _ if ready => Ok(change),
                 _ if change.files == 0 && says_done.is_some_and(|line| line.trim_matches([' ', '*', '.']) == DONE) => {
                     Ok(Change {
                         head: default,

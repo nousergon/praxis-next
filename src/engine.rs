@@ -612,9 +612,19 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             Stage::Ready if issue.blocked => Ok(Next::Later),
             Stage::Ready | Stage::Drafting => self.draft(id, item, &issue),
             Stage::Checking => {
-                self.workshop
-                    .check(id, head)
-                    .map_err(|failure| Interrupted::Failed(failure, None))?;
+                if let Err(failure) = self.workshop.check(id, head) {
+                    let code = matches!(failure.fault, Fault::Draft(_) | Fault::Ours(Ours::BrokenBase));
+                    // The newest code may have mended what failed. Then the draft is no worse than before.
+                    if code
+                        && item.caught_up < CATCH_UPS
+                        && let Ok(newer) = self.workshop.catch_up(id, head)
+                        && newer != head
+                    {
+                        self.record(id, &Event::CaughtUp { head: newer })?;
+                        return Ok(Next::Again);
+                    }
+                    return Err(Interrupted::Failed(failure, None));
+                }
                 self.record(id, &Event::CheckPassed { head: head.to_owned() })?;
                 Ok(Next::Again)
             }

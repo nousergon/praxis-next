@@ -245,7 +245,7 @@ impl Item {
                 asked: false,
                 ..to(Stage::Checking)
             }),
-            (Stage::Landing, Event::CaughtUp { head }) => Ok(Self {
+            (Stage::Checking | Stage::Landing, Event::CaughtUp { head }) => Ok(Self {
                 head: Some(head.clone()),
                 no_verdict: vec![],
                 review: None,

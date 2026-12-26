@@ -597,6 +597,16 @@ fn a_retry_that_loses_the_last_draft_or_the_newest_code() {
     assert_eq!(setup.show(&format!("{}:old.txt", second.head)), "newer\n");
     assert_eq!(second.files, 1, "the newest code was counted as part of the change");
 
+    // The draft lacked only the newest code. Whoever turned it down gets it back only with an answer.
+    setup.publish("old.txt", "newest\n");
+    setup.act("");
+    let findings = Some("draft.txt is wrong");
+    let (empty, _) = fault(setup.shop.write(&setup.id, &issue(), "fake", findings, None));
+    assert_eq!(empty, Fault::Draft(Draft::Empty));
+    setup.publish("old.txt", "newer\n");
+    assert_eq!(setup.written().files, 1);
+    setup.act("echo second >> draft.txt");
+
     // Both sides now have their own draft.txt. The new code wins, and the branch still moves forward.
     setup.publish("draft.txt", "theirs\n");
     let third = setup.written().head;

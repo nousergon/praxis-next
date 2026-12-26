@@ -61,6 +61,8 @@ struct State {
     clicked: bool,
     /// Someone else pushed to the branch.
     overtaken: bool,
+    /// How often a draft finds newer code to take in.
+    moved: u32,
     /// What each session was allowed to cost, and how many must have begun before the first one ends.
     budgets: Vec<Option<u64>>,
     together: usize,
@@ -224,7 +226,11 @@ impl Workshop for &World {
         !self.state().resting.iter().any(|name| name == agent)
     }
     fn catch_up(&self, _: &ItemId, head: &str) -> Result<String, Failure> {
-        Ok(self.call(|_| format!("{head}+")))
+        Ok(self.call(|s| {
+            let newer = s.moved > 0;
+            s.moved = s.moved.saturating_sub(1);
+            head.to_owned() + if newer { "+" } else { "" }
+        }))
     }
     fn kept(&self, _: &ItemId, _: &str, _: u64) -> Result<(u32, u32), Trouble> {
         Ok(self.call(|_| (3, 10)))
@@ -709,6 +715,19 @@ fn an_item_is_drafted_for_ever() {
 }
 
 #[test]
+fn a_draft_blamed_for_what_the_newest_code_has_mended() {
+    let setup = Setup::new();
+    setup.world.state().moved = 1;
+    setup.world.state().checks = vec![Err(Failure {
+        fault: Fault::Draft(Draft::CheckFailed),
+        detail: "red".into(),
+    })];
+    setup.drive();
+    let state = setup.world.state();
+    assert_eq!((state.drafts, &state.changes[0][..]), (1, "push c1+"));
+}
+
+#[test]
 fn a_change_someone_else_pushed_lands_unreviewed() {
     let setup = Setup::new();
     let engine = setup.engine();
@@ -990,6 +1009,7 @@ fn an_item_of_a_former_repository_is_worked_on() {
 fn a_repository_that_wants_the_newest_code_waits_for_ever_or_gets_code_nobody_reviewed() {
     let setup = Setup::new();
     setup.world.state().blocked = vec![Blocked::Behind];
+    setup.world.state().moved = 1;
     setup.drive();
     let state = setup.world.state();
     assert_eq!(
@@ -1012,6 +1032,7 @@ fn a_repository_that_wants_the_newest_code_waits_for_ever_or_gets_code_nobody_re
 fn a_change_that_never_catches_up_is_reviewed_for_ever() {
     let setup = Setup::new();
     setup.world.state().blocked = vec![Blocked::Behind; 20];
+    setup.world.state().moved = 20;
     setup.drive();
     assert_eq!(setup.item().stage, Stage::Stopped);
 }
