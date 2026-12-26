@@ -356,31 +356,21 @@ fn a_person_who_asks_for_changes_is_not_heard() {
 }
 
 #[test]
-fn a_comment_shows_private_code_to_everyone() {
-    let leaks = |code: Value, issue: Value| {
+fn a_comment_shows_private_code_to_people_who_may_not_see_it() {
+    let leaks = |code: Value, id: &str| {
         let setup = Setup::new(
             SignIn::Token("t".into()),
-            Box::new(move |_, _| {
-                (
-                    200,
-                    json!({ "data": { "code": { "visibility": code }, "tracker": { "visibility": issue } } }),
-                )
-            }),
+            Box::new(move |_, _| (200, json!({ "data": { "repository": { "visibility": code } } }))),
         );
-        let id = "o/plans#7:o/r".parse().unwrap();
-        (&setup.github).leaks(&id).unwrap()
+        (&setup.github).leaks(&id.parse().unwrap()).unwrap()
     };
-    for (code, issue, expected) in [
-        ("PRIVATE", "PUBLIC", true),
-        ("PRIVATE", "INTERNAL", true),
-        ("INTERNAL", "PUBLIC", true),
-        ("PRIVATE", "PRIVATE", false),
-        ("PUBLIC", "PUBLIC", false),
-        ("PUBLIC", "PRIVATE", false),
-    ] {
-        assert_eq!(leaks(code.into(), issue.into()), expected, "{code} code, {issue} issue");
+    for elsewhere in ["o/plans#7:o/r", "linear.app/eng#7:o/r"] {
+        for hidden in ["PRIVATE".into(), "INTERNAL".into(), Value::Null] {
+            assert!(leaks(hidden, elsewhere));
+        }
+        assert!(!leaks("PUBLIC".into(), elsewhere));
     }
-    assert!(leaks(Value::Null, Value::Null), "nobody knows");
+    assert!(!leaks("PRIVATE".into(), "o/r#7"), "the same people read both");
 }
 
 #[test]

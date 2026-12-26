@@ -143,12 +143,8 @@ query($pull: ID!) {
   } }
 }";
 
-/// Who can see the code, and who the issue: `PUBLIC`, `INTERNAL` or `PRIVATE`.
 const VISIBLE: &str = "
-query($owner: String!, $name: String!, $trackerOwner: String!, $tracker: String!) {
-  code: repository(owner: $owner, name: $name) { visibility }
-  tracker: repository(owner: $trackerOwner, name: $tracker) { visibility }
-}";
+query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { visibility } }";
 
 /// How the checks went without the change: on the code that it was tried with, and on the newest.
 const BASE: &str = "
@@ -748,18 +744,15 @@ impl Hub for &Github {
     }
 
     fn leaks(&self, id: &ItemId) -> Result<bool, Trouble> {
-        // Linear has no public issues.
-        if id.repo() == id.tracker() || self.linear(id)?.is_some() {
+        if id.repo() == id.tracker() {
             return Ok(false);
         }
         let (owner, name) = id.repo().split_once('/').unwrap_or_default();
-        let (tracker_owner, tracker) = id.tracker().split_once('/').unwrap_or_default();
-        let variables = json!({ "owner": owner, "name": name, "trackerOwner": tracker_owner, "tracker": tracker });
+        let token = self.token(id.repo(), Purpose::Read)?;
         let answer = self
             .http
-            .graphql(&self.token(id.repo(), Purpose::Read)?, VISIBLE, &variables)?;
-        let (code, issue) = (&answer["code"]["visibility"], &answer["tracker"]["visibility"]);
-        Ok(code != "PUBLIC" && issue != "PRIVATE" && (code != issue || code.is_null()))
+            .graphql(&token, VISIBLE, &json!({ "owner": owner, "name": name }))?;
+        Ok(answer["repository"]["visibility"] != "PUBLIC")
     }
 
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble> {
@@ -1077,7 +1070,7 @@ mod tests {
         );
 
         let elsewhere = format!("rust-lang/rust#1:{repo}").parse().unwrap();
-        assert!(!github.leaks(&elsewhere).unwrap(), "both are public");
+        assert!(!github.leaks(&elsewhere).unwrap(), "the code is public");
 
         let (owner, name) = repo.split_once('/').unwrap();
         let base = json!({ "owner": owner, "name": name, "base": variable("GITHUB_SHA") });

@@ -145,7 +145,7 @@ pub trait Hub: Sync {
     /// What keeps this commit from ever merging, if anything does. A person who asks for changes is such a thing.
     fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble>;
 
-    /// Whether a comment on the issue would show private code to people who can't see it.
+    /// Whether people who can't see the code may read the issue. Then no comment on it tells what is in the code.
     fn leaks(&self, id: &ItemId) -> Result<bool, Trouble>;
     /// `mark` is hidden in the comment and finds it again.
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble>;
@@ -606,7 +606,6 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         } else {
             item
         };
-        // Taken off and put on again, the label asks for another round, and the next look takes it in.
         if !issue.open || issue.label.as_ref() != Some(&item.label) {
             let why = if issue.open {
                 Cancelled::Unlabelled
@@ -617,7 +616,14 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 return Ok(Next::Again);
             }
             self.record(id, &Event::Withdrawn { why })?;
-            return Ok(Next::Finished);
+            // Taken off and put on again, the label asks for another round. It begins right here and not with the next
+            // listing, because a person may merge in between. That closes the issue, and then no listing has it.
+            let Some(label) = issue.label.filter(|_| issue.open) else {
+                return Ok(Next::Finished);
+            };
+            let labels = issue.labels;
+            self.record(id, &Event::Relabelled { label, labels })?;
+            return Ok(Next::Again);
         }
 
         // Once the change is reviewed, new words in the issue no longer matter.
@@ -719,10 +725,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 }
                 if !held.is_empty() {
                     let mark = format!("held-{head}");
-                    let text = format!(
-                        "This is reviewed and ready, but only a person may merge it, because of this:\n\n- `{}`",
-                        held.join("`\n- `")
-                    );
+                    let because = if self.hub.leaks(id)? {
+                        ". The pull request shows what it changes.".to_owned()
+                    } else {
+                        format!(", because of this:\n\n- `{}`", held.join("`\n- `"))
+                    };
+                    let text = format!("This is reviewed and ready, but only a person may merge it{because}");
                     let told = || self.hub.has_comment(id, &mark);
                     self.once(id, Action::Comment, told, || {
                         self.hub.hand_over(id)?;
@@ -1049,7 +1057,7 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         let mark = format!("stopped-{}", item.label);
         let last = match &item.findings {
             Some(_) if self.hub.leaks(id)? => format!(
-                "\n\nThe code is private and this issue isn't, so the last problem is only in `shipru log {id}`."
+                "\n\nNot everyone who reads this may see the code, so the last problem is only in `shipru log {id}`."
             ),
             Some(text) => format!("\n\nThe last problem:\n\n{text}"),
             None => String::new(),

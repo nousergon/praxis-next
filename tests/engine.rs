@@ -730,7 +730,7 @@ fn an_item_is_drafted_for_ever() {
 }
 
 #[test]
-fn a_public_issue_shows_what_was_wrong_with_private_code() {
+fn an_issue_shows_private_code_to_people_who_may_not_see_it() {
     let setup = Setup::new();
     let failure = |fault| Failure {
         fault: Fault::Draft(fault),
@@ -744,6 +744,36 @@ fn a_public_issue_shows_what_was_wrong_with_private_code() {
         said.contains("every draft failed") && !said.contains("fn secret"),
         "{said}"
     );
+
+    let setup = Setup::new();
+    setup.world.state().leaks = true;
+    setup.world.state().held = vec!["src/secret.rs".into()];
+    setup.drive();
+    let said = setup.world.state().comments[0].clone();
+    assert!(
+        said.contains("only a person may merge it.") && !said.contains("secret"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_merge_by_a_person_is_lost_when_the_label_is_put_on_again() {
+    let mut setup = Setup::new();
+    setup.settings.land = vec![];
+    let engine = setup.engine();
+    engine.admit().unwrap();
+    while engine.step(&id()).unwrap() == Next::Again {}
+    setup.world.state().issues.get_mut(&id()).unwrap().label = Some("2".into());
+    assert_eq!(engine.step(&id()).unwrap(), Next::Again);
+    // The merge closes the issue, so no listing has it any more.
+    setup.world.state().issues.get_mut(&id()).unwrap().open = false;
+    setup.world.state().pulls.get_mut(&id()).unwrap().state = PullState::Merged {
+        commit: "m".into(),
+        automatic: false,
+    };
+    assert_eq!(engine.step(&id()).unwrap(), Next::Finished);
+    drop(engine);
+    assert_eq!(setup.item().stage, Stage::Landed);
 }
 
 #[test]
