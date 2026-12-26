@@ -253,17 +253,20 @@ fn half_of_an_issue_that_nobody_reviews_is_taken_for_all_of_it() {
 
     // The next writer only has to say why. One that says nothing has still done nothing.
     let mut setup = Setup::new("echo works >> kept.txt", "Done");
-    let mut again = |say: &str| {
-        let session = setup.shop.write(&setup.id, &issue, "fake", None, None);
+    let mut again = |say: &str, wrong: Option<&str>| {
+        let session = setup.shop.write(&setup.id, &issue, "fake", wrong, None);
         setup.agent().env = vec![("ACT".into(), String::new()), ("SAY".into(), say.into())];
         session
             .result
             .map(|change| change.files)
             .map_err(|failure| failure.fault)
     };
-    assert_eq!(again("Done"), Err(Fault::Draft(Draft::CheckFailed)));
-    assert_eq!(again(reason), Err(Fault::Draft(Draft::Empty)));
-    assert_eq!(again(""), Ok(1));
+    assert_eq!(again("Done", None), Err(Fault::Draft(Draft::CheckFailed)));
+    assert_eq!(again(reason, Some(&left)), Err(Fault::Draft(Draft::Empty)));
+    assert_eq!(again(reason, Some(&left)), Ok(1));
+    // A person asked for something else, and the same words again are no answer to that.
+    let asked = "ada asked for changes. Close the file";
+    assert_eq!(again(reason, Some(asked)), Err(Fault::Draft(Draft::Empty)));
 }
 
 #[test]

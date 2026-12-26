@@ -142,9 +142,11 @@ pub trait Hub: Sync {
 
     /// Marks the pull request as waiting for a person, if the settings have a label for that.
     fn hand_over(&self, id: &ItemId) -> Result<(), Trouble>;
-    /// What keeps this commit from ever merging, if anything does.
+    /// What keeps this commit from ever merging, if anything does. A person who asks for changes is such a thing.
     fn blocked(&self, id: &ItemId, head: &str) -> Result<Option<Blocked>, Trouble>;
 
+    /// Whether people who can't see the code may read the issue. Then no comment on it tells what is in the code.
+    fn leaks(&self, id: &ItemId) -> Result<bool, Trouble>;
     /// `mark` is hidden in the comment and finds it again.
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble>;
     fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble>;
@@ -604,15 +606,28 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         } else {
             item
         };
-        if !issue.open || issue.label.is_none() {
+        if !issue.open || issue.label.as_ref() != Some(&item.label) {
             let why = if issue.open {
                 Cancelled::Unlabelled
             } else {
                 Cancelled::Closed
             };
-            self.let_go(id, item)?;
-            self.record(id, &Event::Withdrawn { why })?;
-            return Ok(Next::Finished);
+            if !self.let_go(id, item)? {
+                return Ok(Next::Again);
+            }
+            let withdrawn = Event::Withdrawn { why };
+            let Some(label) = issue.label.filter(|_| issue.open) else {
+                self.record(id, &withdrawn)?;
+                return Ok(Next::Finished);
+            };
+            // Taken off and put on again, the label asks for another round. The item never leaves our work for that: a
+            // person may merge at any moment, which closes the issue, and then no listing would bring it back.
+            let labels = issue.labels;
+            let relabelled = Event::Relabelled { label, labels };
+            let [ended, begun] = self.ledger().record_both(id, [&withdrawn, &relabelled])?;
+            log(id, &withdrawn, &ended);
+            log(id, &relabelled, &begun);
+            return Ok(Next::Again);
         }
 
         // Once the change is reviewed, new words in the issue no longer matter.
@@ -672,8 +687,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 let held = self.workshop.held(id, head);
                 // The settings may have changed since we asked. What may merge without a person is decided every time,
                 // before anything else that can fail.
-                if !land || !held.as_ref().is_ok_and(Vec::is_empty) {
-                    self.let_go(id, item)?;
+                if (!land || !held.as_ref().is_ok_and(Vec::is_empty)) && !self.let_go(id, item)? {
+                    return Ok(Next::Again);
                 }
                 self.once(
                     id,
@@ -686,9 +701,9 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 )?;
                 let held = held.map_err(|failure| Interrupted::Failed(failure, None))?;
                 let blocked = self.hub.blocked(id, head)?;
-                if blocked.is_some() {
-                    // What comes next is another commit, and GitHub would merge that one before anyone reviewed it.
-                    self.let_go(id, item)?;
+                // What comes next is another commit, and GitHub would merge that one before anyone reviewed it.
+                if blocked.is_some() && !self.let_go(id, item)? {
+                    return Ok(Next::Again);
                 }
                 match blocked {
                     Some(Blocked::Draft(what, detail)) => {
@@ -714,10 +729,12 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
                 }
                 if !held.is_empty() {
                     let mark = format!("held-{head}");
-                    let text = format!(
-                        "This is reviewed and ready, but only a person may merge it, because of this:\n\n- `{}`",
-                        held.join("`\n- `")
-                    );
+                    let because = if self.hub.leaks(id)? {
+                        ". The pull request shows what it changes.".to_owned()
+                    } else {
+                        format!(", because of this:\n\n- `{}`", held.join("`\n- `"))
+                    };
+                    let text = format!("This is reviewed and ready, but only a person may merge it{because}");
                     let told = || self.hub.has_comment(id, &mark);
                     self.once(id, Action::Comment, told, || {
                         self.hub.hand_over(id)?;
@@ -744,7 +761,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             return self.stop(id, item, StopReason::OutOfAttempts);
         }
         // A draft that nobody may review can't land, so it isn't written. It builds on what others wrote before it.
-        let before = self.barred(&self.workshop.writers(id)?);
+        let wrote = self.workshop.writers(id)?;
+        let before = self.barred(&wrote);
         let usable = |writer: &&Agent| {
             !writer.not_for.iter().any(|label| issue.labels.contains(label))
                 && (self.skips_review(issue).is_some()
@@ -1025,19 +1043,32 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
         })
     }
 
-    /// Takes back our request to merge. One that a person made stays.
-    fn let_go(&self, id: &ItemId, item: &Item) -> Result<(), Trouble> {
-        if item.asked || item.pending == Some(Action::Merge) {
-            self.hub.call_off(id)?;
+    /// Takes back our request to merge. One that a person made stays. `false` if GitHub has merged it already: then the
+    /// item landed, whatever else was about to happen to it.
+    fn let_go(&self, id: &ItemId, item: &Item) -> Result<bool, Trouble> {
+        if !item.asked && item.pending != Some(Action::Merge) {
+            return Ok(true);
         }
-        Ok(())
+        self.hub.call_off(id)?;
+        let pull = self.hub.pull(id)?;
+        Ok(!pull.is_some_and(|pull| matches!(pull.state, PullState::Merged { .. })))
     }
 
     /// Tells the issue's author why, then stops. In that order, so a crash can't leave them untold.
     fn stop(&self, id: &ItemId, item: &Item, why: StopReason) -> Result<Next, Interrupted> {
-        self.let_go(id, item)?;
+        if !self.let_go(id, item)? {
+            return Ok(Next::Again);
+        }
         let mark = format!("stopped-{}", item.label);
-        let text = explain(why, item.findings.as_deref());
+        let last = match &item.findings {
+            Some(_) if self.hub.leaks(id)? => {
+                "\n\nNot everyone who reads this may see the code, so the last problem is only in what `shipru log` shows."
+                    .to_owned()
+            }
+            Some(text) => format!("\n\nThe last problem:\n\n{text}"),
+            None => String::new(),
+        };
+        let text = explain(why, &last);
         self.once(
             id,
             Action::Comment,
@@ -1104,27 +1135,31 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
 
     fn record(&self, id: &ItemId, event: &Event) -> Result<Item, ledger::Error> {
         let item = self.ledger().record(id, event)?;
-        // What agents and other services said stays in the ledger. Logs get copied to more places. Why the sandbox
-        // can't start is this machine's own word, and its owner needs it. So is the first line on a check that can't pass.
-        let kind = serde_json::to_value(event).unwrap_or_default();
-        let (fault, why) = match event {
-            Event::Failed { fault, detail, .. } => {
-                let why = match fault {
-                    Fault::Ours(Ours::Sandbox) => Some(detail.as_str()),
-                    Fault::Ours(Ours::BrokenBase) => detail.lines().next(),
-                    _ => None,
-                };
-                (Some(debug(fault)), why)
-            }
-            _ => (None, None),
-        };
-        info!(item = %id, stage = item.stage.name(), kind = kind["kind"].as_str(), fault, why, "recorded");
+        log(id, event, &item);
         Ok(item)
     }
 
     fn ledger(&self) -> MutexGuard<'_, Ledger> {
         lock(&self.ledger)
     }
+}
+
+fn log(id: &ItemId, event: &Event, item: &Item) {
+    // What agents and other services said stays in the ledger. Logs get copied to more places. Why the sandbox
+    // can't start is this machine's own word, and its owner needs it. So is the first line on a check that can't pass.
+    let kind = serde_json::to_value(event).unwrap_or_default();
+    let (fault, why) = match event {
+        Event::Failed { fault, detail, .. } => {
+            let why = match fault {
+                Fault::Ours(Ours::Sandbox) => Some(detail.as_str()),
+                Fault::Ours(Ours::BrokenBase) => detail.lines().next(),
+                _ => None,
+            };
+            (Some(debug(fault)), why)
+        }
+        _ => (None, None),
+    };
+    info!(item = %id, stage = item.stage.name(), kind = kind["kind"].as_str(), fault, why, "recorded");
 }
 
 fn offered(offer: Offer) -> Event {
@@ -1144,7 +1179,7 @@ fn introduce(id: &ItemId) -> String {
     )
 }
 
-fn explain(why: StopReason, findings: Option<&str>) -> String {
+fn explain(why: StopReason, last: &str) -> String {
     let (what, next) = match why {
         StopReason::OutOfAttempts => ("every draft failed", "Make the issue clearer or smaller"),
         StopReason::NoAgent => (
@@ -1162,9 +1197,6 @@ fn explain(why: StopReason, findings: Option<&str>) -> String {
         ),
         StopReason::Issue(why) => (why.words(), "Correct that"),
     };
-    let last = findings
-        .map(|text| format!("\n\nThe last problem:\n\n{text}"))
-        .unwrap_or_default();
     format!("Shipru stopped because {what}.{last}\n\n{next}, or remove the label and add it again to retry.")
 }
 

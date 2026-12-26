@@ -274,7 +274,7 @@ fn a_change_that_goes_around_the_merge_queue() {
 
 /// What Shipru makes of a pull request: its last event, and whether its failed check is a required one.
 fn blocked(mergeable: &str, state: &str, required: bool, last: &Value) -> Option<Blocked> {
-    blocked_on(mergeable, state, required, last, ["SUCCESS"; 2]).unwrap()
+    blocked_on(mergeable, state, required, last, ["SUCCESS"; 2], json!([])).unwrap()
 }
 
 /// `base` is how the same check went without the change: on the code it was tried with, and on the newest.
@@ -284,6 +284,7 @@ fn blocked_on(
     required: bool,
     last: &Value,
     base: [&str; 2],
+    reviews: Value,
 ) -> Result<Option<Blocked>, Trouble> {
     let [then, now] = base.map(|conclusion| {
         let check = json!({ "name": "lint", "conclusion": conclusion });
@@ -294,6 +295,7 @@ fn blocked_on(
     let commits = json!({ "nodes": [{ "commit": { "oid": "c9", "statusCheckRollup": checks } }] });
     let node = json!({
         "mergeable": mergeable, "mergeStateStatus": state, "commits": commits, "timelineItems": { "nodes": [last] },
+        "latestOpinionatedReviews": { "nodes": reviews },
     });
     let setup = Setup::new(
         SignIn::Token("t".into()),
@@ -330,8 +332,50 @@ fn a_change_that_can_not_merge_looks_like_one_that_waits() {
 }
 
 #[test]
+fn a_person_who_asks_for_changes_is_not_heard() {
+    let after = |state: &str, commit: &str| {
+        let words = json!({ "nodes": [{ "path": "src/a.rs", "line": 3, "body": "Close the file" }] });
+        let review = json!({
+            "state": state, "body": "Not yet", "commit": { "oid": commit }, "author": { "login": "ada" }, "comments": words,
+        });
+        blocked_on(
+            "MERGEABLE",
+            "BLOCKED",
+            false,
+            &Value::Null,
+            ["SUCCESS"; 2],
+            json!([review]),
+        )
+        .unwrap()
+    };
+    let asked = "ada asked for changes. Not yet\n- `src/a.rs:3`: Close the file\n";
+    let heard = Blocked::Draft(Draft::ReviewFindings, asked.into());
+    assert_eq!(after("CHANGES_REQUESTED", "c9"), Some(heard));
+    assert_eq!(after("CHANGES_REQUESTED", "c8"), None, "the last draft's");
+    assert_eq!(after("APPROVED", "c9"), None);
+}
+
+#[test]
+fn a_comment_shows_private_code_to_people_who_may_not_see_it() {
+    let leaks = |code: Value, id: &str| {
+        let setup = Setup::new(
+            SignIn::Token("t".into()),
+            Box::new(move |_, _| (200, json!({ "data": { "repository": { "visibility": code } } }))),
+        );
+        (&setup.github).leaks(&id.parse().unwrap()).unwrap()
+    };
+    for elsewhere in ["o/plans#7:o/r", "linear.app/eng#7:o/r"] {
+        for hidden in ["PRIVATE".into(), "INTERNAL".into(), Value::Null] {
+            assert!(leaks(hidden, elsewhere));
+        }
+        assert!(!leaks("PUBLIC".into(), elsewhere));
+    }
+    assert!(!leaks("PRIVATE".into(), "o/r#7"), "the same people read both");
+}
+
+#[test]
 fn a_change_pays_for_a_check_that_fails_without_it() {
-    let after = |base| blocked_on("MERGEABLE", "BLOCKED", true, &Value::Null, base);
+    let after = |base| blocked_on("MERGEABLE", "BLOCKED", true, &Value::Null, base, json!([]));
     for base in [["FAILURE"; 2], ["SUCCESS", "FAILURE"]] {
         assert_eq!(after(base).unwrap_err().what, Ours::BrokenBase);
     }

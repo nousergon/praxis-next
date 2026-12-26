@@ -213,9 +213,11 @@ impl<S: Source> Workshop for Shop<S> {
             let change = repo.change(&default, head.clone().unwrap_or_else(|| base.clone()))?;
             let says_done = text.lines().rev().find(|line| !line.trim().is_empty());
             // The last draft may have lacked only the reason why a listed file stays as it is, or only the newest code.
+            // To anything else that was wrong with it, the same draft is no answer.
+            let lacked = || findings.is_none_or(|findings| findings.contains(LEFT_ALONE));
             let ready = head.is_none()
                 && change.files > 0
-                && (caught_up || unfinished(&repo, issue, &default, &base, "")?.is_some())
+                && (caught_up || lacked() && unfinished(&repo, issue, &default, &base, "")?.is_some())
                 && unfinished(&repo, issue, &default, &base, &text)?.is_none();
             match head {
                 _ if ready => Ok(change),
@@ -977,6 +979,8 @@ fn writing(issue: &Issue, findings: Option<&str>) -> String {
     prompt
 }
 
+const LEFT_ALONE: &str = "The issue lists these files, and the last draft left them as they are without a reason";
+
 /// What the issue names and a draft lacks, if anything. Not every change is reviewed, and a project's check can't know.
 fn unfinished(repo: &Repo, issue: &Issue, default: &str, head: &str, answer: &str) -> Result<Option<String>, Trouble> {
     let listed = spec::files(&issue.body);
@@ -990,8 +994,7 @@ fn unfinished(repo: &Repo, issue: &Issue, default: &str, head: &str, answer: &st
     let left = spec::left_alone(&listed, |file| changed.contains(&file), answer);
     if !left.is_empty() {
         return Ok(Some(format!(
-            "The issue lists these files, and the last draft left them as they are without a reason: {}. Change them, or \
-             say in your answer why not.",
+            "{LEFT_ALONE}: {}. Change them, or say in your answer why not.",
             left.join(", ")
         )));
     }
@@ -1025,8 +1028,10 @@ fn reviewing(issue: &Issue, diff: &str) -> String {
     } else {
         (
             "Review a change someone else made for this issue. The current folder holds the code with the change. \
-             You can't edit it, and the project's own check has passed. Turn it down only for a real defect: it does \
-             not do what the issue asks, it breaks something, or it is unsafe. Style is not a defect.",
+             You can't edit it, and the project's own check has passed. Go through everything the issue asks for and \
+             see that the change does it. Then find who uses what the change touches, such as a command, an input, an \
+             output or a setting, and see that whatever worked before still does. Turn it down only for a real defect: \
+             it does not do what the issue asks, it breaks something, or it is unsafe. Style is not a defect.",
             format!("# The change\n\n{diff}\n\n"),
         )
     };

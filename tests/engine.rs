@@ -59,6 +59,10 @@ struct State {
     blocked: Vec<Blocked>,
     /// A person merges, before GitHub does what it was asked to.
     clicked: bool,
+    /// GitHub merges while it is being asked not to.
+    faster: bool,
+    /// The issue is public and the code isn't.
+    leaks: bool,
     /// Someone else pushed to the branch.
     overtaken: bool,
     /// How often a draft finds newer code to take in.
@@ -203,7 +207,12 @@ impl Hub for &World {
     fn call_off(&self, id: &ItemId) -> Result<(), Trouble> {
         self.call(|s| {
             let asked = !s.merging.is_empty() && s.pulls.get(id).is_some_and(|pull| pull.state == PullState::Open);
-            if asked {
+            if asked && s.faster {
+                s.pulls.get_mut(id).unwrap().state = PullState::Merged {
+                    commit: "m".into(),
+                    automatic: true,
+                };
+            } else if asked {
                 s.merging.clear();
                 s.changes.push("call off".into());
             }
@@ -215,6 +224,9 @@ impl Hub for &World {
     }
     fn blocked(&self, _: &ItemId, _: &str) -> Result<Option<Blocked>, Trouble> {
         Ok(self.call(|s| s.blocked.pop()))
+    }
+    fn leaks(&self, _: &ItemId) -> Result<bool, Trouble> {
+        Ok(self.call(|s| s.leaks))
     }
     fn has_comment(&self, _: &ItemId, mark: &str) -> Result<bool, Trouble> {
         Ok(self.call(|s| s.comments.iter().any(|c| c.starts_with(mark))))
@@ -718,6 +730,75 @@ fn an_item_is_drafted_for_ever() {
 }
 
 #[test]
+fn an_issue_shows_private_code_to_people_who_may_not_see_it() {
+    let setup = Setup::new();
+    let failure = |fault| Failure {
+        fault: Fault::Draft(fault),
+        detail: "fn secret".into(),
+    };
+    setup.world.state().leaks = true;
+    setup.world.state().checks = vec![Err(failure(Draft::CheckFailed)), Err(failure(Draft::CheckFailed))];
+    setup.drive();
+    let said = setup.world.state().comments[0].clone();
+    assert!(
+        said.contains("every draft failed") && !said.contains("fn secret") && !said.contains("acme/app"),
+        "{said}"
+    );
+
+    let setup = Setup::new();
+    setup.world.state().leaks = true;
+    setup.world.state().held = vec!["src/secret.rs".into()];
+    setup.drive();
+    let said = setup.world.state().comments[0].clone();
+    assert!(
+        said.contains("only a person may merge it.") && !said.contains("secret"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_merge_by_a_person_is_lost_when_the_label_is_put_on_again() {
+    let mut setup = Setup::new();
+    setup.settings.land = vec![];
+    let engine = setup.engine();
+    engine.admit().unwrap();
+    while engine.step(&id()).unwrap() == Next::Again {}
+    setup.world.state().issues.get_mut(&id()).unwrap().label = Some("2".into());
+    assert_eq!(engine.step(&id()).unwrap(), Next::Again);
+    // The merge closes the issue, so no listing has it any more.
+    setup.world.state().issues.get_mut(&id()).unwrap().open = false;
+    setup.world.state().pulls.get_mut(&id()).unwrap().state = PullState::Merged {
+        commit: "m".into(),
+        automatic: false,
+    };
+    assert_eq!(engine.step(&id()).unwrap(), Next::Finished);
+    drop(engine);
+    assert_eq!(setup.item().stage, Stage::Landed);
+}
+
+#[test]
+fn a_merge_that_was_faster_than_its_end_is_never_recorded() {
+    // The label is new, the settings no longer let it merge, or a person asks for changes: each calls the merge off.
+    for end in ["label", "settings", "asked"] {
+        let mut setup = Setup::new();
+        let engine = setup.engine();
+        engine.admit().unwrap();
+        while engine.step(&id()).unwrap() == Next::Again {}
+        drop(engine);
+        setup.world.state().faster = true;
+        match end {
+            "label" => setup.world.state().issues.get_mut(&id()).unwrap().label = Some("2".into()),
+            "settings" => setup.settings.land = vec![],
+            _ => setup.world.state().blocked = vec![Blocked::Draft(Draft::ReviewFindings, "no".into())],
+        }
+        setup.drive();
+        let item = setup.item();
+        assert_eq!(item.stage, Stage::Landed, "{end}");
+        assert_eq!(setup.world.state().drafts, 1, "{end}");
+    }
+}
+
+#[test]
 fn a_draft_blamed_for_what_the_newest_code_has_mended() {
     let setup = Setup::new();
     setup.world.state().moved = 1;
@@ -753,6 +834,18 @@ fn work_goes_on_after_the_issue_was_closed() {
     setup.world.state().issues.get_mut(&id()).unwrap().open = false;
     setup.drive();
     assert_eq!((setup.item().stage, setup.changes().len()), (Stage::Withdrawn, 0));
+}
+
+#[test]
+fn a_change_that_a_person_wants_written_again_only_waits_to_be_merged() {
+    let mut setup = Setup::new();
+    setup.settings.land = vec![];
+    setup.drive();
+    assert_eq!((setup.item().stage, setup.world.state().drafts), (Stage::Landing, 1));
+    setup.world.state().issues.get_mut(&id()).unwrap().label = Some("2".into());
+    setup.drive();
+    setup.drive();
+    assert_eq!((setup.item().stage, setup.world.state().drafts), (Stage::Landing, 2));
 }
 
 #[test]

@@ -53,6 +53,9 @@ const BELIEVED: Duration = Duration::from_secs(600);
 /// How much of a failed check's log the next writer sees.
 const LOG: usize = 6_000;
 
+/// How much of what people want otherwise the next writer sees.
+const ASKED: usize = 20_000;
+
 const ISSUE: &str = "
 fragment issue on Issue {
   number title body state
@@ -122,6 +125,9 @@ query($pull: ID!) {
   viewer { login }
   node(id: $pull) { ... on PullRequest {
     mergeable mergeStateStatus baseRefOid
+    latestOpinionatedReviews(first: 50, writersOnly: true) { nodes {
+      state body commit { oid } author { login } comments(first: 50) { nodes { path line body } }
+    } }
     timelineItems(last: 1, itemTypes: [
       PULL_REQUEST_COMMIT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT,
       ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT
@@ -136,6 +142,9 @@ query($pull: ID!) {
     } } } } } }
   } }
 }";
+
+const VISIBLE: &str = "
+query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { visibility } }";
 
 /// How the checks went without the change: on the code that it was tried with, and on the newest.
 const BASE: &str = "
@@ -677,6 +686,9 @@ impl Hub for &Github {
         let token = self.token(id.repo(), Purpose::Read)?;
         let answer = self.http.graphql(&token, CHECKS, &json!({ "pull": pull.id }))?;
         let pull = &answer["node"];
+        if let Some(asked) = changes_asked(pull, head) {
+            return Ok(Some(Blocked::Draft(Draft::ReviewFindings, asked)));
+        }
         if pull["mergeable"] == "CONFLICTING" {
             let detail = "The code changed in the meantime, and the draft no longer merges with it.";
             return Ok(Some(Blocked::Draft(Draft::Conflict, detail.into())));
@@ -729,6 +741,18 @@ impl Hub for &Github {
             }
         }
         Ok(Some(Blocked::Draft(Draft::CheckFailed, detail)))
+    }
+
+    fn leaks(&self, id: &ItemId) -> Result<bool, Trouble> {
+        if id.repo() == id.tracker() {
+            return Ok(false);
+        }
+        let (owner, name) = id.repo().split_once('/').unwrap_or_default();
+        let token = self.token(id.repo(), Purpose::Read)?;
+        let answer = self
+            .http
+            .graphql(&token, VISIBLE, &json!({ "owner": owner, "name": name }))?;
+        Ok(answer["repository"]["visibility"] != "PUBLIC")
     }
 
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble> {
@@ -970,6 +994,34 @@ fn labelled<'a>(name: &str, labels: &Nodes<Name>, happened: &'a Nodes<Happened>)
     events.find(|event| event.is("LabeledEvent") && event.label.as_ref().is_some_and(on))
 }
 
+/// What people who may change the repository want otherwise in this commit.
+fn changes_asked(pull: &Value, head: &str) -> Option<String> {
+    let mut asked = String::new();
+    let reviews = pull["latestOpinionatedReviews"]["nodes"].as_array();
+    let current = |review: &&Value| review["state"] == "CHANGES_REQUESTED" && review["commit"]["oid"] == head;
+    for review in reviews.into_iter().flatten().filter(current) {
+        let who = review["author"]["login"].as_str().unwrap_or("someone");
+        let _ = writeln!(
+            asked,
+            "{who} asked for changes. {}",
+            review["body"].as_str().unwrap_or_default()
+        );
+        for comment in review["comments"]["nodes"].as_array().into_iter().flatten() {
+            let place = comment["path"].as_str().unwrap_or_default();
+            let line = comment["line"]
+                .as_u64()
+                .map(|line| format!(":{line}"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                asked,
+                "- `{place}{line}`: {}",
+                comment["body"].as_str().unwrap_or_default()
+            );
+        }
+    }
+    (!asked.is_empty()).then(|| shorten(&asked, ASKED))
+}
+
 /// The checks of a commit that failed.
 fn failed(commit: &Value) -> Vec<&Value> {
     let checks = commit["statusCheckRollup"]["contexts"]["nodes"].as_array();
@@ -1016,6 +1068,9 @@ mod tests {
                 .has_comment(&format!("{repo}#1").parse().unwrap(), "none")
                 .unwrap()
         );
+
+        let elsewhere = format!("rust-lang/rust#1:{repo}").parse().unwrap();
+        assert!(!github.leaks(&elsewhere).unwrap(), "the code is public");
 
         let (owner, name) = repo.split_once('/').unwrap();
         let base = json!({ "owner": owner, "name": name, "base": variable("GITHUB_SHA") });
