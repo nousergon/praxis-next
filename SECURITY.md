@@ -10,7 +10,7 @@ Please [report it privately](https://github.com/nousergon/shipru/security/adviso
 
 | Danger | What Shipru does |
 | --- | --- |
-| A stranger's issue starts work | Only an issue, or a pull request to review, that somebody with write access labelled is taken. If anybody else changes its words after that, it has to be labelled again. A commit pushed to such a pull request is reviewed at its own name, and merges nothing |
+| A stranger's issue starts work | Only an issue, or a pull request to review, that somebody with write access labelled is taken. In Linear, which knows nothing of that access, it is the people you name in the settings. If anybody else changes its words after that, it has to be labelled again. A commit pushed to such a pull request is reviewed at its own name, and merges nothing |
 | An agent reads your files or keys | It sees one fresh copy of the code, its own throwaway home and its tools. The rest of your home is closed to it |
 | An agent sends something out | It reaches its model's address and nothing else. Checks reach nothing, and on Linux have a network of their own |
 | A key gets into a change or a review | A draft or a finding that holds a value the agent was given never gets to GitHub: its sign-in, its keys, and each value in your `env` of 16 characters or more. What a failed check printed shows those as `***` |

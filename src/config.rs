@@ -19,7 +19,7 @@ use crate::{
     alone,
     compare::Choice,
     engine::{Agent, ReviewBy, Settings},
-    github::{self, App, Github, Labels, SignIn},
+    github::{self, App, Github, Labels, Linear, SignIn},
     installed,
     pi::{self, Price},
     sandbox::Host,
@@ -82,6 +82,7 @@ pub struct Config {
     finished_a_day: Option<u32>,
     #[serde(default)]
     github: GithubSettings,
+    linear: Option<LinearSettings>,
     repo: Vec<Repository>,
     router: Option<Router>,
     agents: BTreeMap<String, AgentSettings>,
@@ -105,6 +106,19 @@ struct GithubSettings {
     tracker: Option<String>,
     /// Accounts whose label counts although they have no access of their own, such as `name[bot]`.
     trusted: Vec<String>,
+}
+
+/// Issues in Linear. The code and the pull requests stay on GitHub.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinearSettings {
+    /// The variable that holds a key of Linear's.
+    key_env: String,
+    /// Whose label counts, by the address of their account. Linear doesn't know who may change a repository.
+    people: Vec<String>,
+    /// The key of each team, such as `ENG`, and the repository its issues are about. A line like `Repo: owner/name` in an
+    /// issue may name another.
+    teams: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -285,6 +299,11 @@ impl Config {
                 )));
             }
         }
+        for (team, repo) in config.linear.iter().flat_map(|linear| &linear.teams) {
+            if !config.repos().any(|known| known.eq_ignore_ascii_case(repo)) {
+                return Err(wrong(format!("linear.teams.{team}: {repo} has no [[repo]]")));
+            }
+        }
         Ok(config)
     }
 
@@ -313,7 +332,7 @@ impl Config {
         if self.lands().next().is_some() && matches!(sign_in, SignIn::Token(_)) {
             return Err(wrong("level = \"land\" needs a GitHub app"));
         }
-        Ok(Github::new(
+        let mut github = Github::new(
             github::API,
             sign_in,
             &self.repo.iter().map(|repo| repo.name.clone()).collect::<Vec<_>>(),
@@ -326,7 +345,18 @@ impl Config {
             },
             settings.trusted.clone(),
             self.folder.clone(),
-        ))
+        );
+        if let Some(linear) = &self.linear {
+            let key = variable(&linear.key_env).filter(|key| !key.is_empty());
+            let key = key.ok_or_else(|| wrong(format!("Linear needs the variable {}", linear.key_env)))?;
+            let teams = linear
+                .teams
+                .iter()
+                .map(|(team, repo)| (team.to_uppercase(), repo.clone()));
+            let source = Linear::new(github::LINEAR_API, key, teams.collect());
+            github.listen_to(source, linear.people.clone());
+        }
+        Ok(github)
     }
 
     pub fn alerts(&self, variable: impl Fn(&str) -> Option<String>) -> Result<Alerts, Error> {

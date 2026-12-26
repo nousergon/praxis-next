@@ -14,6 +14,15 @@ folder = "shipru-data"
 # the name of a variable that holds a web address, such as a Slack webhook.
 # finished_a_day = 10
 
+# Takes issues from Linear too. Linear's own GitHub integration links the pull request to the issue and closes the issue
+# after the merge. The title of an issue goes into its pull request, so mind who can read that.
+# [linear]
+# key_env = "LINEAR_API_KEY"
+# Whose label counts, by the address of their account. Linear doesn't know who may change a repository.
+# people = ["ada@example.com"]
+# The repository that a team's issues are about. A line like `Repo: owner/name` in an issue may name another one here.
+# teams = { ENG = "Owner/Name" }
+
 [[repo]]
 name = "Owner/Name"
 check = "make check"

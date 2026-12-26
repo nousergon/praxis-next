@@ -4,8 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Action, Draft, Event, Fault, MergedBy, Ours, Unreviewed};
 
+/// What the tracker of an issue in Linear starts with. The key of its team follows. No GitHub account has a dot in its name.
+pub const LINEAR: &str = "linear.app/";
+
 /// One issue, written `owner/name#12`. If it asks for a change in another
-/// repository than its own, that one follows: `owner/name#12:owner/other`.
+/// repository than its own, that one follows: `owner/name#12:owner/other`. `ENG-12` in
+/// Linear is `linear.app/eng#12:owner/name`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId {
     tracker: String,
@@ -30,6 +34,14 @@ impl ItemId {
 
     pub fn number(&self) -> u64 {
         self.number
+    }
+
+    /// The issue in the words of its tracker, which makes them a link: `owner/name#12`, or `ENG-12` in Linear.
+    pub fn issue(&self) -> String {
+        match self.tracker.strip_prefix(LINEAR) {
+            Some(team) => format!("{}-{}", team.to_uppercase(), self.number),
+            None => format!("{}#{}", self.tracker, self.number),
+        }
     }
 
     /// A short name for branches and folders, never the same for two issues that change one repository.

@@ -1119,9 +1119,8 @@ fn offered(offer: Offer) -> Event {
 /// What a pull request says about itself.
 fn introduce(id: &ItemId) -> String {
     format!(
-        "Closes {}#{}\n\nWritten through Shipru. Each commit says who wrote it, and the review is on the last one.",
-        id.tracker(),
-        id.number()
+        "Closes {}\n\nWritten through Shipru. Each commit says who wrote it, and the review is on the last one.",
+        id.issue()
     )
 }
 

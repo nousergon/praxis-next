@@ -33,6 +33,8 @@ With `review_label` set, that label on anyone else's pull request asks for one r
 
 To let it merge too, `shipru app` makes a GitHub App of your own with one click, and keeps its key on your machine. Put the two lines it prints into `shipru.toml`, choose the repositories, and set `level = "land"`. `shipru doctor` then prints one command for an administrator. It adds the rule that GitHub merges nothing of Shipru's without its review, and leaves everyone else's changes alone. A branch with a merge queue needs no such rule, because GitHub can't ask for the review there: Shipru puts only what passed into the queue. From then on Shipru asks GitHub to merge what passed. Each repository can have its own level. An issue that GitHub shows as blocked by another waits until that one is closed.
 
+Your issues can be in Linear too: see `[linear]` in [shipru.example.toml](shipru.example.toml).
+
 ## Commands
 
 | Command         | What it does                                                                    |

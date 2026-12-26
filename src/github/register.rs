@@ -49,7 +49,7 @@ impl Registration {
         }
         let mut registration = Self {
             listener: TcpListener::bind("127.0.0.1:0").map_err(here)?,
-            http: Http::new(api),
+            http: Http::new("GitHub", api),
             page: String::new(),
             key_file,
             state: Uuid::new_v4().to_string(),

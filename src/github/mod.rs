@@ -1,6 +1,7 @@
 //! GitHub: issues in, pull requests, comments and verdicts out.
 
 mod http;
+mod linear;
 mod register;
 mod rules;
 mod sign_in;
@@ -15,11 +16,12 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shipru_core::{Draft, ItemId, Ours};
+use shipru_core::{Draft, ItemId, LINEAR, Ours};
 use tracing::warn;
 
 pub(crate) use self::http::web;
 pub use self::{
+    linear::{API as LINEAR_API, Linear},
     register::Registration,
     sign_in::{App, SignIn},
 };
@@ -41,6 +43,9 @@ pub const VERDICT: &str = "Shipru review";
 
 /// Who merges what is in a merge queue.
 const QUEUE_BOT: &str = "github-merge-queue";
+
+/// The kind of an account in Linear, next to GitHub's `User` and `Bot`.
+const LINEAR_USER: &str = "Linear";
 
 /// How long an answer about someone's access is believed.
 const BELIEVED: Duration = Duration::from_secs(600);
@@ -98,9 +103,9 @@ query($owner: String!, $name: String!, $label: String!) {
 }";
 
 const ITEM: &str = "
-query($owner: String!, $name: String!, $trackerOwner: String!, $tracker: String!, $number: Int!, $branch: String!, $ref: String!) {
+query($owner: String!, $name: String!, $trackerOwner: String!, $tracker: String!, $number: Int!, $here: Boolean!, $branch: String!, $ref: String!) {
   viewer { login }
-  tracker: repository(owner: $trackerOwner, name: $tracker) { issue(number: $number) { ...issue } }
+  tracker: repository(owner: $trackerOwner, name: $tracker) @include(if: $here) { issue(number: $number) { ...issue } }
   repository(owner: $owner, name: $name) {
     squashMergeAllowed mergeCommitAllowed
     defaultBranchRef { name }
@@ -176,8 +181,11 @@ pub struct Github {
     /// A repository whose issues may ask for a change in any of `repos`.
     tracker: Option<String>,
     labels: Labels,
+    linear: Option<Linear>,
     /// Accounts whose label counts although GitHub gives them no access of their own, such as bots.
     trusted: Vec<String>,
+    /// The same for people in Linear, by the address of their account.
+    people: Vec<String>,
     /// Where our copies of the code are.
     folder: PathBuf,
     access: Mutex<HashMap<(String, String), (bool, Instant)>>,
@@ -195,15 +203,42 @@ impl Github {
         folder: PathBuf,
     ) -> Self {
         Self {
-            http: Http::new(api),
+            http: Http::new("GitHub", api),
             sign_in,
             repos: repos.iter().map(|repo| repo.to_lowercase()).collect(),
             tracker: tracker.map(str::to_lowercase),
             labels,
+            linear: None,
             trusted,
+            people: vec![],
             folder,
             access: Mutex::default(),
         }
+    }
+
+    /// Takes issues from there too. The label of these people counts, by the address of their account.
+    pub fn listen_to(&mut self, linear: Linear, people: Vec<String>) {
+        self.linear = Some(linear);
+        self.people = people;
+    }
+
+    /// Linear, if the issue is there.
+    fn linear(&self, id: &ItemId) -> Result<Option<&Linear>, Trouble> {
+        if !id.tracker().starts_with(LINEAR) {
+            return Ok(None);
+        }
+        let missing = || {
+            trouble(
+                Ours::Refused,
+                format!("{id} is in Linear, which the settings don't have"),
+            )
+        };
+        self.linear.as_ref().ok_or_else(missing).map(Some)
+    }
+
+    /// What `shipru doctor` says about Linear, if the settings have it.
+    pub fn linear_problems(&self) -> Option<Result<Vec<String>, Trouble>> {
+        self.linear.as_ref().map(Linear::unknown_teams)
     }
 
     fn token(&self, repo: &str, purpose: Purpose) -> Result<String, Trouble> {
@@ -215,11 +250,16 @@ impl Github {
         let (owner, name) = id.repo().split_once('/').unwrap_or_default();
         let (tracker_owner, tracker) = id.tracker().split_once('/').unwrap_or_default();
         let branch = git::branch(&id.key());
+        let linear = self.linear(id)?;
         let variables = json!({
             "owner": owner, "name": name, "trackerOwner": tracker_owner, "tracker": tracker,
-            "number": id.number(), "ref": format!("refs/heads/{branch}"), "branch": branch,
+            "number": id.number(), "here": linear.is_none(), "ref": format!("refs/heads/{branch}"), "branch": branch,
         });
-        self.ask(id.repo(), &format!("{ITEM}{ISSUE}"), &variables)
+        let mut at = self.ask(id.repo(), &format!("{ITEM}{ISSUE}"), &variables)?;
+        if let Some(linear) = linear {
+            at.issue = linear.issue(id)?;
+        }
+        Ok(at)
     }
 
     fn ask(&self, repo: &str, query: &str, variables: &Value) -> Result<Repository, Trouble> {
@@ -233,12 +273,14 @@ impl Github {
             .map_err(|error| trouble(Ours::Unreachable, format!("GitHub's answer makes no sense: {error}")))
     }
 
-    /// An issue asks for a change in its own repository. In the shared tracker, a line like `Repo: owner/name` says where.
-    fn id(&self, tracker: &str, issue: &IssueNode) -> Option<ItemId> {
+    /// An issue asks for a change in `usual`. In a tracker for more than one repository, a line like `Repo: owner/name` may
+    /// name another.
+    fn id(&self, tracker: &str, usual: &str, issue: &IssueNode) -> Option<ItemId> {
         let named = issue.body.lines().find_map(|line| line.trim().strip_prefix("Repo:"));
-        let repo = match named.filter(|_| self.tracker.as_deref() == Some(tracker)) {
+        let shared = self.tracker.as_deref() == Some(tracker) || tracker.starts_with(LINEAR);
+        let repo = match named.filter(|_| shared) {
             Some(name) => name.trim().trim_matches('`').to_lowercase(),
-            None => tracker.to_owned(),
+            None => usual.to_lowercase(),
         };
         let id = format!("{tracker}#{}:{repo}", issue.number);
         self.repos.contains(&repo).then(|| id.parse().ok()).flatten()
@@ -294,6 +336,9 @@ impl Github {
     /// Whether this account may change the repository anyway.
     fn may_change(&self, repo: &str, who: Option<&Actor>) -> Result<bool, Trouble> {
         let Some(who) = who else { return Ok(false) };
+        if who.kind == LINEAR_USER {
+            return Ok(self.people.iter().any(|email| email.eq_ignore_ascii_case(&who.login)));
+        }
         let bot = who.kind == "Bot";
         let login = if bot {
             format!("{}[bot]", who.login)
@@ -441,7 +486,7 @@ impl Hub for &Github {
                     break;
                 };
                 for issue in issues.nodes {
-                    match self.id(tracker, &issue) {
+                    match self.id(tracker, tracker, &issue) {
                         Some(id) => ready.push((id, self.describe(issue, None))),
                         None => warn!(tracker, issue = issue.number, "names no repository in the settings"),
                     }
@@ -449,6 +494,14 @@ impl Hub for &Github {
                 after = issues.page_info.end_cursor;
                 if !issues.page_info.has_next_page {
                     break;
+                }
+            }
+        }
+        if let Some(linear) = &self.linear {
+            for (tracker, usual, issue) in linear.ready(&self.labels.ready)? {
+                match self.id(&tracker, usual, &issue) {
+                    Some(id) => ready.push((id, self.describe(issue, None))),
+                    None => warn!(tracker, issue = issue.number, "names no repository in the settings"),
                 }
             }
         }
@@ -673,6 +726,9 @@ impl Hub for &Github {
     }
 
     fn has_comment(&self, id: &ItemId, mark: &str) -> Result<bool, Trouble> {
+        if let Some(linear) = self.linear(id)? {
+            return linear.has_comment(id, mark);
+        }
         let token = self.token(id.tracker(), Purpose::Read)?;
         for page in 1.. {
             let path = format!(
@@ -697,6 +753,9 @@ impl Hub for &Github {
     }
 
     fn comment(&self, id: &ItemId, mark: &str, text: &str) -> Result<(), Trouble> {
+        if let Some(linear) = self.linear(id)? {
+            return linear.comment(id, mark, text);
+        }
         let token = self.token(id.tracker(), Purpose::Talk)?;
         let path = format!("/repos/{}/issues/{}/comments", id.tracker(), id.number());
         let body = format!("{text}\n\n{}", hidden(mark));

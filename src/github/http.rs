@@ -17,15 +17,17 @@ pub(crate) fn web(limit: Duration) -> Agent {
     config.build().into()
 }
 
-/// Asks GitHub, and sorts what goes wrong by what helps against it.
+/// Asks GitHub or Linear, and sorts what goes wrong by what helps against it.
 pub(super) struct Http {
+    who: &'static str,
     api: String,
     agent: Agent,
 }
 
 impl Http {
-    pub(super) fn new(api: &str) -> Self {
+    pub(super) fn new(who: &'static str, api: &str) -> Self {
         Self {
+            who,
             api: api.trim_end_matches('/').to_owned(),
             agent: web(Duration::from_secs(60)),
         }
@@ -33,23 +35,27 @@ impl Http {
 
     pub(super) fn get(&self, token: &str, path: &str) -> Result<Value, Trouble> {
         let request = self.agent.get(format!("{}{path}", self.api));
-        read(path, signed(request, token).call())
+        self.read(path, signed(request, token).call())
     }
 
     pub(super) fn text(&self, token: &str, path: &str) -> Result<String, Trouble> {
         let request = self.agent.get(format!("{}{path}", self.api));
         let answer = signed(request, token).call();
-        answered(path, answer)?.body_mut().read_to_string().map_err(unreachable)
+        let mut answer = self.answered(path, answer)?;
+        answer
+            .body_mut()
+            .read_to_string()
+            .map_err(|error| self.unreachable(&error))
     }
 
     pub(super) fn post(&self, token: &str, path: &str, body: &Value) -> Result<Value, Trouble> {
         let request = self.agent.post(format!("{}{path}", self.api));
-        read(path, signed(request, token).send_json(body))
+        self.read(path, signed(request, token).send_json(body))
     }
 
     pub(super) fn put(&self, token: &str, path: &str, body: &Value) -> Result<Value, Trouble> {
         let request = self.agent.put(format!("{}{path}", self.api));
-        read(path, signed(request, token).send_json(body))
+        self.read(path, signed(request, token).send_json(body))
     }
 
     pub(super) fn graphql(&self, token: &str, query: &str, variables: &Value) -> Result<Value, Trouble> {
@@ -65,9 +71,41 @@ impl Http {
                 Some("RATE_LIMITED") => Ours::Unreachable,
                 _ => Ours::Refused,
             };
-            return Err(trouble(what, format!("GitHub said: {}", error["message"])));
+            return Err(trouble(what, format!("{} said: {}", self.who, error["message"])));
         }
         Ok(answer["data"].take())
+    }
+    fn read(&self, path: &str, answer: Result<Response<Body>, ureq::Error>) -> Result<Value, Trouble> {
+        let mut answer = self.answered(path, answer)?;
+        answer.body_mut().read_json().map_err(|error| self.unreachable(&error))
+    }
+
+    fn answered(&self, path: &str, answer: Result<Response<Body>, ureq::Error>) -> Result<Response<Body>, Trouble> {
+        let mut answer = answer.map_err(|error| self.unreachable(&error))?;
+        let status = answer.status().as_u16();
+        if (200..300).contains(&status) {
+            return Ok(answer);
+        }
+        let headers = answer.headers();
+        let spent =
+            headers.contains_key("retry-after") || headers.get("x-ratelimit-remaining").is_some_and(|left| left == "0");
+        let what = match status {
+            401 => Ours::Credential,
+            403 | 429 if spent => Ours::Unreachable,
+            403 => Ours::Credential,
+            500.. => Ours::Unreachable,
+            _ => Ours::Refused,
+        };
+        let said: Value = answer.body_mut().read_json().unwrap_or_default();
+        // GitHub and Linear put it in different places.
+        let said = said.pointer("/errors/0/message").unwrap_or(&said["message"]);
+        let path = path.split('?').next().unwrap_or_default();
+        let who = self.who;
+        Err(trouble(what, format!("{who} answered {status} for {path}: {said}")))
+    }
+
+    fn unreachable(&self, error: &ureq::Error) -> Trouble {
+        trouble(Ours::Unreachable, format!("{} did not answer: {error}", self.who))
     }
 }
 
@@ -75,42 +113,12 @@ impl Http {
 fn signed<B>(request: RequestBuilder<B>, token: &str) -> RequestBuilder<B> {
     if token.is_empty() {
         request
+    } else if token.starts_with("lin_api_") {
+        // Linear wants its keys bare, and only what an app got for a person with this word.
+        request.header("Authorization", token)
     } else {
         request.header("Authorization", format!("Bearer {token}"))
     }
-}
-
-fn read(path: &str, answer: Result<Response<Body>, ureq::Error>) -> Result<Value, Trouble> {
-    answered(path, answer)?.body_mut().read_json().map_err(unreachable)
-}
-
-fn answered(path: &str, answer: Result<Response<Body>, ureq::Error>) -> Result<Response<Body>, Trouble> {
-    let mut answer = answer.map_err(unreachable)?;
-    let status = answer.status().as_u16();
-    if (200..300).contains(&status) {
-        return Ok(answer);
-    }
-    let headers = answer.headers();
-    let spent =
-        headers.contains_key("retry-after") || headers.get("x-ratelimit-remaining").is_some_and(|left| left == "0");
-    let what = match status {
-        401 => Ours::Credential,
-        403 | 429 if spent => Ours::Unreachable,
-        403 => Ours::Credential,
-        500.. => Ours::Unreachable,
-        _ => Ours::Refused,
-    };
-    let said: Value = answer.body_mut().read_json().unwrap_or_default();
-    let path = path.split('?').next().unwrap_or_default();
-    Err(trouble(
-        what,
-        format!("GitHub answered {status} for {path}: {}", said["message"]),
-    ))
-}
-
-#[expect(clippy::needless_pass_by_value, reason = "it is given to map_err")]
-fn unreachable(error: ureq::Error) -> Trouble {
-    trouble(Ours::Unreachable, format!("GitHub did not answer: {error}"))
 }
 
 pub(super) fn trouble(what: Ours, detail: String) -> Trouble {

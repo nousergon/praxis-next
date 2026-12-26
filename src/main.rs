@@ -360,6 +360,9 @@ fn doctor(config: &Config) -> Result<(), Box<dyn Error>> {
                 };
                 say(repo, &problems.unwrap_or_else(|trouble| vec![trouble.detail]));
             }
+            if let Some(problems) = github.linear_problems() {
+                say("Linear", &problems.unwrap_or_else(|trouble| vec![trouble.detail]));
+            }
         }
     }
     if config.lands().next().is_some() {
