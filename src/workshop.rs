@@ -1028,8 +1028,10 @@ fn reviewing(issue: &Issue, diff: &str) -> String {
     } else {
         (
             "Review a change someone else made for this issue. The current folder holds the code with the change. \
-             You can't edit it, and the project's own check has passed. Turn it down only for a real defect: it does \
-             not do what the issue asks, it breaks something, or it is unsafe. Style is not a defect.",
+             You can't edit it, and the project's own check has passed. Go through everything the issue asks for and \
+             see that the change does it. Then find who uses what the change touches, such as a command, an input, an \
+             output or a setting, and see that whatever worked before still does. Turn it down only for a real defect: \
+             it does not do what the issue asks, it breaks something, or it is unsafe. Style is not a defect.",
             format!("# The change\n\n{diff}\n\n"),
         )
     };
