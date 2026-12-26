@@ -97,6 +97,9 @@ enum Command {
         /// Everything, for another program to read
         #[arg(long)]
         json: bool,
+        /// The sums in the text format of Prometheus. Its node exporter reads them from a file
+        #[arg(long, conflicts_with_all = ["json", "days"])]
+        prometheus: bool,
     },
     /// Show all of it on a page in your browser. Only who has the address it prints can open it, and it changes nothing
     Dashboard {
@@ -159,12 +162,14 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
             println!("Not paused.");
         }
         Command::Log { issue } => log(&ledger, issue)?,
-        Command::Metrics { days, json } => {
+        Command::Metrics { days, json, prometheus } => {
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let since = days.map_or(0, |days| now.saturating_sub(days.saturating_mul(86_400)));
             let metrics = Metrics::of(&Reader::open(&ledger)?.entries()?, since * 1000, now * 1000);
             if *json {
                 println!("{}", serde_json::to_string(&metrics)?);
+            } else if *prometheus {
+                print!("{}", metrics.prometheus());
             } else {
                 print!("{metrics}");
             }
