@@ -185,6 +185,8 @@ pub struct Labels {
     pub ready: String,
     /// For a pull request that only a person may merge.
     pub held: Option<String>,
+    /// These go from an issue to its pull request.
+    pub copied: Vec<String>,
     /// On somebody else's pull request, for a review.
     pub review: Option<String>,
     /// What tells whose models wrote such a pull request, and their family.
@@ -327,6 +329,13 @@ impl Github {
         let pull = self.current(&at).cloned();
         let pull = pull.ok_or_else(|| trouble(Ours::Refused, format!("{id} has no pull request")))?;
         Ok((at, pull))
+    }
+
+    fn label(&self, id: &ItemId, labels: &[String]) -> Result<(), Trouble> {
+        let (_, pull) = self.open(id)?;
+        let path = format!("/repos/{}/issues/{}/labels", id.repo(), pull.number);
+        let token = self.token(id.repo(), Purpose::Talk)?;
+        self.http.post(&token, &path, &json!({ "labels": labels })).map(drop)
     }
 
     fn problem(&self, repo: &str, issue: &IssueNode) -> Result<Option<shipru_core::Issue>, Trouble> {
@@ -662,7 +671,13 @@ impl Hub for &Github {
         }
     }
 
-    fn write_verdict(&self, id: &ItemId, head: &str, text: &str) -> Result<(), Trouble> {
+    fn write_verdict(&self, id: &ItemId, head: &str, text: &str, labels: &[String]) -> Result<(), Trouble> {
+        // Before the verdict, which says that all of this is done.
+        let mut copied = labels.to_vec();
+        copied.retain(|label| self.labels.copied.contains(label));
+        if !copied.is_empty() {
+            self.label(id, &copied)?;
+        }
         let token = self.token(id.repo(), Purpose::Verdict)?;
         let repo = format!("/repos/{}", id.repo());
         let (path, verdict) = match &self.sign_in {
@@ -740,10 +755,7 @@ impl Hub for &Github {
 
     fn hand_over(&self, id: &ItemId) -> Result<(), Trouble> {
         let Some(label) = &self.labels.held else { return Ok(()) };
-        let (_, pull) = self.open(id)?;
-        let path = format!("/repos/{}/issues/{}/labels", id.repo(), pull.number);
-        let token = self.token(id.repo(), Purpose::Talk)?;
-        self.http.post(&token, &path, &json!({ "labels": [label] })).map(drop)
+        self.label(id, std::slice::from_ref(label))
     }
 
     /// Only checks that GitHub's rules require count. Others may fail and it merges all the same.
@@ -1115,6 +1127,7 @@ mod tests {
             Labels {
                 ready: "ready".into(),
                 held: None,
+                copied: vec![],
                 review: Some("review".into()),
                 written_by: BTreeMap::new(),
             },

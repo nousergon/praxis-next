@@ -208,7 +208,7 @@ impl Hub for &World {
             }
         })
     }
-    fn write_verdict(&self, _: &ItemId, head: &str, text: &str) -> Result<(), Trouble> {
+    fn write_verdict(&self, _: &ItemId, head: &str, text: &str, _: &[String]) -> Result<(), Trouble> {
         self.change(format!("verdict {head}"), |s| {
             s.verdicts.insert(head.into(), text.into());
         })
