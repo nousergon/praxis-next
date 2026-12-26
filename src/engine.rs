@@ -706,9 +706,26 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             Stage::Landing => {
                 let land = self.lands(id);
                 let closed = pull.as_ref().is_some_and(|pull| pull.state == PullState::Closed);
+                let shown = pull.as_ref().map(|pull| pull.head.clone());
                 let Some(pull) = pull.filter(|pull| !closed && pull.head == head) else {
                     if !closed && self.changes_workflows(id, head)? && self.publish(id, &issue, head, true)? {
                         return Ok(Next::Later);
+                    }
+                    // For minutes after a push, GitHub may show the commit before it, or no pull request yet.
+                    let ours = match &shown {
+                        Some(shown) => self.ledger().has_head(id, shown)?,
+                        None => true,
+                    };
+                    if ours && !closed {
+                        if !self.let_go(id, item)? {
+                            return Ok(Next::Again);
+                        }
+                        let detail = "GitHub doesn't show the pull request at its last commit yet.".into();
+                        return Err(Trouble {
+                            what: Ours::Unreachable,
+                            detail,
+                        }
+                        .into());
                     }
                     return self.stop(id, item, StopReason::TakenOver);
                 };

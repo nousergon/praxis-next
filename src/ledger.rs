@@ -147,6 +147,15 @@ impl Reader {
         Ok(waiting)
     }
 
+    /// Whether this commit was once the newest of an item.
+    pub fn has_head(&self, id: &ItemId, head: &str) -> Result<bool, Error> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM entry WHERE item = ?1 AND event ->> 'head' = ?2)",
+            [&id.to_string(), head],
+            |row| row.get(0),
+        )?)
+    }
+
     /// How many issues were finished at `since` or later: landed, or found done already.
     pub fn finished(&self, since: u64) -> Result<u32, Error> {
         Ok(self.0.query_row(
