@@ -415,6 +415,8 @@ impl<H: Hub, W: Workshop> Engine<H, W> {
             let (label, labels) = (label, issue.labels);
             let event = match self.item(&id)? {
                 None => Event::Admitted { label, labels },
+                // One that was closed, or named another repository for a while, is wanted again as soon as it is listed.
+                Some(item) if item.stage == Stage::Withdrawn => Event::Relabelled { label, labels },
                 Some(item) if !item.stage.unfinished() && item.label != label => Event::Relabelled { label, labels },
                 Some(_) => continue,
             };

@@ -756,6 +756,20 @@ fn work_goes_on_after_the_issue_was_closed() {
 }
 
 #[test]
+fn an_issue_that_was_opened_again_waits_for_ever() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let open = |open| setup.world.state().issues.get_mut(&id()).unwrap().open = open;
+    engine.admit().unwrap();
+    open(false);
+    assert_eq!(engine.step(&id()).unwrap(), Next::Finished);
+    open(true);
+    drop(engine);
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Landed);
+}
+
+#[test]
 fn shipru_merges_when_a_person_should() {
     let mut setup = Setup::new();
     setup.settings.land = vec!["acme/other".into()];

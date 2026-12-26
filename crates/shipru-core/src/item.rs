@@ -344,7 +344,9 @@ impl Item {
                 Ok(to(Stage::Withdrawn))
             }
             (stage, Event::Relabelled { label, .. })
-                if !stage.unfinished() && item.offered.is_none() && *label != item.label =>
+                if !stage.unfinished()
+                    && item.offered.is_none()
+                    && (*label != item.label || stage == Stage::Withdrawn) =>
             {
                 Ok(Self {
                     pending: item.pending,
