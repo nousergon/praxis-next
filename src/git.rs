@@ -126,11 +126,14 @@ impl Repo {
     }
 
     /// Starts an issue again from the default branch. Its branch still moves forward, so GitHub takes it, but nothing of
-    /// the drafts so far is left in the code.
-    pub fn start_over(&self, key: &str, default: &str) -> Result<(), Trouble> {
-        let Some(last) = self.last(key)? else { return Ok(()) };
+    /// the drafts so far is left in the code. `false` if a commit doesn't say who wrote it: that may be a person's.
+    pub fn start_over(&self, key: &str, default: &str) -> Result<bool, Trouble> {
+        let Some(last) = self.last(key)? else { return Ok(true) };
+        if self.writers(key)?.iter().any(|name| name == "?") {
+            return Ok(false);
+        }
         let empty = self.drop_draft(&last, default)?;
-        self.git(["update-ref", &draft_ref(key), &empty]).map(drop)
+        self.git(["update-ref", &draft_ref(key), &empty]).map(|_| true)
     }
 
     fn drop_draft(&self, last: &str, default: &str) -> Result<String, Trouble> {
@@ -143,28 +146,36 @@ impl Repo {
         let Some(last) = self.last(key)? else {
             return Ok(vec![]);
         };
-        let range = format!("refs/shipru/default..{last}");
-        let commits = self.git([
+        // What a new start left out of the code is nobody's any more.
+        let mut besides = vec!["^refs/shipru/default".to_owned()];
+        let merges = self.git([
             "log",
             "--first-parent",
-            "--format=%T %P|%(trailers:key=Written-by,valueonly,separator=%x20)",
-            &range,
+            "--merges",
+            "--format=%H %T %P",
+            &last,
+            &besides[0],
         ])?;
-        let mut writers: Vec<String> = Vec::new();
-        // The newest comes first.
-        for line in commits.lines() {
-            let (what, name) = line.split_once('|').unwrap_or((line, ""));
-            let (tree, parents) = what.split_once(' ').unwrap_or((what, ""));
-            if let Some((_, default)) = parents.split_once(' ') {
-                // Taking in new code writes nothing. If all that is left is that code, nobody before it counts.
-                if self.git(["rev-parse", &format!("{default}^{{tree}}")])? == tree {
-                    break;
-                }
+        for merge in merges.lines() {
+            let [commit, tree, _, default] = merge.split(' ').collect::<Vec<_>>()[..] else {
                 continue;
+            };
+            if self.git(["rev-parse", &format!("{default}^{{tree}}")])? == tree {
+                besides.push(format!("^{commit}"));
+                break;
             }
-            let name = Some(name.trim()).filter(|name| !name.is_empty()).unwrap_or("?");
+        }
+        let format = "--format=by %(trailers:key=Written-by,valueonly,separator=%x20)";
+        let mut ask = vec!["log", "--reverse", "--no-merges", format, &last];
+        ask.extend(besides.iter().map(String::as_str));
+        let names = self.git(ask)?;
+        let mut writers: Vec<String> = Vec::new();
+        for line in names.lines() {
+            let name = Some(line.trim_start_matches("by").trim())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("?");
             if !writers.iter().any(|known| known == name) {
-                writers.insert(0, name.to_owned());
+                writers.push(name.to_owned());
             }
         }
         Ok(writers)

@@ -256,8 +256,12 @@ impl Workshop for &World {
     fn writers(&self, _: &ItemId) -> Result<Vec<String>, Trouble> {
         Ok(self.call(|s| s.wrote.clone()))
     }
-    fn start_over(&self, _: &ItemId) -> Result<(), Trouble> {
-        self.change("start over".into(), |s| s.wrote.clear())
+    fn start_over(&self, _: &ItemId) -> Result<bool, Trouble> {
+        if self.state().overtaken {
+            return Ok(false);
+        }
+        self.change("start over".into(), |s| s.wrote.clear())?;
+        Ok(true)
     }
     fn changes_workflows(&self, _: &ItemId, _: &str) -> Result<bool, Failure> {
         Ok(self.call(|s| s.held.iter().any(|file| file.starts_with(".github/workflows"))))
@@ -702,6 +706,11 @@ fn an_issue_stops_because_every_family_or_an_unknown_one_had_a_part_in_its_last_
         assert_eq!(setup.item().stage, Stage::Landed, "{wrote:?}");
         assert_eq!(setup.changes()[0], "start over", "nobody is left to review that");
     }
+    let setup = Setup::new();
+    setup.world.state().wrote = vec!["?".into()];
+    setup.world.state().overtaken = true;
+    setup.drive();
+    assert_eq!(setup.item().stage, Stage::Stopped, "a person wrote there");
 
     let mut setup = Setup::new();
     setup.settings.review_by = ReviewBy::Any;

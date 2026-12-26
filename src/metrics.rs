@@ -179,7 +179,7 @@ impl Metrics {
                 }
             }
             if let Event::Merged { head, .. } = &entry.event {
-                land_the_round_before(&mut rounds, head);
+                land_the_round_of(head, &mut rounds);
             }
             if let Some(round) = rounds.last_mut() {
                 let next = entries.get(n + 1).filter(|next| next.id == entry.id);
@@ -196,22 +196,32 @@ impl Metrics {
     }
 }
 
-/// A person may merge the last draft after the label was put on again and before the new round wrote one. Then the round
-/// of that draft landed after all, and what little the new one did belongs to it.
-fn land_the_round_before(rounds: &mut Vec<Round>, head: &str) {
-    let [.., before, now] = &mut rounds[..] else { return };
-    let its_draft = before.last.as_ref().is_some_and(|(_, last)| last == head);
-    if before.item != now.item || now.drafts > 0 || !its_draft {
+/// A person may merge a draft after the label was put on again, whatever newer rounds did meanwhile. Then the round of that
+/// draft landed after all, and what came after it belongs to it.
+fn land_the_round_of(head: &str, rounds: &mut Vec<Round>) {
+    let Some(item) = rounds.last().map(|round| round.item.clone()) else {
         return;
+    };
+    let wrote = |round: &Round| round.item == item && round.last.as_ref().is_some_and(|(_, last)| last == head);
+    let Some(at) = rounds.iter().rposition(wrote) else {
+        return;
+    };
+    let later = rounds.split_off(at + 1);
+    let Some(landed) = rounds.last_mut().filter(|_| !later.is_empty()) else {
+        return;
+    };
+    landed.ended = None;
+    for round in later {
+        landed.drafts += round.drafts;
+        landed.sessions.extend(round.sessions);
+        for failed in round.failures {
+            landed.faults.add(failed.fault);
+            landed.failures.push(failed);
+        }
+        for (stage, seconds) in round.seconds {
+            *landed.seconds.entry(stage).or_default() += seconds;
+        }
     }
-    before.ended = None;
-    before.sessions.append(&mut now.sessions);
-    now.failures.iter().for_each(|failed| before.faults.add(failed.fault));
-    before.failures.append(&mut now.failures);
-    for (stage, seconds) in &now.seconds {
-        *before.seconds.entry(stage).or_default() += seconds;
-    }
-    rounds.pop();
 }
 
 impl Round {
@@ -631,35 +641,39 @@ mod tests {
 
     #[test]
     fn a_draft_that_landed_after_the_label_was_put_on_again_counts_for_nobody() {
-        let (label, labels) = ("1".to_owned(), vec![]);
-        let all = entries(
-            "o/r#1",
-            &[
-                Event::Admitted {
-                    label,
-                    labels: labels.clone(),
-                },
-                Event::Started { writer: "a".into() },
-                work(Role::Writer, "good", Some(5)),
-                committed("a"),
-                Event::Withdrawn {
-                    why: Cancelled::Unlabelled,
-                },
-                Event::Relabelled {
-                    label: "2".into(),
-                    labels,
-                },
-                Event::Merged {
-                    head: "a".into(),
-                    commit: "m".into(),
-                    by: MergedBy::Person,
-                },
-            ],
-        );
-        let metrics = Metrics::of(&all, 0, 9000);
-        assert_eq!((metrics.total.landed, metrics.total.withdrawn), (1, 0));
-        assert!(!metrics.rounds[0].edited);
-        assert_eq!((metrics.models[0].ended, metrics.models[0].landed), (1, 1));
+        let withdrawn = Event::Withdrawn {
+            why: Cancelled::Unlabelled,
+        };
+        let again = |label: &str| Event::Relabelled {
+            label: label.into(),
+            labels: vec![],
+        };
+        let started = Event::Started { writer: "a".into() };
+        let first = [
+            Event::Admitted {
+                label: "1".into(),
+                labels: vec![],
+            },
+            started.clone(),
+            work(Role::Writer, "good", Some(5)),
+            committed("a"),
+        ];
+        let merged = Event::Merged {
+            head: "a".into(),
+            commit: "m".into(),
+            by: MergedBy::Person,
+        };
+        let twice = vec![withdrawn.clone(), again("2"), withdrawn.clone(), again("3")];
+        let another = work(Role::Writer, "other", Some(1));
+        let drafted = vec![withdrawn, again("2"), started, another, committed("b")];
+        for (between, drafts) in [(twice, 1), (drafted, 2)] {
+            let events = [&first[..], &between, std::slice::from_ref(&merged)].concat();
+            let metrics = Metrics::of(&entries("o/r#1", &events), 0, 9000);
+            assert_eq!((metrics.total.landed, metrics.total.withdrawn), (1, 0));
+            assert_eq!((metrics.rounds[0].edited, metrics.rounds[0].drafts), (false, drafts));
+            let good = metrics.models.iter().find(|one| one.model == "good").unwrap();
+            assert_eq!((good.ended, good.landed), (1, 1));
+        }
     }
 
     #[test]

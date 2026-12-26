@@ -374,7 +374,7 @@ impl<S: Source> Workshop for Shop<S> {
         self.repo(id)?.writers(&id.key())
     }
 
-    fn start_over(&self, id: &ItemId) -> Result<(), Trouble> {
+    fn start_over(&self, id: &ItemId) -> Result<bool, Trouble> {
         let (repo, default) = self.update(id)?;
         repo.start_over(&id.key(), &default)
     }
