@@ -2,7 +2,7 @@
 //! and an agent or the project's own check inside.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Write as _,
     fs,
     io::{self, Write as _},
@@ -21,6 +21,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 use shipru_core::{Draft, Fault, ItemId, Ours, Role, Seconds, Verdict, Work, spec};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::{
@@ -263,7 +264,6 @@ impl<S: Source> Workshop for Shop<S> {
         let (repo, default) = self.update(id)?;
         let (report, passed) = self.run_check(id, &repo, head, &default, "")?;
         let Err(output) = passed else { return Ok(()) };
-        let mut failure = failed_check(&output);
         // A check may run only the tests that a change can reach. Then a test that can't pass on this machine first fails
         // with a draft. So the files of the failed tests run once more, without the change.
         let failed = report::failed(&report);
@@ -274,36 +274,44 @@ impl<S: Source> Workshop for Shop<S> {
                 files.insert(file.as_str());
             }
         }
-        if !files.is_empty() {
-            let files = files.into_iter().collect::<Vec<_>>().join(" ");
-            let (before, _) = self.run_check(id, &repo, &default, &default, &files)?;
-            let (sound, broken) = (report::passed(&before), report::failed(&before));
-            let (known, new): (Vec<_>, Vec<_>) = failed.keys().partition(|&test| broken.contains_key(test));
-            let mut say = |what: &str, tests: Vec<&String>| {
-                let tests: Vec<_> = tests.into_iter().take(NAMED).map(String::as_str).collect();
-                let tests = self.hide(id, &tests.join(", "));
-                failure.detail = format!("{what}: {tests}\n\n{}", failure.detail);
-            };
+        let files = files.into_iter().collect::<Vec<_>>().join(" ");
+        let before = if files.is_empty() {
+            String::new()
+        } else {
+            self.run_check(id, &repo, &default, &default, &files)?.0
+        };
+        let (sound, broken) = (report::passed(&before), report::failed(&before));
+        let named = |tests: Vec<&String>| {
+            let tests: Vec<_> = tests.into_iter().take(NAMED).map(String::as_str).collect();
+            self.hide(id, &tests.join(", "))
+        };
+        let blame = |failed: &BTreeMap<String, String>, output: &str| {
+            let mut failure = failed_check(output);
+            let known: Vec<_> = failed.keys().filter(|&test| broken.contains_key(test)).collect();
             if !known.is_empty() {
-                say("These tests fail without the change too, so leave them alone", known);
-            }
-            if new.is_empty() {
-                failure.fault = Fault::Ours(Ours::BrokenBase);
-            } else if new.iter().all(|&test| sound.contains(test)) {
-                // One that was there before and passes the second time fails by chance, and the whole check runs again
-                // later. A new one that does so is the draft's own.
-                let (again, _) = self.run_check(id, &repo, head, &default, &files)?;
-                let again = report::passed(&again);
-                if new.iter().all(|&test| again.contains(test)) {
-                    say(
-                        "These tests failed by chance, and passed when they ran again on the same code",
-                        new,
-                    );
+                if known.len() == failed.len() {
                     failure.fault = Fault::Ours(Ours::BrokenBase);
                 }
+                failure.detail = format!(
+                    "These tests fail without the change too, so leave them alone: {}\n\n{}",
+                    named(known),
+                    failure.detail
+                );
+            }
+            failure
+        };
+        // The others may have failed by chance, or because of what ran beside them. If they pass on the draft now, the
+        // whole check runs a second time, and that answer counts.
+        let new: Vec<_> = failed.keys().filter(|&test| !broken.contains_key(test)).collect();
+        if !new.is_empty() && new.iter().all(|&test| sound.contains(test)) {
+            let again = report::passed(&self.run_check(id, &repo, head, &default, &files)?.0);
+            if new.iter().all(|&test| again.contains(test)) {
+                let (report, passed) = self.run_check(id, &repo, head, &default, "")?;
+                warn!(item = %id, tests = named(new), passed = passed.is_ok(), "the check ran a second time");
+                return passed.map_err(|output| blame(&report::failed(&report), &output));
             }
         }
-        Err(failure)
+        Err(blame(&failed, &output))
     }
 
     fn review(&self, id: &ItemId, issue: &Issue, head: &str, reviewer: &str, budget: Option<u64>) -> Session<Verdict> {
@@ -868,7 +876,7 @@ impl SignInFile {
         let new = self.from.with_extension("shipru-new");
         let kept = private(&new, &after).and_then(|()| fs::rename(&new, &self.from));
         if let Err(error) = kept {
-            tracing::warn!(%error, "a renewed sign-in was not kept");
+            warn!(%error, "a renewed sign-in was not kept");
         }
     }
 }
