@@ -212,7 +212,8 @@ fn land_the_round_of(head: &str, rounds: &mut Vec<Round>) {
         return;
     };
     let wrote = |round: &Round| round.item == item && round.versions.iter().any(|one| one.head == head);
-    let Some(at) = rounds.iter().rposition(wrote) else {
+    // A later writer that only says why the draft is right as it is hands in the same commit again.
+    let Some(at) = rounds.iter().position(wrote) else {
         return;
     };
     let later = rounds.split_off(at + 1);
@@ -328,7 +329,7 @@ impl Round {
             }
             Event::Merged { by, head, .. } => {
                 self.unaided = *by == MergedBy::Shipru;
-                let ours = self.versions.iter().rfind(|one| one.head == *head).cloned();
+                let ours = self.versions.iter().find(|one| one.head == *head).cloned();
                 self.edited = ours.is_none();
                 // The newest one may still have been on its way.
                 ours.into_iter().for_each(|merged| self.counts(merged));
@@ -700,7 +701,8 @@ mod tests {
             agent: None,
         };
         let replaced = [&[failed], &next[..], &relabelled].concat();
-        for (between, drafts) in [(twice, 1), (drafted, 2), (replaced, 2)] {
+        let same = [&drafted[..4], &[committed("a")]].concat();
+        for (between, drafts) in [(twice, 1), (drafted, 2), (replaced, 2), (same, 2)] {
             let events = [&first[..], &between, std::slice::from_ref(&merged)].concat();
             let metrics = Metrics::of(&entries("o/r#1", &events), 0, 9000);
             assert_eq!((metrics.total.landed, metrics.total.withdrawn), (1, 0));
